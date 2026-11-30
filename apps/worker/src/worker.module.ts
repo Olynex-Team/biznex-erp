@@ -14,7 +14,9 @@ import {
     ConfigModule.forRoot({
       isGlobal: true,
       envFilePath: [
+        path.resolve(__dirname, '../../../.env.local'),
         path.resolve(__dirname, '../../../.env'),
+        path.resolve(process.cwd(), '.env.local'),
         path.resolve(process.cwd(), '.env'),
       ],
     }),

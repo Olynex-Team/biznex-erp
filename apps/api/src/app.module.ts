@@ -11,13 +11,30 @@ import { UsersModule } from './modules/users/users.module';
 import { LedgerModule } from './modules/ledger/ledger.module';
 import { FraudModule } from './modules/fraud/fraud.module';
 import { MotherModule } from './modules/mother/mother.module';
+import { CatalogModule } from './modules/catalog/catalog.module';
+import { InventoryModule } from './modules/inventory/inventory.module';
+import { OrdersModule } from './modules/orders/orders.module';
+import { ConnectModule } from './modules/connect/connect.module';
+import { CouriersModule } from './modules/couriers/couriers.module';
+import { MarketingModule } from './modules/marketing/marketing.module';
+import { ExpensesModule } from './modules/expenses/expenses.module';
+import { ProductionModule } from './modules/production/production.module';
+import { ProcurementModule } from './modules/procurement/procurement.module';
+import { WorkforceModule } from './modules/workforce/workforce.module';
+import { AssetsModule } from './modules/assets/assets.module';
+import { B2bModule } from './modules/b2b/b2b.module';
+import { ReportsModule } from './modules/reports/reports.module';
+import { SaasModule } from './modules/saas/saas.module';
+import { MobileModule } from './modules/mobile/mobile.module';
 
 @Module({
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
       envFilePath: [
+        path.resolve(__dirname, '../../../.env.local'),
         path.resolve(__dirname, '../../../.env'),
+        path.resolve(process.cwd(), '.env.local'),
         path.resolve(process.cwd(), '.env'),
       ],
     }),
@@ -31,6 +48,21 @@ import { MotherModule } from './modules/mother/mother.module';
     LedgerModule,
     FraudModule,
     MotherModule,
+    CatalogModule,
+    InventoryModule,
+    OrdersModule,
+    ConnectModule,
+    CouriersModule,
+    MarketingModule,
+    ExpensesModule,
+    ProductionModule,
+    ProcurementModule,
+    WorkforceModule,
+    AssetsModule,
+    B2bModule,
+    ReportsModule,
+    SaasModule,
+    MobileModule,
   ],
 })
 export class AppModule {}

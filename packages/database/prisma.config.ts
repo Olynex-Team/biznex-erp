@@ -2,7 +2,9 @@ import path from 'node:path';
 import * as dotenv from 'dotenv';
 import { defineConfig } from 'prisma/config';
 
+dotenv.config({ path: path.resolve(__dirname, '../../.env.local') });
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
+dotenv.config({ path: path.resolve(process.cwd(), '.env.local') });
 dotenv.config();
 
 export default defineConfig({

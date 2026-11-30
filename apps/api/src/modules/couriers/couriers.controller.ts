@@ -1,0 +1,175 @@
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  Post,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
+import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  AuthenticatedUser,
+  CurrentUser,
+  RequirePermissions,
+} from '../../common/auth/auth.decorators';
+import { PermissionsGuard } from '../../common/auth/permissions.guard';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { CouriersService } from './couriers.service';
+import {
+  CompleteReturnInspectionDto,
+  DispatchOrderDto,
+  SettleCodPayoutDto,
+} from './couriers.dto';
+
+@ApiTags('Couriers, BDCourier Fraud & COD Reconciliation')
+@Controller()
+export class CouriersController {
+  constructor(private readonly couriersService: CouriersService) {}
+
+  @Get('businesses/:businessId/couriers/shipments')
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @ApiBearerAuth()
+  @RequirePermissions('orders:read')
+  @ApiOperation({ summary: 'List courier shipments and delivery/COD statuses' })
+  listShipments(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Query('status') status?: string,
+  ) {
+    return this.couriersService.listShipments(
+      user.organizationId,
+      businessId,
+      status,
+    );
+  }
+
+  @Post('businesses/:businessId/orders/:orderId/dispatch')
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @ApiBearerAuth()
+  @RequirePermissions('orders:dispatch')
+  @ApiOperation({
+    summary:
+      'Dispatch order to Steadfast, Pathao, RedX, or Manual Rider (with atomic booking lock & stock-out)',
+  })
+  dispatch(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('orderId') orderId: string,
+    @Body() dto: DispatchOrderDto,
+  ) {
+    return this.couriersService.dispatchOrder(user, businessId, orderId, dto);
+  }
+
+  @Post('businesses/:businessId/couriers/shipments/:shipmentId/sync')
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @ApiBearerAuth()
+  @RequirePermissions('orders:dispatch')
+  @ApiOperation({ summary: 'Pull live parcel delivery status from courier API' })
+  syncStatus(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('shipmentId') shipmentId: string,
+  ) {
+    return this.couriersService.syncShipmentStatus(user, businessId, shipmentId);
+  }
+
+  @Get('businesses/:businessId/couriers/fraud-check/:phone')
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @ApiBearerAuth()
+  @RequirePermissions('fraud:read')
+  @ApiOperation({
+    summary:
+      'Check customer delivery success rate via BDCourier + Business & Mother Master Fraud Blacklist',
+  })
+  fraudCheck(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('phone') phone: string,
+    @Query('force') force?: string,
+  ) {
+    return this.couriersService.checkCustomerFraud(
+      user,
+      businessId,
+      phone,
+      force === 'true',
+    );
+  }
+
+  @Get('businesses/:businessId/couriers/returns')
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @ApiBearerAuth()
+  @RequirePermissions('inventory:read')
+  @ApiOperation({ summary: 'List pending and completed Gated Return Inspections' })
+  listReturns(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+  ) {
+    return this.couriersService.listReturnInspections(
+      user.organizationId,
+      businessId,
+    );
+  }
+
+  @Post('businesses/:businessId/couriers/returns/:inspectionId/complete')
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @ApiBearerAuth()
+  @RequirePermissions('inventory:inspect_returns')
+  @ApiOperation({
+    summary:
+      'Complete Gated Return Inspection (Restockable / Damaged / Wastage + auto double-entry adjustment)',
+  })
+  completeReturn(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('inspectionId') inspectionId: string,
+    @Body() dto: CompleteReturnInspectionDto,
+  ) {
+    return this.couriersService.completeReturnInspection(
+      user,
+      businessId,
+      inspectionId,
+      dto,
+    );
+  }
+
+  @Get('businesses/:businessId/couriers/cod-reconciliation')
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @ApiBearerAuth()
+  @RequirePermissions('accounting:reconcile_cod')
+  @ApiOperation({ summary: 'Pending COD balance, overdue missing-payment alerts & settlement history' })
+  codReconciliation(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Query('overdueDays') overdueDays?: string,
+  ) {
+    return this.couriersService.getCodReconciliation(
+      user.organizationId,
+      businessId,
+      Number(overdueDays || 5),
+    );
+  }
+
+  @Post('businesses/:businessId/couriers/cod-reconciliation/settle')
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @ApiBearerAuth()
+  @RequirePermissions('accounting:reconcile_cod')
+  @ApiOperation({ summary: 'Settle courier COD payout batch & auto-post Bank/Cash + Courier Fee journal' })
+  settleCod(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Body() dto: SettleCodPayoutDto,
+  ) {
+    return this.couriersService.settleCodPayout(user, businessId, dto);
+  }
+
+  @Post('webhooks/courier/:provider/:businessId')
+  @ApiOperation({ summary: 'Public idempotent webhook endpoint for Steadfast / Pathao / RedX' })
+  webhook(
+    @Param('provider') provider: string,
+    @Param('businessId') businessId: string,
+    @Body() payload: Record<string, unknown>,
+  ) {
+    return this.couriersService.handleWebhook(provider, businessId, payload);
+  }
+}

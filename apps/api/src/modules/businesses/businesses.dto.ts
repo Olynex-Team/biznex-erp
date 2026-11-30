@@ -146,6 +146,11 @@ export class CreateWebsiteConnectorDto {
   @Length(2, 80)
   name: string;
 
+  @ApiPropertyOptional({ enum: ['CUSTOM', 'WOOCOMMERCE', 'SHOPIFY'], default: 'CUSTOM' })
+  @IsOptional()
+  @IsEnum(['CUSTOM', 'WOOCOMMERCE', 'SHOPIFY'])
+  platform?: 'CUSTOM' | 'WOOCOMMERCE' | 'SHOPIFY';
+
   @ApiProperty({ example: 'https://khamariagro.com' })
   @IsString()
   domain: string;

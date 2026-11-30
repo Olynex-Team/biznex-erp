@@ -5,6 +5,7 @@ import Link from 'next/link';
 import {
   ArrowRight,
   Building2,
+  FileSpreadsheet,
   PlusCircle,
   ShieldAlert,
   Users,
@@ -12,9 +13,10 @@ import {
   TrendingUp,
   Truck,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { formatBdt } from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
-import { apiRequest } from '@/lib/api';
+import { apiDownload, apiRequest } from '@/lib/api';
 
 interface MotherOverview {
   counts: {
@@ -23,15 +25,27 @@ interface MotherOverview {
     activeUsers: number;
     masterFraudEntries: number;
   };
+  orderFunnel?: {
+    rawOrders: number;
+    confirmedOrders: number;
+    deliveredOrders: number;
+    returnedOrders: number;
+    offlinePosSales: number;
+  };
   consolidated: {
     totalRevenuePoisha: string;
     totalCogsPoisha: string;
     totalExpensePoisha: string;
+    totalHqExpensePoisha?: string;
     totalNetProfitPoisha: string;
+    groupNetProfitAfterHqPoisha?: string;
     totalProfitMarginPct: number;
     totalCashBankMfsPoisha: string;
     totalCourierReceivablePoisha: string;
+    totalB2bReceivablePoisha?: string;
+    totalInventoryAssetPoisha?: string;
     totalPayablePoisha: string;
+    netLiquidPositionPoisha?: string;
   };
   businesses: Array<{
     id: string;
@@ -117,30 +131,33 @@ export default function MotherDashboardPage() {
 
             <div className="rounded-xl border border-teal-200 bg-teal-50/50 p-5 shadow-xs">
               <div className="flex items-center justify-between text-xs font-semibold text-teal-800">
-                <span>Consolidated Net Profit</span>
+                <span>Group Net Profit (After HQ)</span>
                 <Wallet className="h-4 w-4 text-teal-700" />
               </div>
               <p className="mt-2 text-2xl font-extrabold text-teal-900">
-                {formatBdt(data.consolidated.totalNetProfitPoisha)}
+                {formatBdt(
+                  data.consolidated.groupNetProfitAfterHqPoisha ??
+                    data.consolidated.totalNetProfitPoisha,
+                )}
               </p>
               <p className="mt-1 text-xs font-medium text-teal-700">
-                {data.consolidated.totalProfitMarginPct.toFixed(2)}% portfolio margin
+                {data.consolidated.totalProfitMarginPct.toFixed(2)}% margin · HQ Overhead:{' '}
+                {formatBdt(data.consolidated.totalHqExpensePoisha ?? '0')}
               </p>
             </div>
 
             <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
               <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-                <span>Cash, Bank & MFS</span>
+                <span>Cash Bridge &amp; Receivables</span>
                 <Truck className="h-4 w-4 text-amber-600" />
               </div>
               <p className="mt-2 text-2xl font-extrabold text-slate-900">
                 {formatBdt(data.consolidated.totalCashBankMfsPoisha)}
               </p>
               <p className="mt-1 text-xs text-slate-500">
-                Courier COD Receivable:{' '}
-                <strong className="text-slate-700">
-                  {formatBdt(data.consolidated.totalCourierReceivablePoisha)}
-                </strong>
+                COD {formatBdt(data.consolidated.totalCourierReceivablePoisha)} · B2B{' '}
+                {formatBdt(data.consolidated.totalB2bReceivablePoisha ?? '0')} · Payables{' '}
+                {formatBdt(data.consolidated.totalPayablePoisha)}
               </p>
             </div>
 
@@ -167,6 +184,24 @@ export default function MotherDashboardPage() {
             </div>
           </div>
 
+          {/* Consolidated Order Funnel Strip */}
+          {data.orderFunnel && (
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+              {[
+                { label: 'Raw Online Orders', val: data.orderFunnel.rawOrders, tone: 'text-slate-900' },
+                { label: 'Confirmed', val: data.orderFunnel.confirmedOrders, tone: 'text-blue-700' },
+                { label: 'Delivered', val: data.orderFunnel.deliveredOrders, tone: 'text-teal-700' },
+                { label: 'Returned', val: data.orderFunnel.returnedOrders, tone: 'text-rose-600' },
+                { label: 'Offline POS Sales', val: data.orderFunnel.offlinePosSales, tone: 'text-indigo-700' },
+              ].map((s) => (
+                <div key={s.label} className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-xs">
+                  <p className="text-[11px] font-medium text-slate-500">{s.label}</p>
+                  <p className={`mt-1 text-xl font-extrabold ${s.tone}`}>{s.val}</p>
+                </div>
+              ))}
+            </div>
+          )}
+
           {/* Dynamic Business Workspaces */}
           <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -178,13 +213,33 @@ export default function MotherDashboardPage() {
                   Each business operates with isolated stock, couriers, website connectors, and its own double-entry ledger.
                 </p>
               </div>
-              <Link
-                href="/mother/businesses/new"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-700"
-              >
-                <PlusCircle className="h-4 w-4" />
-                Create New Business
-              </Link>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await apiDownload(
+                        '/mother/reports/export/portfolio.xlsx',
+                        'biznex-mother-portfolio.xlsx',
+                      );
+                      toast.success('Downloaded Mother Portfolio Excel (.xlsx)');
+                    } catch (err) {
+                      toast.error(err instanceof Error ? err.message : 'Export failed');
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
+                >
+                  <FileSpreadsheet className="h-4 w-4" />
+                  Export Portfolio (.xlsx)
+                </button>
+                <Link
+                  href="/mother/businesses/new"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-700"
+                >
+                  <PlusCircle className="h-4 w-4" />
+                  Create New Business
+                </Link>
+              </div>
             </div>
 
             {data.businesses.length === 0 ? (

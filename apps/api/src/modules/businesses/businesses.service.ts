@@ -8,6 +8,7 @@ import {
   BusinessTemplate,
   IntegrationProvider,
   Prisma,
+  WebsitePlatform,
 } from '@biznex/database';
 import {
   BUSINESS_TEMPLATES,
@@ -18,6 +19,7 @@ import { PrismaService } from '../../common/prisma/prisma.service';
 import { CredentialVaultService } from '../../common/crypto/credential-vault.service';
 import { AuditService } from '../../common/audit/audit.service';
 import { AuthenticatedUser } from '../../common/auth/auth.decorators';
+import { SaasService } from '../saas/saas.service';
 import {
   CreateBusinessDto,
   CreateWebsiteConnectorDto,
@@ -31,6 +33,7 @@ export class BusinessesService {
     private readonly prisma: PrismaService,
     private readonly vault: CredentialVaultService,
     private readonly audit: AuditService,
+    private readonly saas: SaasService,
   ) {}
 
   listTemplates() {
@@ -86,6 +89,7 @@ export class BusinessesService {
    * 4. Optional initial Website Connector (API key + HMAC webhook secret returned ONCE)
    */
   async create(user: AuthenticatedUser, dto: CreateBusinessDto) {
+    await this.saas.assertBusinessQuota(user.organizationId);
     const slug = dto.slug.trim().toLowerCase();
     const existing = await this.prisma.client.business.findUnique({
       where: {
@@ -223,6 +227,7 @@ export class BusinessesService {
           select: {
             id: true,
             name: true,
+            platform: true,
             domain: true,
             apiKeyPrefix: true,
             webhookUrl: true,
@@ -377,6 +382,7 @@ export class BusinessesService {
         organizationId: user.organizationId,
         businessId,
         name: dto.name.trim(),
+        platform: (dto.platform as WebsitePlatform) || WebsitePlatform.CUSTOM,
         domain: dto.domain.trim(),
         apiKeyPrefix: api.keyPrefix,
         apiKeyHash: api.keyHash,
@@ -388,6 +394,7 @@ export class BusinessesService {
       select: {
         id: true,
         name: true,
+        platform: true,
         domain: true,
         apiKeyPrefix: true,
         webhookUrl: true,

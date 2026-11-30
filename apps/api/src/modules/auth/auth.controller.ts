@@ -1,7 +1,9 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
+  Param,
   Post,
   Req,
   UseGuards,
@@ -13,13 +15,30 @@ import {
   CurrentUser,
 } from '../../common/auth/auth.decorators';
 import { AuthService } from './auth.service';
-import { LoginDto, RefreshTokenDto, VerifyTotpDto } from './auth.dto';
+import {
+  LoginDto,
+  RefreshTokenDto,
+  SignupTenantDto,
+  VerifyTotpDto,
+} from './auth.dto';
 import { JwtAuthGuard } from './jwt-auth.guard';
 
-@ApiTags('Auth')
+@ApiTags('Auth & SaaS Onboarding')
 @Controller('auth')
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
+
+  @Post('signup')
+  @ApiOperation({
+    summary:
+      'Self-Serve SaaS Onboarding: create an isolated Organization, Super Admin account & 14-day Trial subscription',
+  })
+  signup(@Body() dto: SignupTenantDto, @Req() req: Request) {
+    return this.authService.signupTenant(dto, {
+      ipAddress: req.ip,
+      userAgent: req.headers['user-agent'],
+    });
+  }
 
   @Post('login')
   @ApiOperation({ summary: 'Sign in with email & password (Web / Android / iOS)' })
@@ -70,5 +89,24 @@ export class AuthController {
     @Body() dto: VerifyTotpDto,
   ) {
     return this.authService.enableTotp(user.id, dto.code);
+  }
+
+  @Get('sessions')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'List active Web, Android & iOS sessions for remote device revocation' })
+  listSessions(@CurrentUser() user: AuthenticatedUser) {
+    return this.authService.listActiveSessions(user.id);
+  }
+
+  @Delete('sessions/:sessionId')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Revoke a specific Web or Mobile device session remotely' })
+  revokeSession(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('sessionId') sessionId: string,
+  ) {
+    return this.authService.revokeSession(user.id, sessionId);
   }
 }

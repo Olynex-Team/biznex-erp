@@ -3,24 +3,34 @@ import { Type } from 'class-transformer';
 import {
   ArrayMinSize,
   IsArray,
+  IsBoolean,
   IsDateString,
   IsEnum,
+  IsNumber,
   IsOptional,
   IsString,
   Matches,
   ValidateNested,
 } from 'class-validator';
+import { AccountType } from '@biznex/database';
 
 export enum JournalSourceTypeDto {
   MANUAL = 'MANUAL',
   ORDER_DELIVERY = 'ORDER_DELIVERY',
   POS_SALE = 'POS_SALE',
+  B2B_SALE = 'B2B_SALE',
+  B2B_PAYMENT = 'B2B_PAYMENT',
   COURIER_RETURN = 'COURIER_RETURN',
   COURIER_SETTLEMENT = 'COURIER_SETTLEMENT',
   PURCHASE_GRN = 'PURCHASE_GRN',
+  SUPPLIER_PAYMENT = 'SUPPLIER_PAYMENT',
+  PRODUCTION_ISSUE = 'PRODUCTION_ISSUE',
   PRODUCTION_YIELD = 'PRODUCTION_YIELD',
+  FIXED_ASSET = 'FIXED_ASSET',
+  DEPRECIATION = 'DEPRECIATION',
   EXPENSE = 'EXPENSE',
   PAYROLL = 'PAYROLL',
+  SALARY_ADVANCE = 'SALARY_ADVANCE',
   OWNER_CAPITAL = 'OWNER_CAPITAL',
   HQ_EXPENSE = 'HQ_EXPENSE',
   REVERSAL = 'REVERSAL',
@@ -73,4 +83,55 @@ export class PostJournalEntryDto {
   @ValidateNested({ each: true })
   @Type(() => PostJournalLineDto)
   lines: PostJournalLineDto[];
+}
+
+export class CreateAccountDto {
+  @ApiProperty({ example: '1011' })
+  @IsString()
+  @Matches(/^[0-9A-Za-z-]{2,16}$/, { message: 'Account code must be 2-16 alphanumeric characters' })
+  code: string;
+
+  @ApiProperty({ example: 'Dutch-Bangla Bank (Business A/C)' })
+  @IsString()
+  name: string;
+
+  @ApiProperty({ enum: AccountType })
+  @IsEnum(AccountType)
+  type: AccountType;
+
+  @ApiPropertyOptional({ example: 'BANK', default: 'CUSTOM' })
+  @IsOptional()
+  @IsString()
+  subType?: string;
+}
+
+export class UpdateAccountDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  name?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+}
+
+export class CreateBankReconciliationDto {
+  @ApiProperty({ example: '1010', description: 'Account code (1000 Cash | 1010 Bank | 1020 MFS | custom 10xx)' })
+  @IsString()
+  accountCode: string;
+
+  @ApiProperty({ example: '2026-11-30' })
+  @IsDateString()
+  statementDate: string;
+
+  @ApiProperty({ example: 452000.5, description: 'Actual bank/bKash statement ending balance in BDT' })
+  @IsNumber()
+  statementBalanceBdt: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  note?: string;
 }

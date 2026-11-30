@@ -3,6 +3,7 @@ import {
   Controller,
   Get,
   Param,
+  Patch,
   Post,
   Query,
   UseGuards,
@@ -16,9 +17,14 @@ import {
 import { PermissionsGuard } from '../../common/auth/permissions.guard';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { LedgerService } from './ledger.service';
-import { PostJournalEntryDto } from './ledger.dto';
+import {
+  CreateAccountDto,
+  CreateBankReconciliationDto,
+  PostJournalEntryDto,
+  UpdateAccountDto,
+} from './ledger.dto';
 
-@ApiTags('Accounting Ledger')
+@ApiTags('Accounting Ledger & CFO Financial Statements')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 @Controller('businesses/:businessId/ledger')
@@ -38,6 +44,29 @@ export class LedgerController {
     );
   }
 
+  @Post('accounts')
+  @RequirePermissions('accounting:post')
+  @ApiOperation({ summary: 'Create a custom Chart of Accounts entry (e.g. specific Bank or MFS account)' })
+  createAccount(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Body() dto: CreateAccountDto,
+  ) {
+    return this.ledgerService.createAccount(user, businessId, dto);
+  }
+
+  @Patch('accounts/:accountId')
+  @RequirePermissions('accounting:post')
+  @ApiOperation({ summary: 'Rename or toggle an active non-system account' })
+  updateAccount(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('accountId') accountId: string,
+    @Body() dto: UpdateAccountDto,
+  ) {
+    return this.ledgerService.updateAccount(user, businessId, accountId, dto);
+  }
+
   @Get('entries')
   @RequirePermissions('accounting:read')
   @ApiOperation({ summary: 'List paginated double-entry journal entries' })
@@ -51,7 +80,7 @@ export class LedgerController {
       user.organizationId,
       businessId,
       Number(page || 1),
-      Number(limit || 20),
+      Number(limit || 25),
     );
   }
 
@@ -66,6 +95,17 @@ export class LedgerController {
     return this.ledgerService.postFromDto(user, businessId, dto);
   }
 
+  @Post('entries/:entryId/reverse')
+  @RequirePermissions('accounting:post')
+  @ApiOperation({ summary: 'Post an immutable mirror reversal voucher for a journal entry' })
+  reverseEntry(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('entryId') entryId: string,
+  ) {
+    return this.ledgerService.reverseEntry(user, businessId, entryId);
+  }
+
   @Get('trial-balance')
   @RequirePermissions('accounting:read')
   @ApiOperation({ summary: 'Real-time Trial Balance verifying Debit === Credit across all accounts' })
@@ -74,5 +114,94 @@ export class LedgerController {
     @Param('businessId') businessId: string,
   ) {
     return this.ledgerService.getTrialBalance(user.organizationId, businessId);
+  }
+
+  @Get('statements/pnl')
+  @RequirePermissions('accounting:read')
+  @ApiOperation({ summary: 'Full Profit & Loss Statement (Income Statement) with date filtering' })
+  pnl(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    return this.ledgerService.getProfitAndLossStatement(
+      user.organizationId,
+      businessId,
+      from,
+      to,
+    );
+  }
+
+  @Get('statements/balance-sheet')
+  @RequirePermissions('accounting:read')
+  @ApiOperation({ summary: 'Full Balance Sheet verifying Assets === Liabilities + Equity + Current Earnings' })
+  balanceSheet(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Query('asOf') asOf?: string,
+  ) {
+    return this.ledgerService.getBalanceSheetStatement(
+      user.organizationId,
+      businessId,
+      asOf,
+    );
+  }
+
+  @Get('statements/cash-flow')
+  @RequirePermissions('accounting:read')
+  @ApiOperation({ summary: 'Direct Cash Flow Statement (Operating, Investing, Financing) + Profit vs. Cash Bridge' })
+  cashFlow(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    return this.ledgerService.getCashFlowStatement(
+      user.organizationId,
+      businessId,
+      from,
+      to,
+    );
+  }
+
+  @Get('books')
+  @RequirePermissions('accounting:read')
+  @ApiOperation({ summary: 'Running Balance Cash / Bank / MFS / GL Account Book' })
+  accountBook(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Query('accountCode') accountCode = '1000',
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    return this.ledgerService.getAccountBook(
+      user.organizationId,
+      businessId,
+      accountCode,
+      from,
+      to,
+    );
+  }
+
+  @Get('reconciliations')
+  @RequirePermissions('accounting:read')
+  @ApiOperation({ summary: 'List historical Bank / Cash / MFS reconciliation snapshots' })
+  listReconciliations(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+  ) {
+    return this.ledgerService.listReconciliations(user.organizationId, businessId);
+  }
+
+  @Post('reconciliations')
+  @RequirePermissions('accounting:post')
+  @ApiOperation({ summary: 'Reconcile Bank / Cash / MFS ending statement balance against General Ledger' })
+  recordReconciliation(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Body() dto: CreateBankReconciliationDto,
+  ) {
+    return this.ledgerService.recordReconciliation(user, businessId, dto);
   }
 }

@@ -65,15 +65,267 @@ enum JournalSourceType {
   MANUAL
   ORDER_DELIVERY
   POS_SALE
+  B2B_SALE
+  B2B_PAYMENT
   COURIER_RETURN
   COURIER_SETTLEMENT
   PURCHASE_GRN
+  SUPPLIER_PAYMENT
+  PRODUCTION_ISSUE
   PRODUCTION_YIELD
+  FIXED_ASSET
+  DEPRECIATION
   EXPENSE
   PAYROLL
+  SALARY_ADVANCE
   OWNER_CAPITAL
   HQ_EXPENSE
   REVERSAL
+}
+
+// --- Phase 1 Enums ---
+
+enum ProductSourcingMode {
+  PURCHASED
+  MANUFACTURED
+  HYBRID
+  MAKE_TO_ORDER
+  SERVICE
+}
+
+enum StockMovementType {
+  IN_RECEIPT
+  PRODUCTION_ISSUE
+  PRODUCTION_YIELD
+  OUT_DISPATCH
+  OUT_SALE
+  IN_RETURN
+  DAMAGE_EXPIRY
+  TRANSFER_IN
+  TRANSFER_OUT
+  ADJUSTMENT_ADD
+  ADJUSTMENT_SUB
+}
+
+enum OrderSource {
+  WEBSITE
+  LANDING_PAGE
+  FACEBOOK
+  WHATSAPP
+  MESSENGER
+  PHONE
+  SHOWROOM_POS
+  WHOLESALE_B2B
+}
+
+enum OrderStatus {
+  PENDING
+  FOLLOW_UP
+  CONFIRMED
+  PACKING
+  DISPATCHED
+  DELIVERED
+  PARTIAL_DELIVERED
+  RETURNED
+  CANCELLED
+}
+
+enum PaymentMethod {
+  COD
+  CASH
+  BKASH
+  NAGAD
+  EPS
+  SSLCOMMERZ
+  BANK
+  MIXED
+}
+
+enum PaymentStatus {
+  UNPAID
+  PARTIAL
+  PAID
+  REFUNDED
+}
+
+enum FraudRiskStatus {
+  SAFE
+  WARNING
+  RISK
+  BLOCKED
+}
+
+enum CourierProvider {
+  STEADFAST
+  PATHAO
+  REDX
+  MANUAL
+}
+
+enum ShipmentStatus {
+  PENDING_BOOKING
+  BOOKED
+  IN_TRANSIT
+  DELIVERED
+  PARTIAL_DELIVERED
+  RETURN_IN_TRANSIT
+  RETURNED
+  CANCELLED
+}
+
+enum ReturnInspectionStatus {
+  PENDING_INSPECTION
+  COMPLETED
+}
+
+enum AbandonedStatus {
+  NEW
+  CONTACTED
+  CONVERTED
+  DISMISSED
+}
+
+enum AdPlatform {
+  META
+  TIKTOK
+  GOOGLE
+  INFLUENCER
+  BOOST
+  OTHER
+}
+
+enum ExpenseCategory {
+  PRODUCTION
+  MARKETING
+  LOGISTICS
+  RENT_UTILITIES
+  PAYROLL
+  COMMUNICATION
+  TECHNOLOGY
+  MAINTENANCE
+  DAMAGES_LOSS
+  OTHER
+}
+
+// --- Phase 2 Enums ---
+
+enum ProductionStatus {
+  PLANNED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum MtoJobStatus {
+  QUEUED
+  FABRICATING
+  QC_PASSED
+  READY_TO_SHIP
+  DELIVERED
+  CANCELLED
+}
+
+enum PurchaseOrderStatus {
+  DRAFT
+  ORDERED
+  PARTIAL_RECEIVED
+  RECEIVED
+  CANCELLED
+}
+
+enum PurchaseCurrency {
+  BDT
+  USD
+  CNY
+}
+
+enum LandedCostMethod {
+  VALUE
+  WEIGHT
+  QUANTITY
+}
+
+enum EmployeePayModel {
+  MONTHLY
+  DAILY_WAGE
+  PIECE_RATE
+  BASE_PLUS_COMMISSION
+}
+
+enum EmployeeDepartment {
+  PRODUCTION
+  SALES
+  WAREHOUSE
+  ADMIN
+  MANAGEMENT
+}
+
+enum AttendanceStatus {
+  PRESENT
+  HALF_DAY
+  ABSENT
+  LEAVE
+}
+
+enum PayrollRunStatus {
+  DRAFT
+  APPROVED
+  PAID
+}
+
+// --- Phase 3 Enums ---
+
+enum FixedAssetCategory {
+  MACHINERY
+  EQUIPMENT
+  FURNITURE
+  VEHICLE
+  IT_HARDWARE
+  LEASEHOLD
+}
+
+enum DealerChallanStatus {
+  ISSUED
+  PARTIAL_PAID
+  PAID
+  CANCELLED
+}
+
+// --- Phase 4 Enums ---
+
+enum SaasPlanCode {
+  INTERNAL_ENTERPRISE
+  STARTER
+  GROWTH
+  PRO_MFG
+  ENTERPRISE
+}
+
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  CANCELLED
+}
+
+enum BillingProvider {
+  BKASH
+  SSLCOMMERZ
+  STRIPE
+  MANUAL_BANK
+}
+
+enum BillingInvoiceStatus {
+  PENDING
+  PAID
+  FAILED
+  REFUNDED
+}
+
+enum WebsitePlatform {
+  CUSTOM
+  WOOCOMMERCE
+  SHOPIFY
 }
 
 // ============================================================================
@@ -101,6 +353,48 @@ model Organization {
   journalLines           JournalLine[]
   auditLogs              AuditLog[]
 
+  // Phase 1 relations
+  products           Product[]
+  productVariants    ProductVariant[]
+  stockBatches       StockBatch[]
+  stockLevels        StockLevel[]
+  stockMovements     StockMovement[]
+  orders             Order[]
+  orderItems         OrderItem[]
+  abandonedCheckouts AbandonedCheckout[]
+  fraudScoreCaches   FraudScoreCache[]
+  shipments          Shipment[]
+  courierWebhooks    CourierWebhookLog[]
+  returnInspections  ReturnInspection[]
+  codPayoutBatches   CodPayoutBatch[]
+  adSpendEntries     AdSpendEntry[]
+  expenses           Expense[]
+
+  // Phase 2 relations
+  bomVersions       BomVersion[]
+  productionOrders  ProductionOrder[]
+  mtoJobTickets     MtoJobTicket[]
+  suppliers         Supplier[]
+  purchaseOrders    PurchaseOrder[]
+  goodsReceiptNotes GoodsReceiptNote[]
+  supplierPayments  SupplierPayment[]
+  employees         Employee[]
+  attendanceRecords AttendanceRecord[]
+  salaryAdvances    SalaryAdvance[]
+  payrollRuns       PayrollRun[]
+
+  // Phase 3 relations
+  fixedAssets        FixedAsset[]
+  bankReconciliations BankReconciliation[]
+  dealers            Dealer[]
+  dealerChallans     DealerChallan[]
+  dealerPayments     DealerPayment[]
+  hqExpenses         HqExpense[]
+
+  // Phase 4 relations
+  subscription    SaasSubscription?
+  billingInvoices BillingInvoice[]
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
@@ -122,12 +416,37 @@ model User {
   totpSecretEncrypted String?
   lastLoginAt         DateTime?
 
-  organization    Organization          @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  sessions        RefreshSession[]
-  memberships     BusinessMembership[]
-  fraudReports    FraudBlacklistEntry[] @relation("FraudReporter")
-  journalEntries  JournalEntry[]        @relation("JournalAuthor")
-  auditLogs       AuditLog[]            @relation("AuditActor")
+  organization      Organization          @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  sessions          RefreshSession[]
+  memberships       BusinessMembership[]
+  fraudReports      FraudBlacklistEntry[] @relation("FraudReporter")
+  journalEntries    JournalEntry[]        @relation("JournalAuthor")
+  auditLogs         AuditLog[]            @relation("AuditActor")
+
+  // Phase 1 relations
+  assignedOrders    Order[]               @relation("OrderModerator")
+  createdOrders     Order[]               @relation("OrderCreator")
+  orderNotes        OrderNote[]
+  stockMovements    StockMovement[]
+  returnInspections ReturnInspection[]
+  adSpendEntries    AdSpendEntry[]
+  expenses          Expense[]
+
+  // Phase 2 relations
+  createdProductionOrders ProductionOrder[]  @relation("ProductionCreator")
+  createdMtoJobs          MtoJobTicket[]     @relation("MtoCreator")
+  createdPurchaseOrders   PurchaseOrder[]    @relation("PoCreator")
+  receivedGrns            GoodsReceiptNote[] @relation("GrnReceiver")
+  supplierPayments        SupplierPayment[]  @relation("SupplierPaymentCreator")
+  linkedEmployees         Employee[]         @relation("EmployeeUser")
+  createdSalaryAdvances   SalaryAdvance[]    @relation("AdvanceCreator")
+  createdPayrollRuns      PayrollRun[]       @relation("PayrollCreator")
+
+  // Phase 3 relations
+  bankReconciliations  BankReconciliation[] @relation("ReconciledBy")
+  createdChallans      DealerChallan[]      @relation("ChallanCreator")
+  dealerPayments       DealerPayment[]      @relation("DealerPaymentCreator")
+  hqExpenses           HqExpense[]          @relation("HqExpenseCreator")
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -187,6 +506,42 @@ model Business {
   journalLines           JournalLine[]
   auditLogs              AuditLog[]
 
+  // Phase 1 relations
+  products           Product[]
+  productVariants    ProductVariant[]
+  stockBatches       StockBatch[]
+  stockLevels        StockLevel[]
+  stockMovements     StockMovement[]
+  orders             Order[]
+  orderItems         OrderItem[]
+  abandonedCheckouts AbandonedCheckout[]
+  shipments          Shipment[]
+  courierWebhooks    CourierWebhookLog[]
+  returnInspections  ReturnInspection[]
+  codPayoutBatches   CodPayoutBatch[]
+  adSpendEntries     AdSpendEntry[]
+  expenses           Expense[]
+
+  // Phase 2 relations
+  bomVersions       BomVersion[]
+  productionOrders  ProductionOrder[]
+  mtoJobTickets     MtoJobTicket[]
+  suppliers         Supplier[]
+  purchaseOrders    PurchaseOrder[]
+  goodsReceiptNotes GoodsReceiptNote[]
+  supplierPayments  SupplierPayment[]
+  employees         Employee[]
+  attendanceRecords AttendanceRecord[]
+  salaryAdvances    SalaryAdvance[]
+  payrollRuns       PayrollRun[]
+
+  // Phase 3 relations
+  fixedAssets         FixedAsset[]
+  bankReconciliations BankReconciliation[]
+  dealers             Dealer[]
+  dealerChallans      DealerChallan[]
+  dealerPayments      DealerPayment[]
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -224,8 +579,15 @@ model Warehouse {
   isDefault      Boolean @default(false)
   isActive       Boolean @default(true)
 
-  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  organization      Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business          Business           @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  stockBatches      StockBatch[]
+  stockLevels       StockLevel[]
+  stockMovements    StockMovement[]
+  productionOrders  ProductionOrder[]
+  purchaseOrders    PurchaseOrder[]
+  goodsReceiptNotes GoodsReceiptNote[]
+  dealerChallans    DealerChallan[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -261,10 +623,11 @@ model IntegrationCredential {
 }
 
 model WebsiteConnector {
-  id                     String    @id @default(uuid())
+  id                     String          @id @default(uuid())
   organizationId         String
   businessId             String
   name                   String
+  platform               WebsitePlatform @default(CUSTOM)
   domain                 String
   apiKeyPrefix           String
   apiKeyHash             String    @unique
@@ -285,7 +648,7 @@ model WebsiteConnector {
 }
 
 // ============================================================================
-// PER-BUSINESS + MOTHER MASTER FRAUD BLACKLIST
+// PER-BUSINESS + MOTHER MASTER FRAUD BLACKLIST & BDCOURIER SCORE CACHE
 // ============================================================================
 
 model FraudBlacklistEntry {
@@ -310,6 +673,514 @@ model FraudBlacklistEntry {
   @@index([organizationId, normalizedPhone, isActive])
   @@index([businessId, normalizedPhone, isActive])
   @@index([organizationId, ipAddress])
+}
+
+model FraudScoreCache {
+  id              String   @id @default(uuid())
+  organizationId  String
+  normalizedPhone String
+  provider        String   @default("BDCOURIER")
+  totalParcels    Int      @default(0)
+  totalDelivered  Int      @default(0)
+  totalCancelled  Int      @default(0)
+  successRatePct  Float?
+  rawCourierData  Json?
+  checkedAt       DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, normalizedPhone])
+  @@index([organizationId, checkedAt])
+}
+
+// ============================================================================
+// MASTER CATALOG: PRODUCTS, VARIANTS & VIRTUAL BUNDLES (COMBOS)
+// ============================================================================
+
+model Product {
+  id              String              @id @default(uuid())
+  organizationId  String
+  businessId      String
+  name            String
+  slug            String
+  category        String?
+  description     String?
+  sourcingMode    ProductSourcingMode @default(PURCHASED)
+  isBundle        Boolean             @default(false)
+  trackExpiry     Boolean             @default(false)
+  lowStockAlertAt Int                 @default(10)
+  imageUrl        String?
+  isActive        Boolean             @default(true)
+
+  organization   Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business       Business         @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  variants       ProductVariant[]
+  adSpendEntries AdSpendEntry[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([businessId, slug])
+  @@index([organizationId, businessId, isActive])
+}
+
+model ProductVariant {
+  id                    String  @id @default(uuid())
+  organizationId        String
+  businessId            String
+  productId             String
+  sku                   String
+  barcode               String?
+  variantName           String  @default("Default")
+  attributes            Json?   // e.g. { size: "L", color: "Black", flavor: "Spicy" }
+  retailPricePoisha     BigInt  @default(0)
+  posPricePoisha        BigInt  @default(0)
+  wholesalePricePoisha  BigInt  @default(0)
+  defaultCostPoisha     BigInt  @default(0) // fallback cost when no batch yet
+  weightGrams           Int?
+  isActive              Boolean @default(true)
+
+  organization     Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business         Business          @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  product          Product           @relation(fields: [productId], references: [id], onDelete: Cascade)
+  bundleComponents BundleComponent[] @relation("BundleParent")
+  usedInBundles    BundleComponent[] @relation("BundleComponentVariant")
+  stockBatches     StockBatch[]
+  stockLevels      StockLevel[]
+  stockMovements   StockMovement[]
+  orderItems       OrderItem[]
+
+  // Phase 2 relations
+  bomVersions            BomVersion[]            @relation("BomOutputVariant")
+  usedInBoms             BomComponent[]          @relation("BomComponentVariant")
+  productionOrders       ProductionOrder[]       @relation("ProductionOutputVariant")
+  productionConsumptions ProductionConsumption[]
+  mtoJobTickets          MtoJobTicket[]
+  mtoMaterialUsages      MtoMaterialUsage[]
+  purchaseOrderItems     PurchaseOrderItem[]
+  dealerChallanItems     DealerChallanItem[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([businessId, sku])
+  @@index([organizationId, businessId, barcode])
+  @@index([productId])
+}
+
+model BundleComponent {
+  id                 String @id @default(uuid())
+  bundleVariantId    String
+  componentVariantId String
+  quantity           Int    @default(1)
+
+  bundleVariant    ProductVariant @relation("BundleParent", fields: [bundleVariantId], references: [id], onDelete: Cascade)
+  componentVariant ProductVariant @relation("BundleComponentVariant", fields: [componentVariantId], references: [id], onDelete: Restrict)
+
+  @@unique([bundleVariantId, componentVariantId])
+}
+
+// ============================================================================
+// LEDGER-DRIVEN INVENTORY: BATCH COSTING (FIFO/FEFO) & APPEND-ONLY MOVEMENTS
+// ============================================================================
+
+model StockBatch {
+  id                String    @id @default(uuid())
+  organizationId    String
+  businessId        String
+  warehouseId       String
+  variantId         String
+  batchCode         String
+  sourceType        String    @default("PURCHASE") // PURCHASE | PRODUCTION | OPENING | RETURN
+  unitCostPoisha    BigInt
+  initialQuantity   Int
+  remainingQuantity Int
+  manufacturedAt    DateTime?
+  expiresAt         DateTime?
+  receivedAt        DateTime  @default(now())
+
+  organization     Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business         Business          @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  warehouse        Warehouse         @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+  variant          ProductVariant    @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  stockMovements   StockMovement[]
+  productionOrders ProductionOrder[]
+
+  createdAt DateTime @default(now())
+
+  @@unique([businessId, warehouseId, variantId, batchCode])
+  @@index([businessId, variantId, remainingQuantity, expiresAt])
+  @@index([businessId, variantId, remainingQuantity, receivedAt])
+}
+
+model StockLevel {
+  id                String @id @default(uuid())
+  organizationId    String
+  businessId        String
+  warehouseId       String
+  variantId         String
+  quantityOnHand    Int    @default(0)
+  quantityAllocated Int    @default(0) // soft-reserved by CONFIRMED/PACKING orders
+  quantityDamaged   Int    @default(0)
+
+  organization Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business       @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  warehouse    Warehouse      @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+  variant      ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  updatedAt DateTime @updatedAt
+
+  @@unique([warehouseId, variantId])
+  @@index([organizationId, businessId])
+}
+
+model StockMovement {
+  id              String            @id @default(uuid())
+  organizationId  String
+  businessId      String
+  warehouseId     String
+  variantId       String
+  batchId         String?
+  movementType    StockMovementType
+  quantityDelta   Int               // positive for IN, negative for OUT
+  balanceAfter    Int
+  unitCostPoisha  BigInt            @default(0)
+  totalCostPoisha BigInt            @default(0)
+  referenceType   String?           // ORDER | POS_SALE | RETURN_INSPECTION | MANUAL_RECEIPT | ADJUSTMENT
+  referenceId     String?
+  note            String?
+  createdById     String?
+
+  organization Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business       @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  warehouse    Warehouse      @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+  variant      ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  batch        StockBatch?    @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  createdBy    User?          @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+
+  @@index([organizationId, businessId, createdAt])
+  @@index([businessId, variantId, createdAt])
+  @@index([referenceType, referenceId])
+}
+
+// ============================================================================
+// OMNICHANNEL ORDERS, QUICK POS & ABANDONED CHECKOUTS
+// ============================================================================
+
+model Order {
+  id                  String          @id @default(uuid())
+  organizationId      String
+  businessId          String
+  orderNumber         String          // e.g. KHM-2026-00001
+  externalOrderId     String?         // idempotency key from connected website
+  source              OrderSource     @default(WEBSITE)
+  status              OrderStatus     @default(PENDING)
+  isOfflineSale       Boolean         @default(false)
+
+  // Customer info
+  customerName        String
+  customerPhone       String
+  normalizedPhone     String
+  customerAddress     String
+  district            String?
+  upazila             String?
+  customerIp          String?
+  customerNote        String?
+
+  // Financials (Integer Poisha)
+  subtotalPoisha      BigInt
+  deliveryChargePoisha BigInt         @default(0)
+  discountPoisha      BigInt          @default(0)
+  totalPoisha         BigInt
+  advancePaidPoisha   BigInt          @default(0)
+  codAmountPoisha     BigInt          @default(0)
+  duePoisha           BigInt          @default(0)
+  totalCogsPoisha     BigInt          @default(0)
+
+  // Payment breakdown
+  paymentMethod       PaymentMethod   @default(COD)
+  paymentStatus       PaymentStatus   @default(UNPAID)
+  paymentSplits       Json?           // For POS split payments: [{ method, amountPoisha, trxId }]
+
+  // Anti-fraud & duplicate guard
+  fraudStatus         FraudRiskStatus @default(SAFE)
+  fraudSuccessRatePct Float?
+  fraudTotalParcels   Int?
+  isDuplicateFlagged  Boolean         @default(false)
+
+  // Marketing attribution
+  utmSource           String?
+  utmMedium           String?
+  utmCampaign         String?
+  utmContent          String?
+  fbclid              String?
+  landingPage         String?
+
+  // Stock & Accounting lifecycle flags (Idempotent posting guards)
+  stockReserved       Boolean         @default(false)
+  stockDeducted       Boolean         @default(false)
+  revenuePosted       Boolean         @default(false)
+
+  assignedToId        String?
+  createdById         String?
+  confirmedAt         DateTime?
+  dispatchedAt        DateTime?
+  deliveredAt         DateTime?
+  returnedAt          DateTime?
+  cancelledAt         DateTime?
+
+  organization      Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business          Business           @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  assignedTo        User?              @relation("OrderModerator", fields: [assignedToId], references: [id], onDelete: SetNull)
+  createdBy         User?              @relation("OrderCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  items             OrderItem[]
+  notes             OrderNote[]
+  shipment          Shipment?
+  returnInspections ReturnInspection[]
+  mtoJobTickets     MtoJobTicket[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([businessId, orderNumber])
+  @@unique([businessId, externalOrderId])
+  @@index([organizationId, businessId, status, createdAt])
+  @@index([businessId, normalizedPhone, createdAt])
+  @@index([businessId, source, createdAt])
+}
+
+model OrderItem {
+  id              String  @id @default(uuid())
+  organizationId  String
+  businessId      String
+  orderId         String
+  variantId       String?
+  sku             String
+  title           String
+  variantLabel    String?
+  quantity        Int
+  unitPricePoisha BigInt
+  unitCostPoisha  BigInt  @default(0) // Locked historical batch unit cost at deduction
+  lineTotalPoisha BigInt
+  mtoSpec         Json?   // Custom Make-to-Order job details (e.g. Cutnex plate text/size)
+
+  organization  Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business      Business        @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  order         Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  variant       ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  mtoJobTickets MtoJobTicket[]
+
+  @@index([orderId])
+  @@index([businessId, variantId])
+}
+
+model OrderNote {
+  id        String   @id @default(uuid())
+  orderId   String
+  authorId  String?
+  callTag   String?  // NO_ANSWER | SWITCHED_OFF | CONFIRMED | RESCHEDULE | FAKE | NOTE
+  content   String
+  createdAt DateTime @default(now())
+
+  order  Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  author User? @relation(fields: [authorId], references: [id], onDelete: SetNull)
+
+  @@index([orderId, createdAt])
+}
+
+model AbandonedCheckout {
+  id                String          @id @default(uuid())
+  organizationId    String
+  businessId        String
+  externalSessionId String
+  customerName      String?
+  phone             String
+  normalizedPhone   String
+  address           String?
+  itemsJson         Json
+  landingPage       String?
+  utmCampaign       String?
+  status            AbandonedStatus @default(NEW)
+  convertedOrderId  String?
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([businessId, externalSessionId])
+  @@index([businessId, status, createdAt])
+}
+
+// ============================================================================
+// MULTI-COURIER LOGISTICS, GATED RETURN INSPECTION & COD RECONCILIATION
+// ============================================================================
+
+model Shipment {
+  id                  String          @id @default(uuid())
+  organizationId      String
+  businessId          String
+  orderId             String          @unique
+  provider            CourierProvider
+  consignmentId       String?
+  trackingCode        String?
+  trackingUrl         String?
+  providerStatus      String?
+  status              ShipmentStatus  @default(PENDING_BOOKING)
+
+  codAmountPoisha     BigInt          @default(0)
+  deliveryFeePoisha   BigInt          @default(0)
+  codFeePoisha        BigInt          @default(0)
+  returnFeePoisha     BigInt          @default(0)
+  netReceivablePoisha BigInt          @default(0)
+
+  bookingInProgress   Boolean         @default(false)
+  bookingLockedAt     DateTime?
+  dispatchedAt        DateTime?
+  deliveredAt         DateTime?
+  returnedAt          DateTime?
+  lastSyncedAt        DateTime?
+  lastError           String?
+  rawBookingResponse  Json?
+
+  // COD payout settlement
+  isCodSettled        Boolean         @default(false)
+  codSettledAt        DateTime?
+  codPayoutBatchId    String?
+
+  organization   Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business       Business        @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  order          Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  codPayoutBatch CodPayoutBatch? @relation(fields: [codPayoutBatchId], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([organizationId, businessId, status])
+  @@index([businessId, consignmentId])
+  @@index([businessId, trackingCode])
+  @@index([businessId, status, isCodSettled, deliveredAt])
+}
+
+model CourierWebhookLog {
+  id             String          @id @default(uuid())
+  organizationId String
+  businessId     String
+  provider       CourierProvider
+  eventId        String          @unique
+  consignmentId  String?
+  payloadJson    Json
+  processedAt    DateTime        @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@index([businessId, provider, processedAt])
+}
+
+model ReturnInspection {
+  id             String                 @id @default(uuid())
+  organizationId String
+  businessId     String
+  orderId        String
+  status         ReturnInspectionStatus @default(PENDING_INSPECTION)
+  inspectedById  String?
+  inspectedAt    DateTime?
+  inspectionNote String?
+  decisionsJson  Json? // [{ orderItemId, variantId, restockableQty, damagedQty, wastageQty }]
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  order        Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  inspectedBy  User?        @relation(fields: [inspectedById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([businessId, status, createdAt])
+}
+
+model CodPayoutBatch {
+  id                      String          @id @default(uuid())
+  organizationId          String
+  businessId              String
+  provider                CourierProvider
+  referenceCode           String
+  payoutDate              DateTime        @default(now())
+  settledAccountCode      String          @default("1010") // 1010 Bank or 1000 Cash
+  totalCodCollectedPoisha BigInt
+  totalFeesDeductedPoisha BigInt
+  netReceivedPoisha       BigInt
+  consignmentCount        Int
+  note                    String?
+  journalEntryId          String?
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  shipments    Shipment[]
+
+  createdAt DateTime @default(now())
+
+  @@index([businessId, provider, payoutDate])
+}
+
+// ============================================================================
+// MANUAL AD SPEND (BDT & USD x RATE) & PER-BUSINESS OPERATING EXPENSES
+// ============================================================================
+
+model AdSpendEntry {
+  id                      String     @id @default(uuid())
+  organizationId          String
+  businessId              String
+  spendDate               DateTime
+  platform                AdPlatform @default(META)
+  productId               String?
+  campaignName            String?
+  usdAmountCents          Int?       // Optional USD spend in cents (e.g. 5000 = $50.00)
+  exchangeRatePoishaPerUsd Int?      // Actual card/bank rate in poisha per USD (e.g. 12550 = ৳125.50)
+  bdtAmountPoisha         BigInt     // Authoritative BDT spend in integer poisha
+  paymentAccountCode      String     @default("1010") // 1010 Bank | 1020 MFS | 1000 Cash
+  note                    String?
+  journalEntryId          String?
+  createdById             String?
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  product      Product?     @relation(fields: [productId], references: [id], onDelete: SetNull)
+  createdBy    User?        @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+
+  @@index([businessId, spendDate])
+  @@index([businessId, productId, spendDate])
+}
+
+model Expense {
+  id                 String          @id @default(uuid())
+  organizationId     String
+  businessId         String
+  expenseDate        DateTime
+  category           ExpenseCategory
+  accountCode        String          // Maps to 6xxx expense account in CoA
+  paymentAccountCode String          @default("1000") // 1000 Cash | 1010 Bank | 1020 MFS
+  amountPoisha       BigInt
+  vendorName         String?
+  title              String
+  note               String?
+  journalEntryId     String?
+  createdById        String?
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  createdBy    User?        @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+
+  @@index([businessId, expenseDate])
+  @@index([businessId, category, expenseDate])
 }
 
 // ============================================================================
@@ -410,4 +1281,739 @@ model AuditLog {
   @@index([organizationId, createdAt])
   @@index([businessId, createdAt])
   @@index([entityType, entityId])
+}
+
+
+// ============================================================================
+// PHASE 2 — MODULE 7: UNIFIED PRODUCTION ENGINE (VERSIONED BOM, MTS & MTO)
+// ============================================================================
+
+model BomVersion {
+  id                       String  @id @default(uuid())
+  organizationId           String
+  businessId               String
+  outputVariantId          String
+  versionCode              String  @default("v1.0")
+  title                    String
+  outputBatchSize          Int     @default(1)
+  defaultLabourPerUnitPoisha BigInt @default(0)
+  defaultOverheadPerUnitPoisha BigInt @default(0)
+  defaultShelfLifeDays     Int?    // Optional FEFO expiry stamping on yield
+  isActive                 Boolean @default(true)
+  note                     String?
+
+  organization     Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business         Business          @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  outputVariant    ProductVariant    @relation("BomOutputVariant", fields: [outputVariantId], references: [id], onDelete: Cascade)
+  components       BomComponent[]
+  productionOrders ProductionOrder[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([businessId, outputVariantId, versionCode])
+  @@index([organizationId, businessId, isActive])
+}
+
+model BomComponent {
+  id                 String  @id @default(uuid())
+  bomVersionId       String
+  componentVariantId String
+  quantityPerBatch   Float   // Qty required per BomVersion.outputBatchSize (supports fractional recipes)
+  unitLabel          String  @default("pcs")
+  scrapPct           Float   @default(0) // Expected wastage/scrap %
+  isPackaging        Boolean @default(false)
+
+  bomVersion       BomVersion     @relation(fields: [bomVersionId], references: [id], onDelete: Cascade)
+  componentVariant ProductVariant @relation("BomComponentVariant", fields: [componentVariantId], references: [id], onDelete: Restrict)
+
+  @@unique([bomVersionId, componentVariantId])
+  @@index([bomVersionId])
+}
+
+model ProductionOrder {
+  id                    String           @id @default(uuid())
+  organizationId        String
+  businessId            String
+  orderNumber           String           // e.g. PRD-KHM-20261130-A1B2
+  bomVersionId          String?
+  outputVariantId       String
+  warehouseId           String
+  status                ProductionStatus @default(PLANNED)
+
+  plannedQuantity       Int
+  goodYieldQuantity     Int              @default(0)
+  scrapQuantity         Int              @default(0)
+
+  // Dynamic Actual Batch Costing (Integer Poisha)
+  rawMaterialCostPoisha BigInt           @default(0)
+  packagingCostPoisha   BigInt           @default(0)
+  directLabourPoisha    BigInt           @default(0)
+  overheadPoisha        BigInt           @default(0)
+  scrapLossPoisha       BigInt           @default(0)
+  totalBatchCostPoisha  BigInt           @default(0)
+  actualUnitCostPoisha  BigInt           @default(0)
+
+  // Piece-rate workforce link
+  assignedEmployeeId    String?
+  pieceRatePoisha       BigInt           @default(0)
+
+  // FEFO batch stamping on yield
+  outputBatchId         String?
+  manufacturedAt        DateTime?
+  expiresAt             DateTime?
+
+  issueJournalEntryId   String?
+  yieldJournalEntryId   String?
+  createdById           String?
+  startedAt             DateTime?
+  completedAt           DateTime?
+  note                  String?
+
+  organization     Organization            @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business         Business                @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  bomVersion       BomVersion?             @relation(fields: [bomVersionId], references: [id], onDelete: SetNull)
+  outputVariant    ProductVariant          @relation("ProductionOutputVariant", fields: [outputVariantId], references: [id], onDelete: Restrict)
+  warehouse        Warehouse               @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  outputBatch      StockBatch?             @relation(fields: [outputBatchId], references: [id], onDelete: SetNull)
+  assignedEmployee Employee?               @relation(fields: [assignedEmployeeId], references: [id], onDelete: SetNull)
+  createdBy        User?                   @relation("ProductionCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  consumptions     ProductionConsumption[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([businessId, orderNumber])
+  @@index([organizationId, businessId, status, createdAt])
+}
+
+model ProductionConsumption {
+  id                String  @id @default(uuid())
+  productionOrderId String
+  variantId         String
+  plannedQuantity   Int
+  actualConsumedQty Int     @default(0)
+  scrapQuantity     Int     @default(0)
+  isPackaging       Boolean @default(false)
+  totalCostPoisha   BigInt  @default(0)
+
+  productionOrder ProductionOrder @relation(fields: [productionOrderId], references: [id], onDelete: Cascade)
+  variant         ProductVariant  @relation(fields: [variantId], references: [id], onDelete: Restrict)
+
+  @@index([productionOrderId])
+}
+
+model MtoJobTicket {
+  id                 String       @id @default(uuid())
+  organizationId     String
+  businessId         String
+  jobNumber          String       // e.g. MTO-CTX-20261130-9F2A
+  orderId            String?
+  orderItemId        String?
+  variantId          String?
+  title              String
+  quantity           Int          @default(1)
+  status             MtoJobStatus @default(QUEUED)
+  specsJson          Json?        // Custom plate number, dimensions, font, color, vehicle type
+  artworkUrl         String?
+  assignedEmployeeId String?
+  materialCostPoisha BigInt       @default(0)
+  labourCostPoisha   BigInt       @default(0)
+  overheadPoisha     BigInt       @default(0)
+  totalCostPoisha    BigInt       @default(0)
+  dueDate            DateTime?
+  completedAt        DateTime?
+  createdById        String?
+  note               String?
+
+  organization     Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business         Business           @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  order            Order?             @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  orderItem        OrderItem?         @relation(fields: [orderItemId], references: [id], onDelete: SetNull)
+  variant          ProductVariant?    @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  assignedEmployee Employee?          @relation(fields: [assignedEmployeeId], references: [id], onDelete: SetNull)
+  createdBy        User?              @relation("MtoCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  materialUsages   MtoMaterialUsage[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([businessId, jobNumber])
+  @@index([organizationId, businessId, status, createdAt])
+  @@index([orderId])
+}
+
+model MtoMaterialUsage {
+  id              String @id @default(uuid())
+  mtoJobTicketId  String
+  variantId       String
+  quantityUsed    Int
+  totalCostPoisha BigInt @default(0)
+  createdAt       DateTime @default(now())
+
+  mtoJobTicket MtoJobTicket   @relation(fields: [mtoJobTicketId], references: [id], onDelete: Cascade)
+  variant      ProductVariant @relation(fields: [variantId], references: [id], onDelete: Restrict)
+
+  @@index([mtoJobTicketId])
+}
+
+// ============================================================================
+// PHASE 2 — MODULE 8: PROCUREMENT, SUPPLIERS, GRN & IMPORT LANDED COSTING
+// ============================================================================
+
+model Supplier {
+  id                   String           @id @default(uuid())
+  organizationId       String
+  businessId           String
+  code                 String
+  name                 String
+  contactName          String?
+  phone                String?
+  email                String?
+  address              String?
+  country              String           @default("Bangladesh")
+  currency             PurchaseCurrency @default(BDT)
+  openingPayablePoisha BigInt           @default(0)
+  isActive             Boolean          @default(true)
+  note                 String?
+
+  organization   Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business       Business          @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  purchaseOrders PurchaseOrder[]
+  payments       SupplierPayment[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([businessId, code])
+  @@index([organizationId, businessId, isActive])
+}
+
+model PurchaseOrder {
+  id                     String              @id @default(uuid())
+  organizationId         String
+  businessId             String
+  poNumber               String              // e.g. PO-AXV-20261130-C3D1
+  supplierId             String
+  warehouseId            String
+  status                 PurchaseOrderStatus @default(ORDERED)
+
+  currency               PurchaseCurrency    @default(BDT)
+  exchangeRatePoisha     Int                 @default(100) // 100 = 1.00 BDT, 1750 = ৳17.50/CNY, 12200 = ৳122/USD
+  subtotalForeignCents   BigInt              @default(0)
+  subtotalBdtPoisha      BigInt              @default(0)
+
+  // Import / Local Landed Cost Add-Ons (Integer Poisha in BDT)
+  freightCostPoisha      BigInt              @default(0)
+  customsDutyPoisha      BigInt              @default(0)
+  localCarryingPoisha    BigInt              @default(0)
+  otherLandedPoisha      BigInt              @default(0)
+  totalLandedCostPoisha  BigInt              @default(0) // subtotalBdt + all landed add-ons
+  landedAllocationMethod LandedCostMethod    @default(VALUE)
+  landedPaymentAccount   String              @default("1010") // Account paying freight/customs (1000|1010|2000)
+
+  paidPoisha             BigInt              @default(0)
+  expectedDate           DateTime?
+  receivedAt             DateTime?
+  createdById            String?
+  note                   String?
+
+  organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business            @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  supplier     Supplier            @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  warehouse    Warehouse           @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  createdBy    User?               @relation("PoCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  items        PurchaseOrderItem[]
+  grns         GoodsReceiptNote[]
+  payments     SupplierPayment[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([businessId, poNumber])
+  @@index([organizationId, businessId, status, createdAt])
+  @@index([supplierId])
+}
+
+model PurchaseOrderItem {
+  id                           String    @id @default(uuid())
+  purchaseOrderId              String
+  variantId                    String
+  quantityOrdered              Int
+  quantityReceived             Int       @default(0)
+  qcRejectedQuantity           Int       @default(0)
+  unitPriceForeignCents        Int       @default(0) // e.g. 2550 = 25.50 CNY/USD/BDT
+  unitPriceBdtPoisha           BigInt    @default(0)
+  allocatedLandedPerUnitPoisha BigInt    @default(0)
+  finalLandedUnitCostPoisha    BigInt    @default(0)
+  weightGrams                  Int       @default(0)
+  expiresAt                    DateTime?
+
+  purchaseOrder PurchaseOrder  @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  variant       ProductVariant @relation(fields: [variantId], references: [id], onDelete: Restrict)
+
+  @@index([purchaseOrderId])
+  @@index([variantId])
+}
+
+model GoodsReceiptNote {
+  id                      String   @id @default(uuid())
+  organizationId          String
+  businessId              String
+  grnNumber               String
+  purchaseOrderId         String
+  warehouseId             String
+  receivedDate            DateTime @default(now())
+  totalGoodsBdtPoisha     BigInt   @default(0)
+  totalLandedAddonPoisha  BigInt   @default(0)
+  totalInventoryValPoisha BigInt   @default(0)
+  receivedQuantity        Int      @default(0)
+  rejectedQuantity        Int      @default(0)
+  inventoryAccountCode    String   @default("1220") // 1200 Raw Materials or 1220 Finished Goods
+  journalEntryId          String?
+  receivedById            String?
+  note                    String?
+
+  organization  Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business      Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  purchaseOrder PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  warehouse     Warehouse     @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  receivedBy    User?         @relation("GrnReceiver", fields: [receivedById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+
+  @@unique([businessId, grnNumber])
+  @@index([purchaseOrderId])
+}
+
+model SupplierPayment {
+  id                 String   @id @default(uuid())
+  organizationId     String
+  businessId         String
+  supplierId         String
+  purchaseOrderId    String?
+  paymentDate        DateTime @default(now())
+  amountPoisha       BigInt
+  paymentAccountCode String   @default("1010") // 1000 Cash | 1010 Bank | 1020 MFS
+  referenceNo        String?
+  note               String?
+  journalEntryId     String?
+  createdById        String?
+
+  organization  Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business      Business       @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  supplier      Supplier       @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  purchaseOrder PurchaseOrder? @relation(fields: [purchaseOrderId], references: [id], onDelete: SetNull)
+  createdBy     User?          @relation("SupplierPaymentCreator", fields: [createdById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+
+  @@index([businessId, supplierId, paymentDate])
+}
+
+// ============================================================================
+// PHASE 2 — MODULE 11: UNIFIED WORKFORCE, ATTENDANCE, MODERATOR KPIs & PAYROLL
+// ============================================================================
+
+model Employee {
+  id                           String             @id @default(uuid())
+  organizationId               String
+  businessId                   String
+  employeeCode                 String
+  fullName                     String
+  phone                        String?
+  designation                  String
+  department                   EmployeeDepartment @default(PRODUCTION)
+  payModel                     EmployeePayModel   @default(MONTHLY)
+
+  // Pay rates (Integer Poisha)
+  baseSalaryPoisha             BigInt             @default(0) // Monthly base salary
+  dailyRatePoisha              BigInt             @default(0) // Daily wage rate
+  overtimeHourlyRatePoisha     BigInt             @default(0)
+  pieceRatePoisha              BigInt             @default(0) // Per completed production unit
+  commissionPerDeliveredPoisha BigInt             @default(0) // Fixed commission per DELIVERED order
+  commissionBps                Int                @default(0) // Optional % of delivered revenue (100 = 1%)
+
+  // Optional link to ERP User (for Sales Moderator Delivered-Order KPIs & auto-commission)
+  linkedUserId                 String?
+  joinedAt                     DateTime           @default(now())
+  isActive                     Boolean            @default(true)
+  note                         String?
+
+  organization      Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business          Business           @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  linkedUser        User?              @relation("EmployeeUser", fields: [linkedUserId], references: [id], onDelete: SetNull)
+  productionOrders  ProductionOrder[]
+  mtoJobTickets     MtoJobTicket[]
+  attendanceRecords AttendanceRecord[]
+  salaryAdvances    SalaryAdvance[]
+  payrollItems      PayrollItem[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([businessId, employeeCode])
+  @@index([organizationId, businessId, isActive])
+  @@index([businessId, linkedUserId])
+}
+
+model AttendanceRecord {
+  id             String           @id @default(uuid())
+  organizationId String
+  businessId     String
+  employeeId     String
+  workDate       String           // Normalized Asia/Dhaka date string: YYYY-MM-DD
+  status         AttendanceStatus @default(PRESENT)
+  overtimeHours  Float            @default(0)
+  pieceCount     Int              @default(0)
+  note           String?
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  employee     Employee     @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([employeeId, workDate])
+  @@index([businessId, workDate])
+}
+
+model SalaryAdvance {
+  id                    String   @id @default(uuid())
+  organizationId        String
+  businessId            String
+  employeeId            String
+  advanceDate           DateTime @default(now())
+  amountPoisha          BigInt
+  paymentAccountCode    String   @default("1000") // 1000 Cash | 1010 Bank | 1020 MFS
+  isRecovered           Boolean  @default(false)
+  recoveredInPayrollId  String?
+  journalEntryId        String?
+  createdById           String?
+  note                  String?
+
+  organization       Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business           Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  employee           Employee     @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  recoveredInPayroll PayrollRun?  @relation(fields: [recoveredInPayrollId], references: [id], onDelete: SetNull)
+  createdBy          User?        @relation("AdvanceCreator", fields: [createdById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+
+  @@index([businessId, employeeId, isRecovered])
+}
+
+model PayrollRun {
+  id                          String           @id @default(uuid())
+  organizationId              String
+  businessId                  String
+  periodMonth                 String           // YYYY-MM (Asia/Dhaka)
+  status                      PayrollRunStatus @default(DRAFT)
+  totalGrossPoisha            BigInt           @default(0)
+  totalAdvancesDeductedPoisha BigInt           @default(0)
+  totalNetPayablePoisha       BigInt           @default(0)
+  accrualJournalEntryId       String?
+  paymentJournalEntryId       String?
+  paymentAccountCode          String?
+  paidAt                      DateTime?
+  createdById                 String?
+  note                        String?
+
+  organization      Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business          Business        @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  createdBy         User?           @relation("PayrollCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  items             PayrollItem[]
+  recoveredAdvances SalaryAdvance[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([businessId, periodMonth])
+  @@index([organizationId, businessId, status])
+}
+
+model PayrollItem {
+  id                     String @id @default(uuid())
+  payrollRunId           String
+  employeeId             String
+  daysPresent            Int    @default(0)
+  halfDays               Int    @default(0)
+  overtimeHours          Float  @default(0)
+  pieceCount             Int    @default(0)
+  deliveredOrdersCount   Int    @default(0)
+  deliveredRevenuePoisha BigInt @default(0)
+  basePayPoisha          BigInt @default(0)
+  overtimePayPoisha      BigInt @default(0)
+  piecePayPoisha         BigInt @default(0)
+  commissionPayPoisha    BigInt @default(0)
+  bonusPoisha            BigInt @default(0)
+  grossPayPoisha         BigInt @default(0)
+  advanceDeductionPoisha BigInt @default(0)
+  netPayPoisha           BigInt @default(0)
+
+  payrollRun PayrollRun @relation(fields: [payrollRunId], references: [id], onDelete: Cascade)
+  employee   Employee   @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+
+  @@unique([payrollRunId, employeeId])
+  @@index([payrollRunId])
+}
+
+
+// ============================================================================
+// PHASE 3 — FIXED ASSETS, DEPRECIATION, BANK RECONCILIATION, B2B & MOTHER HQ
+// ============================================================================
+
+model FixedAsset {
+  id                     String             @id @default(uuid())
+  organizationId         String
+  businessId             String
+  assetCode              String
+  name                   String
+  category               FixedAssetCategory @default(MACHINERY)
+  purchaseDate           DateTime
+  purchaseCostPoisha     BigInt
+  salvageValuePoisha     BigInt             @default(0)
+  usefulLifeMonths       Int                @default(60)
+  accumulatedDepPoisha   BigInt             @default(0)
+  paymentAccountCode     String             @default("1010")
+  purchaseJournalEntryId String?
+  lastDepreciatedMonth   String?            // YYYY-MM
+  isDisposed             Boolean            @default(false)
+  note                   String?
+
+  organization     Organization           @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business         Business               @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  depreciationRuns AssetDepreciationRun[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([businessId, assetCode])
+  @@index([organizationId, businessId, isDisposed])
+}
+
+model AssetDepreciationRun {
+  id             String   @id @default(uuid())
+  fixedAssetId   String
+  periodMonth    String   // YYYY-MM
+  amountPoisha   BigInt
+  journalEntryId String?
+  createdAt      DateTime @default(now())
+
+  fixedAsset FixedAsset @relation(fields: [fixedAssetId], references: [id], onDelete: Cascade)
+
+  @@unique([fixedAssetId, periodMonth])
+  @@index([periodMonth])
+}
+
+model BankReconciliation {
+  id                     String   @id @default(uuid())
+  organizationId         String
+  businessId             String
+  accountCode            String   // 1000 Cash | 1010 Bank | 1020 MFS or custom 10xx
+  statementDate          DateTime
+  statementBalancePoisha BigInt
+  ledgerBalancePoisha    BigInt
+  differencePoisha       BigInt
+  isMatched              Boolean  @default(false)
+  reconciledById         String?
+  note                   String?
+  createdAt              DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  reconciledBy User?        @relation("ReconciledBy", fields: [reconciledById], references: [id], onDelete: SetNull)
+
+  @@index([businessId, accountCode, statementDate])
+}
+
+// ============================================================================
+// PHASE 3 — WHOLESALE & B2B DEALER CREDIT LEDGERS + DELIVERY CHALLANS
+// ============================================================================
+
+model Dealer {
+  id                    String  @id @default(uuid())
+  organizationId        String
+  businessId            String
+  code                  String
+  businessName          String
+  contactName           String?
+  phone                 String
+  email                 String?
+  address               String?
+  district              String?
+  creditLimitPoisha     BigInt  @default(0) // 0 = no strict cap unless > 0
+  openingBalancePoisha  BigInt  @default(0) // opening receivable owed by dealer
+  discountBps           Int     @default(0) // custom price list discount off wholesale price
+  isActive              Boolean @default(true)
+  note                  String?
+
+  organization Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business        @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  challans     DealerChallan[]
+  payments     DealerPayment[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([businessId, code])
+  @@index([organizationId, businessId, isActive])
+}
+
+model DealerChallan {
+  id                    String              @id @default(uuid())
+  organizationId        String
+  businessId            String
+  challanNumber         String              // e.g. CHL-KHM-20261130-A1B2
+  dealerId              String
+  warehouseId           String
+  challanDate           DateTime            @default(now())
+  dueDate               DateTime?
+  status                DealerChallanStatus @default(ISSUED)
+  subtotalPoisha        BigInt
+  discountPoisha        BigInt              @default(0)
+  totalPoisha           BigInt
+  paidPoisha            BigInt              @default(0)
+  totalCogsPoisha       BigInt              @default(0)
+  revenueJournalEntryId String?
+  createdById           String?
+  note                  String?
+
+  organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business            @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  dealer       Dealer              @relation(fields: [dealerId], references: [id], onDelete: Restrict)
+  warehouse    Warehouse           @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  createdBy    User?               @relation("ChallanCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  items        DealerChallanItem[]
+  payments     DealerPayment[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([businessId, challanNumber])
+  @@index([organizationId, businessId, status, challanDate])
+  @@index([dealerId])
+}
+
+model DealerChallanItem {
+  id              String @id @default(uuid())
+  challanId       String
+  variantId       String
+  sku             String
+  title           String
+  quantity        Int
+  unitPricePoisha BigInt
+  unitCostPoisha  BigInt @default(0)
+  lineTotalPoisha BigInt
+
+  challan DealerChallan  @relation(fields: [challanId], references: [id], onDelete: Cascade)
+  variant ProductVariant @relation(fields: [variantId], references: [id], onDelete: Restrict)
+
+  @@index([challanId])
+}
+
+model DealerPayment {
+  id                 String   @id @default(uuid())
+  organizationId     String
+  businessId         String
+  dealerId           String
+  challanId          String?
+  paymentDate        DateTime @default(now())
+  amountPoisha       BigInt
+  paymentAccountCode String   @default("1010") // 1000 Cash | 1010 Bank | 1020 MFS
+  referenceNo        String?
+  note               String?
+  journalEntryId     String?
+  createdById        String?
+
+  organization Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business       @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  dealer       Dealer         @relation(fields: [dealerId], references: [id], onDelete: Cascade)
+  challan      DealerChallan? @relation(fields: [challanId], references: [id], onDelete: SetNull)
+  createdBy    User?          @relation("DealerPaymentCreator", fields: [createdById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+
+  @@index([businessId, dealerId, paymentDate])
+}
+
+// ============================================================================
+// PHASE 3 — MOTHER HQ GROUP EXPENSE LEDGER (ORGANIZATION-WIDE OVERHEAD)
+// ============================================================================
+
+model HqExpense {
+  id             String   @id @default(uuid())
+  organizationId String
+  expenseDate    DateTime @default(now())
+  category       String   // ERP_HOSTING | LEGAL_TAX | GROUP_RENT | MANAGEMENT | SOFTWARE | OTHER
+  title          String
+  vendorName     String?
+  amountPoisha   BigInt
+  paymentMethod  String   @default("BANK") // BANK | CASH | MFS | CARD
+  referenceNo    String?
+  note           String?
+  createdById    String?
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy    User?        @relation("HqExpenseCreator", fields: [createdById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+
+  @@index([organizationId, expenseDate])
+}
+
+
+// ============================================================================
+// PHASE 4 — SAAS SUBSCRIPTIONS, PLAN QUOTAS & BILLING (bKash/SSLCommerz/Stripe)
+// ============================================================================
+
+model SaasSubscription {
+  id                 String             @id @default(uuid())
+  organizationId     String             @unique
+  planCode           SaasPlanCode       @default(INTERNAL_ENTERPRISE)
+  status             SubscriptionStatus @default(ACTIVE)
+  monthlyPricePoisha BigInt             @default(0)
+  maxBusinesses      Int                @default(-1) // -1 = unlimited
+  maxMonthlyOrders   Int                @default(-1)
+  maxStaffUsers      Int                @default(-1)
+  allowManufacturing Boolean            @default(true)
+  allowB2bDealers    Boolean            @default(true)
+  allowLandedCost    Boolean            @default(true)
+  trialEndsAt        DateTime?
+  currentPeriodStart DateTime           @default(now())
+  currentPeriodEnd   DateTime?
+  autoRenew          Boolean            @default(true)
+
+  organization Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  invoices     BillingInvoice[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model BillingInvoice {
+  id                String               @id @default(uuid())
+  organizationId    String
+  subscriptionId    String
+  invoiceNumber     String               @unique
+  planCode          SaasPlanCode
+  amountPoisha      BigInt
+  currency          String               @default("BDT")
+  provider          BillingProvider      @default(BKASH)
+  status            BillingInvoiceStatus @default(PENDING)
+  gatewayTrxId      String?
+  gatewayPaymentUrl String?
+  periodStart       DateTime
+  periodEnd         DateTime
+  paidAt            DateTime?
+  note              String?
+
+  organization Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  subscription SaasSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([organizationId, status, createdAt])
 }

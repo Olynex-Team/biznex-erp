@@ -25,6 +25,12 @@ import {
   Megaphone,
   Handshake,
   Wrench,
+  Boxes,
+  Receipt,
+  ClipboardList,
+  CreditCard,
+  UserCheck,
+  TrendingUp,
 } from 'lucide-react';
 import type { BusinessFeatureFlags } from '@biznex/shared';
 import { apiRequest, clearStoredTokens, getStoredTokens } from '@/lib/api';
@@ -118,23 +124,36 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
   const motherLinks = [
     { href: '/mother', label: t.nav.motherDashboard, icon: LayoutDashboard },
     { href: '/mother/businesses/new', label: t.nav.createBusiness, icon: PlusCircle },
+    { href: '/mother/hq-expenses', label: t.nav.hqExpenses, icon: Receipt },
+    { href: '/mother/billing', label: t.nav.billing, icon: CreditCard },
     { href: '/mother/fraud', label: t.nav.masterFraud, icon: ShieldAlert },
     { href: '/mother/users', label: t.nav.userManagement, icon: Users },
     { href: '/mother/simulator', label: t.nav.profitSimulator, icon: Calculator },
   ];
 
-  const businessLinks = activeBusiness
+  const businessLinks: Array<{
+    href: string;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    enabled: boolean;
+    badge?: string;
+  }> = activeBusiness
     ? [
         { href: `/b/${activeBusiness.id}`, label: t.workspaceNav.overview, icon: LayoutDashboard, enabled: true },
-        { href: `/b/${activeBusiness.id}#orders`, label: t.workspaceNav.orders, icon: ShoppingCart, enabled: true, badge: 'P1' },
-        { href: `/b/${activeBusiness.id}#pos`, label: t.workspaceNav.offlinePos, icon: Store, enabled: Boolean(flags?.offlinePos), badge: 'P1' },
-        { href: `/b/${activeBusiness.id}#couriers`, label: t.workspaceNav.couriers, icon: Truck, enabled: Boolean(flags?.courierCod), badge: 'P1' },
-        { href: `/b/${activeBusiness.id}#inventory`, label: t.workspaceNav.inventory, icon: Package, enabled: true, badge: 'P1' },
-        { href: `/b/${activeBusiness.id}#production`, label: t.workspaceNav.production, icon: Factory, enabled: Boolean(flags?.manufacturing), badge: 'P2' },
-        { href: `/b/${activeBusiness.id}#mto`, label: t.workspaceNav.mtoJobs, icon: Wrench, enabled: Boolean(flags?.mtoJobs), badge: 'P2' },
-        { href: `/b/${activeBusiness.id}#b2b`, label: t.workspaceNav.b2bDealers, icon: Handshake, enabled: Boolean(flags?.b2bDealers), badge: 'P3' },
-        { href: `/b/${activeBusiness.id}#ads`, label: t.workspaceNav.adSpend, icon: Megaphone, enabled: true, badge: 'P1' },
-        { href: `/b/${activeBusiness.id}#ledger`, label: t.workspaceNav.accounting, icon: BookOpen, enabled: true },
+        { href: `/b/${activeBusiness.id}/orders`, label: t.workspaceNav.orders, icon: ShoppingCart, enabled: true },
+        { href: `/b/${activeBusiness.id}/pos`, label: t.workspaceNav.offlinePos, icon: Store, enabled: Boolean(flags?.offlinePos) },
+        { href: `/b/${activeBusiness.id}/b2b`, label: t.workspaceNav.b2bDealers, icon: Handshake, enabled: Boolean(flags?.b2bDealers) },
+        { href: `/b/${activeBusiness.id}/catalog`, label: t.workspaceNav.catalog, icon: Boxes, enabled: true },
+        { href: `/b/${activeBusiness.id}/inventory`, label: t.workspaceNav.inventory, icon: Package, enabled: true },
+        { href: `/b/${activeBusiness.id}/couriers`, label: t.workspaceNav.couriers, icon: Truck, enabled: Boolean(flags?.courierCod) },
+        { href: `/b/${activeBusiness.id}/procurement`, label: t.workspaceNav.procurement, icon: ClipboardList, enabled: true },
+        { href: `/b/${activeBusiness.id}/production`, label: t.workspaceNav.production, icon: Factory, enabled: Boolean(flags?.manufacturing) },
+        { href: `/b/${activeBusiness.id}/mto`, label: t.workspaceNav.mtoJobs, icon: Wrench, enabled: Boolean(flags?.mtoJobs) },
+        { href: `/b/${activeBusiness.id}/workforce`, label: t.workspaceNav.workforce, icon: UserCheck, enabled: true },
+        { href: `/b/${activeBusiness.id}/marketing`, label: t.workspaceNav.adSpend, icon: Megaphone, enabled: true },
+        { href: `/b/${activeBusiness.id}/profitability`, label: t.workspaceNav.profitability, icon: TrendingUp, enabled: true },
+        { href: `/b/${activeBusiness.id}/expenses`, label: t.workspaceNav.expenses, icon: Receipt, enabled: true },
+        { href: `/b/${activeBusiness.id}/accounting`, label: t.workspaceNav.accounting, icon: BookOpen, enabled: true },
         { href: `/b/${activeBusiness.id}#integrations`, label: t.workspaceNav.integrations, icon: KeyRound, enabled: true },
         { href: `/b/${activeBusiness.id}#settings`, label: t.workspaceNav.settings, icon: Sliders, enabled: true },
       ].filter((item) => item.enabled)
@@ -248,7 +267,7 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
         ) : (
           <>
             <div className="mb-2 flex items-center justify-between px-2">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-teal-400">
+              <p className="truncate text-[11px] font-semibold uppercase tracking-wider text-teal-400">
                 {activeBusiness.name}
               </p>
               <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
@@ -257,15 +276,25 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
             </div>
             {businessLinks.map((item) => {
               const Icon = item.icon;
+              const isHash = item.href.includes('#');
+              const active = !isHash && pathname === item.href;
               return (
                 <Link
                   key={item.label}
                   href={item.href}
                   onClick={() => setMobileOpen(false)}
-                  className="flex items-center justify-between rounded-lg px-3 py-2 text-sm text-slate-300 transition hover:bg-slate-900 hover:text-white"
+                  className={`flex items-center justify-between rounded-lg px-3 py-2 text-sm font-medium transition ${
+                    active
+                      ? 'bg-teal-600 text-white'
+                      : 'text-slate-300 hover:bg-slate-900 hover:text-white'
+                  }`}
                 >
                   <span className="flex items-center gap-2.5">
-                    <Icon className="h-4 w-4 shrink-0 text-slate-400" />
+                    <Icon
+                      className={`h-4 w-4 shrink-0 ${
+                        active ? 'text-white' : 'text-slate-400'
+                      }`}
+                    />
                     <span>{item.label}</span>
                   </span>
                   {item.badge && (
@@ -313,12 +342,10 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
 
   return (
     <div className="flex min-h-screen bg-slate-50">
-      {/* Desktop Sidebar */}
-      <aside className="hidden w-64 shrink-0 lg:block">{sidebarContent}</aside>
+      <aside className="hidden w-64 shrink-0 print:hidden lg:block">{sidebarContent}</aside>
 
-      {/* Mobile Drawer */}
       {mobileOpen && (
-        <div className="fixed inset-0 z-50 flex lg:hidden">
+        <div className="fixed inset-0 z-50 flex print:hidden lg:hidden">
           <div className="w-72 shrink-0">{sidebarContent}</div>
           <div
             className="flex-1 bg-slate-950/60"
@@ -327,9 +354,8 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
         </div>
       )}
 
-      {/* Main content */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex items-center justify-between border-b border-slate-200 bg-white/95 px-4 py-3 backdrop-blur lg:px-8">
+        <header className="sticky top-0 z-30 flex items-center justify-between border-b border-slate-200 bg-white/95 px-4 py-3 backdrop-blur print:hidden lg:px-8">
           <div className="flex items-center gap-3">
             <button
               type="button"
@@ -351,6 +377,15 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
           </div>
 
           <div className="flex items-center gap-2">
+            {activeBusiness && flags?.offlinePos && (
+              <Link
+                href={`/b/${activeBusiness.id}/pos`}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-teal-700"
+              >
+                <Store className="h-3.5 w-3.5" />
+                <span>Quick POS</span>
+              </Link>
+            )}
             {user.isSuperAdmin && (
               <Link
                 href="/mother/businesses/new"

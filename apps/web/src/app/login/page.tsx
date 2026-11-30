@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ShieldCheck } from 'lucide-react';
 import { toast } from 'sonner';
@@ -140,6 +141,12 @@ export default function LoginPage() {
         <p className="mt-6 text-center text-[11px] text-slate-400">
           Single login across all assigned businesses · Role-based access control
         </p>
+        <div className="mt-3 border-t border-slate-100 pt-3 text-center text-xs text-slate-600">
+          Launching a new company on Biznex SaaS?{' '}
+          <Link href="/signup" className="font-bold text-teal-700 hover:underline">
+            Start 14-Day Free Trial
+          </Link>
+        </div>
       </div>
     </div>
   );

@@ -98,3 +98,44 @@ export async function apiRequest<T>(
 
   return (await res.json()) as T;
 }
+
+/**
+ * Authenticated binary file download helper (e.g., Bangla-safe ExcelJS .xlsx financial reports).
+ */
+export async function apiDownload(
+  path: string,
+  fallbackFilename: string,
+): Promise<void> {
+  let { accessToken } = getStoredTokens();
+  const runFetch = (token: string | null) =>
+    fetch(`${API_BASE}${path}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+
+  let res = await runFetch(accessToken);
+  if (res.status === 401) {
+    const newAccess = await tryRefreshToken();
+    if (newAccess) {
+      accessToken = newAccess;
+      res = await runFetch(accessToken);
+    }
+  }
+
+  if (!res.ok) {
+    throw new Error(`Export download failed (${res.status})`);
+  }
+
+  const blob = await res.blob();
+  const disposition = res.headers.get('Content-Disposition') || '';
+  const match = disposition.match(/filename="?([^"]+)"?/i);
+  const filename = match?.[1] || fallbackFilename;
+
+  const url = window.URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.URL.revokeObjectURL(url);
+}

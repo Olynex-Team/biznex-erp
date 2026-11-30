@@ -3,24 +3,17 @@ import * as dotenv from 'dotenv';
 import bcrypt from 'bcryptjs';
 import { createPrismaClient } from './index';
 
+dotenv.config({ path: path.resolve(__dirname, '../../../.env.local') });
 dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
+dotenv.config({ path: path.resolve(process.cwd(), '.env.local') });
 dotenv.config();
 
-/**
- * Bootstraps ONLY the initial Mother Organization and Super Admin account.
- * Intentionally seeds ZERO businesses so Super Admin creates each business fresh
- * from the dashboard using Business Templates.
- */
 async function main() {
-  const prisma = createPrismaClient(
-    process.env.DIRECT_URL || process.env.DATABASE_URL,
-  );
+  const prisma = createPrismaClient(process.env.DIRECT_URL || process.env.DATABASE_URL);
 
   const orgName = process.env.SEED_ORG_NAME || 'Mother Holdings';
   const orgSlug = process.env.SEED_ORG_SLUG || 'mother-holdings';
-  const adminEmail = (
-    process.env.SEED_ADMIN_EMAIL || 'admin@biznex.local'
-  ).toLowerCase();
+  const adminEmail = (process.env.SEED_ADMIN_EMAIL || 'admin@biznex.local').toLowerCase();
   const adminName = process.env.SEED_ADMIN_NAME || 'Super Admin';
   const adminPassword = process.env.SEED_ADMIN_PASSWORD || 'ChangeMe@2026!';
 

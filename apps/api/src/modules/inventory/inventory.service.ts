@@ -1,0 +1,1000 @@
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import {
+  JournalSourceType,
+  Prisma,
+  StockMovementType,
+} from '@biznex/database';
+import { bdtToPoisha } from '@biznex/shared';
+import { randomBytes } from 'node:crypto';
+import { PrismaService } from '../../common/prisma/prisma.service';
+import { AuditService } from '../../common/audit/audit.service';
+import { AuthenticatedUser } from '../../common/auth/auth.decorators';
+import { LedgerService } from '../ledger/ledger.service';
+import {
+  AdjustStockDto,
+  ReceiveStockDto,
+  StockAdjustmentActionDto,
+} from './inventory.dto';
+
+export interface VariantQuantityRequest {
+  variantId: string;
+  quantity: number;
+}
+
+export interface DeductedVariantCost {
+  variantId: string;
+  quantity: number;
+  totalCostPoisha: bigint;
+  averageUnitCostPoisha: bigint;
+}
+
+@Injectable()
+export class InventoryService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly ledger: LedgerService,
+    private readonly audit: AuditService,
+  ) {}
+
+  async getDefaultWarehouse(
+    tx: Prisma.TransactionClient | typeof this.prisma.client,
+    organizationId: string,
+    businessId: string,
+    warehouseId?: string,
+  ) {
+    const wh = warehouseId
+      ? await tx.warehouse.findFirst({
+          where: { id: warehouseId, organizationId, businessId, isActive: true },
+        })
+      : await tx.warehouse.findFirst({
+          where: { organizationId, businessId, isActive: true },
+          orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
+        });
+
+    if (!wh) {
+      throw new NotFoundException('Active warehouse not found for this business.');
+    }
+    return wh;
+  }
+
+  /**
+   * Explodes Virtual Bundle SKUs into their component SKUs for accurate reservation & stock deduction.
+   */
+  async expandToPhysicalVariants(
+    tx: Prisma.TransactionClient | typeof this.prisma.client,
+    businessId: string,
+    items: VariantQuantityRequest[],
+  ): Promise<Map<string, number>> {
+    const variantIds = [...new Set(items.map((i) => i.variantId))];
+    if (variantIds.length === 0) return new Map();
+
+    const variants = await tx.productVariant.findMany({
+      where: { businessId, id: { in: variantIds } },
+      include: {
+        product: { select: { isBundle: true, sourcingMode: true } },
+        bundleComponents: true,
+      },
+    });
+    const map = new Map(variants.map((v) => [v.id, v]));
+    const totals = new Map<string, number>();
+
+    for (const item of items) {
+      const v = map.get(item.variantId);
+      if (!v) continue;
+      if (v.product.sourcingMode === 'SERVICE') continue;
+
+      if (v.product.isBundle && v.bundleComponents.length > 0) {
+        for (const comp of v.bundleComponents) {
+          const prev = totals.get(comp.componentVariantId) ?? 0;
+          totals.set(comp.componentVariantId, prev + comp.quantity * item.quantity);
+        }
+      } else {
+        const prev = totals.get(v.id) ?? 0;
+        totals.set(v.id, prev + item.quantity);
+      }
+    }
+    return totals;
+  }
+
+  async listLevels(organizationId: string, businessId: string) {
+    const variants = await this.prisma.client.productVariant.findMany({
+      where: {
+        organizationId,
+        businessId,
+        isActive: true,
+        product: { isBundle: false, sourcingMode: { not: 'SERVICE' } },
+      },
+      include: {
+        product: {
+          select: {
+            id: true,
+            name: true,
+            category: true,
+            sourcingMode: true,
+            trackExpiry: true,
+            lowStockAlertAt: true,
+          },
+        },
+        stockLevels: {
+          include: { warehouse: { select: { id: true, name: true, code: true } } },
+        },
+        stockBatches: {
+          where: { remainingQuantity: { gt: 0 } },
+          select: { remainingQuantity: true, unitCostPoisha: true, expiresAt: true },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    return variants.map((v) => {
+      const quantityOnHand = v.stockLevels.reduce((s, l) => s + l.quantityOnHand, 0);
+      const quantityAllocated = v.stockLevels.reduce((s, l) => s + l.quantityAllocated, 0);
+      const quantityDamaged = v.stockLevels.reduce((s, l) => s + l.quantityDamaged, 0);
+      const quantityAvailable = Math.max(0, quantityOnHand - quantityAllocated);
+
+      let batchQty = 0;
+      let batchValuation = 0n;
+      let nearestExpiry: Date | null = null;
+      for (const b of v.stockBatches) {
+        batchQty += b.remainingQuantity;
+        batchValuation += BigInt(b.remainingQuantity) * b.unitCostPoisha;
+        if (b.expiresAt && (!nearestExpiry || b.expiresAt < nearestExpiry)) {
+          nearestExpiry = b.expiresAt;
+        }
+      }
+
+      const avgUnitCostPoisha =
+        batchQty > 0 ? batchValuation / BigInt(batchQty) : v.defaultCostPoisha;
+      const inventoryValuePoisha =
+        batchQty > 0
+          ? batchValuation
+          : BigInt(Math.max(0, quantityOnHand)) * v.defaultCostPoisha;
+
+      return {
+        variantId: v.id,
+        sku: v.sku,
+        barcode: v.barcode,
+        variantName: v.variantName,
+        product: v.product,
+        retailPricePoisha: v.retailPricePoisha,
+        quantityOnHand,
+        quantityAllocated,
+        quantityAvailable,
+        quantityDamaged,
+        avgUnitCostPoisha,
+        inventoryValuePoisha,
+        nearestExpiry,
+        isLowStock: quantityAvailable <= v.product.lowStockAlertAt,
+        warehouses: v.stockLevels,
+      };
+    });
+  }
+
+  async listMovements(
+    organizationId: string,
+    businessId: string,
+    page = 1,
+    limit = 30,
+  ) {
+    const safePage = Math.max(1, page);
+    const safeLimit = Math.min(100, Math.max(1, limit));
+
+    const [items, total] = await Promise.all([
+      this.prisma.client.stockMovement.findMany({
+        where: { organizationId, businessId },
+        include: {
+          variant: {
+            select: {
+              sku: true,
+              variantName: true,
+              product: { select: { name: true } },
+            },
+          },
+          warehouse: { select: { name: true, code: true } },
+          batch: { select: { batchCode: true, expiresAt: true } },
+          createdBy: { select: { fullName: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+        skip: (safePage - 1) * safeLimit,
+        take: safeLimit,
+      }),
+      this.prisma.client.stockMovement.count({
+        where: { organizationId, businessId },
+      }),
+    ]);
+
+    return { items, total, page: safePage, limit: safeLimit };
+  }
+
+  async receiveStock(
+    user: AuthenticatedUser,
+    businessId: string,
+    dto: ReceiveStockDto,
+  ) {
+    const variant = await this.prisma.client.productVariant.findFirst({
+      where: {
+        id: dto.variantId,
+        organizationId: user.organizationId,
+        businessId,
+      },
+      include: { product: true },
+    });
+    if (!variant) {
+      throw new NotFoundException('Product variant not found.');
+    }
+    if (variant.product.isBundle || variant.product.sourcingMode === 'SERVICE') {
+      throw new BadRequestException(
+        'Cannot receive physical stock directly into a Virtual Bundle or Service SKU.',
+      );
+    }
+
+    const unitCostPoisha = bdtToPoisha(dto.unitCostBdt);
+    const totalCostPoisha = unitCostPoisha * BigInt(dto.quantity);
+    const batchCode =
+      dto.batchCode?.trim() ||
+      `RCV-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${randomBytes(2).toString('hex').toUpperCase()}`;
+
+    const result = await this.prisma.client.$transaction(async (tx) => {
+      const warehouse = await this.getDefaultWarehouse(
+        tx,
+        user.organizationId,
+        businessId,
+        dto.warehouseId,
+      );
+
+      const batch = await tx.stockBatch.create({
+        data: {
+          organizationId: user.organizationId,
+          businessId,
+          warehouseId: warehouse.id,
+          variantId: variant.id,
+          batchCode,
+          sourceType: dto.sourceType || 'PURCHASE',
+          unitCostPoisha,
+          initialQuantity: dto.quantity,
+          remainingQuantity: dto.quantity,
+          expiresAt: dto.expiresAt ? new Date(dto.expiresAt) : null,
+        },
+      });
+
+      const level = await tx.stockLevel.upsert({
+        where: {
+          warehouseId_variantId: {
+            warehouseId: warehouse.id,
+            variantId: variant.id,
+          },
+        },
+        update: { quantityOnHand: { increment: dto.quantity } },
+        create: {
+          organizationId: user.organizationId,
+          businessId,
+          warehouseId: warehouse.id,
+          variantId: variant.id,
+          quantityOnHand: dto.quantity,
+        },
+      });
+
+      const movement = await tx.stockMovement.create({
+        data: {
+          organizationId: user.organizationId,
+          businessId,
+          warehouseId: warehouse.id,
+          variantId: variant.id,
+          batchId: batch.id,
+          movementType: StockMovementType.IN_RECEIPT,
+          quantityDelta: dto.quantity,
+          balanceAfter: level.quantityOnHand,
+          unitCostPoisha,
+          totalCostPoisha,
+          referenceType: 'MANUAL_RECEIPT',
+          referenceId: batch.id,
+          note: dto.note?.trim() || `Received ${dto.quantity} units (${batchCode})`,
+          createdById: user.id,
+        },
+      });
+
+      return { batch, level, movement };
+    });
+
+    // Auto-post double-entry accounting when total cost > 0
+    if (totalCostPoisha > 0n) {
+      const creditCode = dto.creditAccountCode || '2000'; // Default Supplier Payable (or 1000 Cash / 1010 Bank / 3000 Capital)
+      await this.ledger.postBalancedEntry({
+        organizationId: user.organizationId,
+        businessId,
+        actorUserId: user.id,
+        sourceType: JournalSourceType.PURCHASE_GRN,
+        sourceId: result.batch.id,
+        description: `Stock receipt ${variant.sku} x${dto.quantity} (${batchCode})`,
+        lines: [
+          {
+            accountCode: '1220',
+            debitPoisha: totalCostPoisha,
+            creditPoisha: 0n,
+            description: `Finished Goods Inventory (${variant.sku})`,
+          },
+          {
+            accountCode: creditCode,
+            debitPoisha: 0n,
+            creditPoisha: totalCostPoisha,
+            description: `Inventory funding (${batchCode})`,
+          },
+        ],
+      });
+    }
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      action: 'STOCK_RECEIVED',
+      entityType: 'StockBatch',
+      entityId: result.batch.id,
+      after: {
+        sku: variant.sku,
+        quantity: dto.quantity,
+        unitCostPoisha,
+        batchCode,
+      },
+    });
+
+    return result;
+  }
+
+  async adjustStock(
+    user: AuthenticatedUser,
+    businessId: string,
+    dto: AdjustStockDto,
+  ) {
+    const variant = await this.prisma.client.productVariant.findFirst({
+      where: {
+        id: dto.variantId,
+        organizationId: user.organizationId,
+        businessId,
+      },
+      include: { product: true },
+    });
+    if (!variant) {
+      throw new NotFoundException('Product variant not found.');
+    }
+
+    const isAdd = dto.action === StockAdjustmentActionDto.ADJUSTMENT_ADD;
+    const isDamage = dto.action === StockAdjustmentActionDto.DAMAGE_EXPIRY;
+
+    const result = await this.prisma.client.$transaction(async (tx) => {
+      const warehouse = await this.getDefaultWarehouse(
+        tx,
+        user.organizationId,
+        businessId,
+        dto.warehouseId,
+      );
+
+      let totalCostPoisha = 0n;
+      let newBalance = 0;
+
+      if (isAdd) {
+        const batchCode = `ADJ-${Date.now().toString().slice(-6)}`;
+        const unitCost = variant.defaultCostPoisha;
+        totalCostPoisha = unitCost * BigInt(dto.quantity);
+
+        const batch = await tx.stockBatch.create({
+          data: {
+            organizationId: user.organizationId,
+            businessId,
+            warehouseId: warehouse.id,
+            variantId: variant.id,
+            batchCode,
+            sourceType: 'ADJUSTMENT',
+            unitCostPoisha: unitCost,
+            initialQuantity: dto.quantity,
+            remainingQuantity: dto.quantity,
+          },
+        });
+
+        const level = await tx.stockLevel.upsert({
+          where: {
+            warehouseId_variantId: {
+              warehouseId: warehouse.id,
+              variantId: variant.id,
+            },
+          },
+          update: { quantityOnHand: { increment: dto.quantity } },
+          create: {
+            organizationId: user.organizationId,
+            businessId,
+            warehouseId: warehouse.id,
+            variantId: variant.id,
+            quantityOnHand: dto.quantity,
+          },
+        });
+        newBalance = level.quantityOnHand;
+
+        await tx.stockMovement.create({
+          data: {
+            organizationId: user.organizationId,
+            businessId,
+            warehouseId: warehouse.id,
+            variantId: variant.id,
+            batchId: batch.id,
+            movementType: StockMovementType.ADJUSTMENT_ADD,
+            quantityDelta: dto.quantity,
+            balanceAfter: newBalance,
+            unitCostPoisha: unitCost,
+            totalCostPoisha,
+            referenceType: 'ADJUSTMENT',
+            note: dto.reason,
+            createdById: user.id,
+          },
+        });
+      } else {
+        const deducted = await this.consumeVariantFromBatches(tx, {
+          organizationId: user.organizationId,
+          businessId,
+          warehouseId: warehouse.id,
+          variantId: variant.id,
+          quantity: dto.quantity,
+          movementType: isDamage
+            ? StockMovementType.DAMAGE_EXPIRY
+            : StockMovementType.ADJUSTMENT_SUB,
+          releaseReservation: false,
+          incrementDamaged: isDamage,
+          referenceType: 'ADJUSTMENT',
+          note: dto.reason,
+          actorUserId: user.id,
+        });
+        totalCostPoisha = deducted.totalCostPoisha;
+        newBalance = deducted.balanceAfter;
+      }
+
+      return { variantId: variant.id, sku: variant.sku, balanceAfter: newBalance, totalCostPoisha };
+    });
+
+    if (!isAdd && result.totalCostPoisha > 0n) {
+      await this.ledger.postBalancedEntry({
+        organizationId: user.organizationId,
+        businessId,
+        actorUserId: user.id,
+        sourceType: JournalSourceType.EXPENSE,
+        description: `Inventory write-off (${dto.action}): ${variant.sku} x${dto.quantity} — ${dto.reason}`,
+        lines: [
+          {
+            accountCode: '5200',
+            debitPoisha: result.totalCostPoisha,
+            creditPoisha: 0n,
+            description: dto.reason,
+          },
+          {
+            accountCode: '1220',
+            debitPoisha: 0n,
+            creditPoisha: result.totalCostPoisha,
+            description: `Finished Goods write-off (${variant.sku})`,
+          },
+        ],
+      });
+    }
+
+    return result;
+  }
+
+  /**
+   * Soft-reserves physical SKU stock when an order is CONFIRMED.
+   */
+  async reserveStockInTx(
+    tx: Prisma.TransactionClient,
+    organizationId: string,
+    businessId: string,
+    items: VariantQuantityRequest[],
+  ) {
+    const physical = await this.expandToPhysicalVariants(tx, businessId, items);
+    if (physical.size === 0) return;
+
+    const warehouse = await this.getDefaultWarehouse(tx, organizationId, businessId);
+    for (const [variantId, qty] of physical.entries()) {
+      await tx.stockLevel.upsert({
+        where: {
+          warehouseId_variantId: { warehouseId: warehouse.id, variantId },
+        },
+        update: { quantityAllocated: { increment: qty } },
+        create: {
+          organizationId,
+          businessId,
+          warehouseId: warehouse.id,
+          variantId,
+          quantityOnHand: 0,
+          quantityAllocated: qty,
+        },
+      });
+    }
+  }
+
+  /**
+   * Releases soft-reservation when a CONFIRMED order is CANCELLED prior to physical dispatch.
+   */
+  async releaseReservationInTx(
+    tx: Prisma.TransactionClient,
+    organizationId: string,
+    businessId: string,
+    items: VariantQuantityRequest[],
+  ) {
+    const physical = await this.expandToPhysicalVariants(tx, businessId, items);
+    if (physical.size === 0) return;
+
+    const warehouse = await this.getDefaultWarehouse(tx, organizationId, businessId);
+    for (const [variantId, qty] of physical.entries()) {
+      const existing = await tx.stockLevel.findUnique({
+        where: {
+          warehouseId_variantId: { warehouseId: warehouse.id, variantId },
+        },
+      });
+      if (existing) {
+        const nextAllocated = Math.max(0, existing.quantityAllocated - qty);
+        await tx.stockLevel.update({
+          where: { id: existing.id },
+          data: { quantityAllocated: nextAllocated },
+        });
+      }
+    }
+  }
+
+  /**
+   * Physical Stock-Out Boundary (OUT_DISPATCH or OUT_SALE) using FEFO (for perishable) or FIFO batches.
+   * Returns exact historical batch COGS per requested item (including Virtual Bundles!).
+   */
+  async deductPhysicalStockInTx(
+    tx: Prisma.TransactionClient,
+    params: {
+      organizationId: string;
+      businessId: string;
+      items: VariantQuantityRequest[];
+      movementType: 'OUT_DISPATCH' | 'OUT_SALE';
+      wasReserved: boolean;
+      referenceType: string;
+      referenceId: string;
+      note?: string;
+      actorUserId?: string;
+    },
+  ): Promise<{
+    totalCogsPoisha: bigint;
+    perRequestedVariant: Map<string, DeductedVariantCost>;
+  }> {
+    const warehouse = await this.getDefaultWarehouse(
+      tx,
+      params.organizationId,
+      params.businessId,
+    );
+
+    const perRequestedVariant = new Map<string, DeductedVariantCost>();
+    let totalCogsPoisha = 0n;
+
+    for (const req of params.items) {
+      const variant = await tx.productVariant.findFirst({
+        where: { id: req.variantId, businessId: params.businessId },
+        include: {
+          product: { select: { isBundle: true, sourcingMode: true } },
+          bundleComponents: true,
+        },
+      });
+      if (!variant || variant.product.sourcingMode === 'SERVICE') {
+        perRequestedVariant.set(req.variantId, {
+          variantId: req.variantId,
+          quantity: req.quantity,
+          totalCostPoisha: 0n,
+          averageUnitCostPoisha: 0n,
+        });
+        continue;
+      }
+
+      let itemTotalCost = 0n;
+
+      if (variant.product.isBundle && variant.bundleComponents.length > 0) {
+        for (const comp of variant.bundleComponents) {
+          const consumed = await this.consumeVariantFromBatches(tx, {
+            organizationId: params.organizationId,
+            businessId: params.businessId,
+            warehouseId: warehouse.id,
+            variantId: comp.componentVariantId,
+            quantity: comp.quantity * req.quantity,
+            movementType: params.movementType as StockMovementType,
+            releaseReservation: params.wasReserved,
+            incrementDamaged: false,
+            referenceType: params.referenceType,
+            referenceId: params.referenceId,
+            note: params.note || `Bundle ${variant.sku} component`,
+            actorUserId: params.actorUserId,
+          });
+          itemTotalCost += consumed.totalCostPoisha;
+        }
+      } else {
+        const consumed = await this.consumeVariantFromBatches(tx, {
+          organizationId: params.organizationId,
+          businessId: params.businessId,
+          warehouseId: warehouse.id,
+          variantId: variant.id,
+          quantity: req.quantity,
+          movementType: params.movementType as StockMovementType,
+          releaseReservation: params.wasReserved,
+          incrementDamaged: false,
+          referenceType: params.referenceType,
+          referenceId: params.referenceId,
+          note: params.note,
+          actorUserId: params.actorUserId,
+        });
+        itemTotalCost += consumed.totalCostPoisha;
+      }
+
+      totalCogsPoisha += itemTotalCost;
+      const existing = perRequestedVariant.get(req.variantId);
+      const combinedQty = (existing?.quantity ?? 0) + req.quantity;
+      const combinedCost = (existing?.totalCostPoisha ?? 0n) + itemTotalCost;
+      perRequestedVariant.set(req.variantId, {
+        variantId: req.variantId,
+        quantity: combinedQty,
+        totalCostPoisha: combinedCost,
+        averageUnitCostPoisha:
+          combinedQty > 0 ? combinedCost / BigInt(combinedQty) : 0n,
+      });
+    }
+
+    return { totalCogsPoisha, perRequestedVariant };
+  }
+
+  /**
+   * Consumes stock from StockBatches (FEFO when trackExpiry is enabled, else FIFO)
+   * and writes append-only StockMovement records.
+   */
+  private async consumeVariantFromBatches(
+    tx: Prisma.TransactionClient,
+    params: {
+      organizationId: string;
+      businessId: string;
+      warehouseId: string;
+      variantId: string;
+      quantity: number;
+      movementType: StockMovementType;
+      releaseReservation: boolean;
+      incrementDamaged: boolean;
+      referenceType: string;
+      referenceId?: string;
+      note?: string;
+      actorUserId?: string;
+    },
+  ): Promise<{ totalCostPoisha: bigint; balanceAfter: number }> {
+    const variant = await tx.productVariant.findUniqueOrThrow({
+      where: { id: params.variantId },
+      include: { product: { select: { trackExpiry: true } } },
+    });
+
+    const batches = await tx.stockBatch.findMany({
+      where: {
+        businessId: params.businessId,
+        warehouseId: params.warehouseId,
+        variantId: params.variantId,
+        remainingQuantity: { gt: 0 },
+      },
+      orderBy: variant.product.trackExpiry
+        ? [{ expiresAt: 'asc' }, { receivedAt: 'asc' }]
+        : [{ receivedAt: 'asc' }],
+    });
+
+    const level = await tx.stockLevel.upsert({
+      where: {
+        warehouseId_variantId: {
+          warehouseId: params.warehouseId,
+          variantId: params.variantId,
+        },
+      },
+      update: {},
+      create: {
+        organizationId: params.organizationId,
+        businessId: params.businessId,
+        warehouseId: params.warehouseId,
+        variantId: params.variantId,
+        quantityOnHand: 0,
+      },
+    });
+
+    let remainingToTake = params.quantity;
+    let runningBalance = level.quantityOnHand;
+    let totalCostPoisha = 0n;
+
+    for (const batch of batches) {
+      if (remainingToTake <= 0) break;
+      const take = Math.min(batch.remainingQuantity, remainingToTake);
+      remainingToTake -= take;
+      runningBalance -= take;
+
+      const sliceCost = batch.unitCostPoisha * BigInt(take);
+      totalCostPoisha += sliceCost;
+
+      await tx.stockBatch.update({
+        where: { id: batch.id },
+        data: { remainingQuantity: { decrement: take } },
+      });
+
+      await tx.stockMovement.create({
+        data: {
+          organizationId: params.organizationId,
+          businessId: params.businessId,
+          warehouseId: params.warehouseId,
+          variantId: params.variantId,
+          batchId: batch.id,
+          movementType: params.movementType,
+          quantityDelta: -take,
+          balanceAfter: runningBalance,
+          unitCostPoisha: batch.unitCostPoisha,
+          totalCostPoisha: sliceCost,
+          referenceType: params.referenceType,
+          referenceId: params.referenceId ?? null,
+          note: params.note ?? null,
+          createdById: params.actorUserId ?? null,
+        },
+      });
+    }
+
+    // Backorder / untracked opening fallback using variant.defaultCostPoisha
+    if (remainingToTake > 0) {
+      runningBalance -= remainingToTake;
+      const fallbackCost = variant.defaultCostPoisha * BigInt(remainingToTake);
+      totalCostPoisha += fallbackCost;
+
+      await tx.stockMovement.create({
+        data: {
+          organizationId: params.organizationId,
+          businessId: params.businessId,
+          warehouseId: params.warehouseId,
+          variantId: params.variantId,
+          movementType: params.movementType,
+          quantityDelta: -remainingToTake,
+          balanceAfter: runningBalance,
+          unitCostPoisha: variant.defaultCostPoisha,
+          totalCostPoisha: fallbackCost,
+          referenceType: params.referenceType,
+          referenceId: params.referenceId ?? null,
+          note: `${params.note || ''} (unbatched fallback)`.trim(),
+          createdById: params.actorUserId ?? null,
+        },
+      });
+    }
+
+    const nextAllocated = params.releaseReservation
+      ? Math.max(0, level.quantityAllocated - params.quantity)
+      : level.quantityAllocated;
+
+    await tx.stockLevel.update({
+      where: { id: level.id },
+      data: {
+        quantityOnHand: runningBalance,
+        quantityAllocated: nextAllocated,
+        ...(params.incrementDamaged
+          ? { quantityDamaged: { increment: params.quantity } }
+          : {}),
+      },
+    });
+
+    return { totalCostPoisha, balanceAfter: runningBalance };
+  }
+
+  /**
+   * Phase 2 helper: Issue raw materials / packaging / MTO consumables from batches (FEFO/FIFO)
+   * inside an enclosing transaction, returning exact historical batch cost.
+   */
+  async issueStockInTx(
+    tx: Prisma.TransactionClient,
+    params: {
+      organizationId: string;
+      businessId: string;
+      warehouseId: string;
+      variantId: string;
+      quantity: number;
+      referenceType: string;
+      referenceId: string;
+      note?: string;
+      actorUserId?: string;
+    },
+  ): Promise<{ totalCostPoisha: bigint; balanceAfter: number }> {
+    return this.consumeVariantFromBatches(tx, {
+      organizationId: params.organizationId,
+      businessId: params.businessId,
+      warehouseId: params.warehouseId,
+      variantId: params.variantId,
+      quantity: params.quantity,
+      movementType: StockMovementType.PRODUCTION_ISSUE,
+      releaseReservation: false,
+      incrementDamaged: false,
+      referenceType: params.referenceType,
+      referenceId: params.referenceId,
+      note: params.note,
+      actorUserId: params.actorUserId,
+    });
+  }
+
+  /**
+   * Phase 2 helper: Receive a batch from Procurement GRN or Production Yield inside a transaction.
+   * Persists immutable historical unitCostPoisha and optional FEFO expiresAt.
+   */
+  async receiveBatchInTx(
+    tx: Prisma.TransactionClient,
+    params: {
+      organizationId: string;
+      businessId: string;
+      warehouseId: string;
+      variantId: string;
+      quantity: number;
+      unitCostPoisha: bigint;
+      batchCode: string;
+      sourceType: 'PURCHASE' | 'PRODUCTION';
+      movementType: 'IN_RECEIPT' | 'PRODUCTION_YIELD';
+      manufacturedAt?: Date | null;
+      expiresAt?: Date | null;
+      referenceType: string;
+      referenceId: string;
+      note?: string;
+      actorUserId?: string;
+    },
+  ) {
+    const totalCostPoisha = params.unitCostPoisha * BigInt(params.quantity);
+
+    const batch = await tx.stockBatch.create({
+      data: {
+        organizationId: params.organizationId,
+        businessId: params.businessId,
+        warehouseId: params.warehouseId,
+        variantId: params.variantId,
+        batchCode: params.batchCode,
+        sourceType: params.sourceType,
+        unitCostPoisha: params.unitCostPoisha,
+        initialQuantity: params.quantity,
+        remainingQuantity: params.quantity,
+        manufacturedAt: params.manufacturedAt ?? null,
+        expiresAt: params.expiresAt ?? null,
+      },
+    });
+
+    const level = await tx.stockLevel.upsert({
+      where: {
+        warehouseId_variantId: {
+          warehouseId: params.warehouseId,
+          variantId: params.variantId,
+        },
+      },
+      update: { quantityOnHand: { increment: params.quantity } },
+      create: {
+        organizationId: params.organizationId,
+        businessId: params.businessId,
+        warehouseId: params.warehouseId,
+        variantId: params.variantId,
+        quantityOnHand: params.quantity,
+      },
+    });
+
+    await tx.stockMovement.create({
+      data: {
+        organizationId: params.organizationId,
+        businessId: params.businessId,
+        warehouseId: params.warehouseId,
+        variantId: params.variantId,
+        batchId: batch.id,
+        movementType: params.movementType as StockMovementType,
+        quantityDelta: params.quantity,
+        balanceAfter: level.quantityOnHand,
+        unitCostPoisha: params.unitCostPoisha,
+        totalCostPoisha,
+        referenceType: params.referenceType,
+        referenceId: params.referenceId,
+        note: params.note ?? null,
+        createdById: params.actorUserId ?? null,
+      },
+    });
+
+    if (params.unitCostPoisha > 0n) {
+      await tx.productVariant.update({
+        where: { id: params.variantId },
+        data: { defaultCostPoisha: params.unitCostPoisha },
+      });
+    }
+
+    return { batch, balanceAfter: level.quantityOnHand, totalCostPoisha };
+  }
+
+  /**
+   * FEFO Expiry Risk Report (<30d, 30-60d, 60-90d, and already expired batches).
+   */
+  async getExpiryRiskReport(organizationId: string, businessId: string) {
+    const batches = await this.prisma.client.stockBatch.findMany({
+      where: {
+        organizationId,
+        businessId,
+        remainingQuantity: { gt: 0 },
+        expiresAt: { not: null },
+      },
+      include: {
+        variant: {
+          select: {
+            id: true,
+            sku: true,
+            variantName: true,
+            product: { select: { id: true, name: true, trackExpiry: true } },
+          },
+        },
+        warehouse: { select: { id: true, name: true, code: true } },
+      },
+      orderBy: { expiresAt: 'asc' },
+    });
+
+    const nowMs = Date.now();
+    const dayMs = 24 * 60 * 60 * 1000;
+
+    let expiredCount = 0;
+    let critical30Count = 0;
+    let warning60Count = 0;
+    let watch90Count = 0;
+    let expiredValuePoisha = 0n;
+    let critical30ValuePoisha = 0n;
+    let warning60ValuePoisha = 0n;
+    let watch90ValuePoisha = 0n;
+
+    const items = batches.map((b) => {
+      const daysToExpiry = Math.ceil(
+        ((b.expiresAt as Date).getTime() - nowMs) / dayMs,
+      );
+      const valuePoisha = BigInt(b.remainingQuantity) * b.unitCostPoisha;
+      let bucket: 'EXPIRED' | 'CRITICAL_30D' | 'WARNING_60D' | 'WATCH_90D' | 'HEALTHY' =
+        'HEALTHY';
+
+      if (daysToExpiry <= 0) {
+        bucket = 'EXPIRED';
+        expiredCount++;
+        expiredValuePoisha += valuePoisha;
+      } else if (daysToExpiry <= 30) {
+        bucket = 'CRITICAL_30D';
+        critical30Count++;
+        critical30ValuePoisha += valuePoisha;
+      } else if (daysToExpiry <= 60) {
+        bucket = 'WARNING_60D';
+        warning60Count++;
+        warning60ValuePoisha += valuePoisha;
+      } else if (daysToExpiry <= 90) {
+        bucket = 'WATCH_90D';
+        watch90Count++;
+        watch90ValuePoisha += valuePoisha;
+      }
+
+      return {
+        batchId: b.id,
+        batchCode: b.batchCode,
+        sourceType: b.sourceType,
+        variantId: b.variant.id,
+        sku: b.variant.sku,
+        variantName: b.variant.variantName,
+        productName: b.variant.product.name,
+        warehouseName: b.warehouse.name,
+        remainingQuantity: b.remainingQuantity,
+        unitCostPoisha: b.unitCostPoisha,
+        valuePoisha,
+        manufacturedAt: b.manufacturedAt,
+        expiresAt: b.expiresAt,
+        daysToExpiry,
+        bucket,
+      };
+    });
+
+    return {
+      summary: {
+        totalTrackedBatches: items.length,
+        expiredCount,
+        critical30Count,
+        warning60Count,
+        watch90Count,
+        expiredValuePoisha,
+        critical30ValuePoisha,
+        warning60ValuePoisha,
+        watch90ValuePoisha,
+      },
+      items,
+    };
+  }
+}

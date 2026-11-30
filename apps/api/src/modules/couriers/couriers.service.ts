@@ -1,0 +1,943 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import {
+  CourierProvider,
+  FraudRiskStatus,
+  IntegrationProvider,
+  JournalSourceType,
+  OrderStatus,
+  Prisma,
+  ReturnInspectionStatus,
+  ShipmentStatus,
+  StockMovementType,
+} from '@biznex/database';
+import {
+  applyBasisPoints,
+  BalancedJournalLineInput,
+  bdtToPoisha,
+  normalizeBdPhone,
+  poishaToBdt,
+} from '@biznex/shared';
+import { PrismaService } from '../../common/prisma/prisma.service';
+import { CredentialVaultService } from '../../common/crypto/credential-vault.service';
+import { AuditService } from '../../common/audit/audit.service';
+import { AuthenticatedUser } from '../../common/auth/auth.decorators';
+import { OrdersService } from '../orders/orders.service';
+import { InventoryService } from '../inventory/inventory.service';
+import { LedgerService } from '../ledger/ledger.service';
+import {
+  bookWithPathao,
+  bookWithRedx,
+  bookWithSteadfast,
+  checkSteadfastLiveStatus,
+  normalizeCourierStatus,
+  queryBDCourierFraud,
+} from './providers.adapter';
+import {
+  CompleteReturnInspectionDto,
+  DispatchOrderDto,
+  SettleCodPayoutDto,
+} from './couriers.dto';
+
+const TERMINAL_SHIPMENT_STATES: ShipmentStatus[] = [
+  ShipmentStatus.DELIVERED,
+  ShipmentStatus.RETURNED,
+  ShipmentStatus.CANCELLED,
+];
+
+@Injectable()
+export class CouriersService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly vault: CredentialVaultService,
+    private readonly ordersService: OrdersService,
+    private readonly inventory: InventoryService,
+    private readonly ledger: LedgerService,
+    private readonly audit: AuditService,
+  ) {}
+
+  private async getDecryptedProviderSecrets(
+    organizationId: string,
+    businessId: string,
+    provider: IntegrationProvider,
+  ): Promise<Record<string, string> | null> {
+    const cred = await this.prisma.client.integrationCredential.findFirst({
+      where: { organizationId, businessId, provider, isActive: true },
+      orderBy: { updatedAt: 'desc' },
+    });
+    if (!cred) return null;
+    return this.vault.decryptJson<Record<string, string>>({
+      ciphertext: cred.encryptedPayload,
+      iv: cred.iv,
+      authTag: cred.authTag,
+    });
+  }
+
+  async listShipments(
+    organizationId: string,
+    businessId: string,
+    status?: string,
+  ) {
+    return this.prisma.client.shipment.findMany({
+      where: {
+        organizationId,
+        businessId,
+        ...(status && status !== 'ALL'
+          ? { status: status as ShipmentStatus }
+          : {}),
+      },
+      include: {
+        order: {
+          select: {
+            id: true,
+            orderNumber: true,
+            customerName: true,
+            customerPhone: true,
+            customerAddress: true,
+            totalPoisha: true,
+            status: true,
+          },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 150,
+    });
+  }
+
+  /**
+   * Books consignment with Steadfast, Pathao, RedX, or Manual Rider.
+   * Uses atomic booking lock and executes external courier HTTP strictly outside DB transactions.
+   */
+  async dispatchOrder(
+    user: AuthenticatedUser,
+    businessId: string,
+    orderId: string,
+    dto: DispatchOrderDto,
+  ) {
+    const order = await this.prisma.client.order.findFirst({
+      where: { id: orderId, organizationId: user.organizationId, businessId },
+      include: { items: true, shipment: true },
+    });
+    if (!order) throw new NotFoundException('Order not found.');
+
+    if (order.shipment?.consignmentId && order.shipment.status !== 'CANCELLED') {
+      throw new ConflictException(
+        `Order ${order.orderNumber} is already booked (${order.shipment.provider}: ${order.shipment.trackingCode}).`,
+      );
+    }
+
+    // Acquire atomic bookingInProgress lock (prevent double courier dispatch)
+    const staleCutoff = new Date(Date.now() - 2 * 60 * 1000);
+    if (
+      order.shipment?.bookingInProgress &&
+      order.shipment.bookingLockedAt &&
+      order.shipment.bookingLockedAt > staleCutoff
+    ) {
+      throw new ConflictException('Courier booking is already in progress for this order.');
+    }
+
+    const provider = dto.provider as CourierProvider;
+    const lockRecord = await this.prisma.client.shipment.upsert({
+      where: { orderId: order.id },
+      update: {
+        provider,
+        bookingInProgress: true,
+        bookingLockedAt: new Date(),
+        lastError: null,
+      },
+      create: {
+        organizationId: user.organizationId,
+        businessId,
+        orderId: order.id,
+        provider,
+        status: ShipmentStatus.PENDING_BOOKING,
+        codAmountPoisha: order.codAmountPoisha,
+        bookingInProgress: true,
+        bookingLockedAt: new Date(),
+      },
+    });
+
+    try {
+      let consignmentId = order.orderNumber;
+      let trackingCode = order.orderNumber;
+      let trackingUrl: string | undefined;
+      let providerStatus = 'dispatched';
+      let deliveryFeeBdt = dto.estimatedDeliveryFeeBdt ?? 0;
+      let rawResponse: Record<string, unknown> = { mode: 'MANUAL' };
+
+      if (provider !== CourierProvider.MANUAL) {
+        const secrets = await this.getDecryptedProviderSecrets(
+          user.organizationId,
+          businessId,
+          provider as unknown as IntegrationProvider,
+        );
+        if (!secrets) {
+          throw new BadRequestException(
+            `${provider} credentials are not configured yet. Save them in Business Settings → Courier Vault first.`,
+          );
+        }
+
+        const bookingPayload = {
+          invoice: order.orderNumber,
+          recipientName: order.customerName,
+          recipientPhone: order.normalizedPhone,
+          recipientAddress: order.customerAddress,
+          codAmountBdt: poishaToBdt(order.codAmountPoisha),
+          note: dto.note || order.customerNote || undefined,
+          itemDescription: order.items
+            .map((i) => `${i.title} x${i.quantity}`)
+            .join(', '),
+        };
+
+        const booked =
+          provider === CourierProvider.STEADFAST
+            ? await bookWithSteadfast(secrets, bookingPayload)
+            : provider === CourierProvider.PATHAO
+              ? await bookWithPathao(secrets, bookingPayload)
+              : await bookWithRedx(secrets, bookingPayload);
+
+        consignmentId = booked.consignmentId;
+        trackingCode = booked.trackingCode;
+        trackingUrl = booked.trackingUrl;
+        providerStatus = booked.providerStatus;
+        deliveryFeeBdt =
+          booked.deliveryFeeBdt > 0
+            ? booked.deliveryFeeBdt
+            : dto.estimatedDeliveryFeeBdt ?? 0;
+        rawResponse = booked.raw;
+      }
+
+      const deliveryFeePoisha = bdtToPoisha(deliveryFeeBdt);
+      const codFeeBps =
+        dto.codFeeBps ?? (provider === CourierProvider.MANUAL ? 0 : 100);
+      const codFeePoisha = applyBasisPoints(order.codAmountPoisha, codFeeBps);
+      const netReceivablePoisha =
+        order.codAmountPoisha > deliveryFeePoisha + codFeePoisha
+          ? order.codAmountPoisha - deliveryFeePoisha - codFeePoisha
+          : 0n;
+
+      const shipment = await this.prisma.client.shipment.update({
+        where: { id: lockRecord.id },
+        data: {
+          consignmentId,
+          trackingCode,
+          trackingUrl: trackingUrl ?? null,
+          providerStatus,
+          status: ShipmentStatus.BOOKED,
+          codAmountPoisha: order.codAmountPoisha,
+          deliveryFeePoisha,
+          codFeePoisha,
+          netReceivablePoisha,
+          bookingInProgress: false,
+          dispatchedAt: new Date(),
+          lastSyncedAt: new Date(),
+          rawBookingResponse: rawResponse as Prisma.InputJsonValue,
+        },
+      });
+
+      // Transition order to DISPATCHED (executes physical stock-out & batch COGS lock)
+      await this.ordersService.updateStatus(
+        user,
+        user.organizationId,
+        businessId,
+        order.id,
+        {
+          status: OrderStatus.DISPATCHED as unknown as never,
+          note: `Booked via ${provider} (${trackingCode})`,
+        },
+      );
+
+      return shipment;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await this.prisma.client.shipment.update({
+        where: { id: lockRecord.id },
+        data: { bookingInProgress: false, lastError: msg },
+      });
+      throw new BadRequestException(msg);
+    }
+  }
+
+  /**
+   * Live courier status sync (Steadfast API supported directly; safe terminal state protection).
+   */
+  async syncShipmentStatus(
+    user: AuthenticatedUser,
+    businessId: string,
+    shipmentId: string,
+  ) {
+    const shipment = await this.prisma.client.shipment.findFirst({
+      where: { id: shipmentId, organizationId: user.organizationId, businessId },
+    });
+    if (!shipment || !shipment.consignmentId) {
+      throw new NotFoundException('Booked shipment not found.');
+    }
+    if (TERMINAL_SHIPMENT_STATES.includes(shipment.status)) {
+      return { shipment, skipped: true, reason: 'Already in terminal state' };
+    }
+
+    if (shipment.provider === CourierProvider.STEADFAST) {
+      const secrets = await this.getDecryptedProviderSecrets(
+        user.organizationId,
+        businessId,
+        IntegrationProvider.STEADFAST,
+      );
+      if (!secrets) {
+        throw new BadRequestException('Steadfast credentials missing from vault.');
+      }
+
+      const live = await checkSteadfastLiveStatus(secrets, shipment.consignmentId);
+      return this.applyNormalizedShipmentTransition(
+        user,
+        shipment.id,
+        live.providerStatus,
+        live.normalizedStatus as ShipmentStatus,
+      );
+    }
+
+    return {
+      shipment,
+      skipped: true,
+      reason: `Manual or webhook-driven status updates active for ${shipment.provider}.`,
+    };
+  }
+
+  /**
+   * Idempotent Webhook Receiver for Steadfast, Pathao & RedX.
+   */
+  async handleWebhook(
+    providerRaw: string,
+    businessId: string,
+    payload: Record<string, unknown>,
+  ) {
+    const provider = providerRaw.toUpperCase() as CourierProvider;
+    const consignmentId = String(
+      payload.consignment_id || payload.tracking_id || payload.invoice || '',
+    );
+    const rawStatus = String(
+      payload.status || payload.delivery_status || payload.order_status || '',
+    );
+
+    const business = await this.prisma.client.business.findUnique({
+      where: { id: businessId },
+      select: { id: true, organizationId: true },
+    });
+    if (!business) throw new NotFoundException('Unknown businessId.');
+
+    const eventId = String(
+      payload.event_id ||
+        `${provider}:${businessId}:${consignmentId}:${rawStatus}:${payload.updated_at || new Date().toISOString().slice(0, 16)}`,
+    );
+
+    const existingLog = await this.prisma.client.courierWebhookLog.findUnique({
+      where: { eventId },
+    });
+    if (existingLog) {
+      return { ok: true, deduplicated: true };
+    }
+
+    await this.prisma.client.courierWebhookLog.create({
+      data: {
+        organizationId: business.organizationId,
+        businessId: business.id,
+        provider,
+        eventId,
+        consignmentId: consignmentId || null,
+        payloadJson: payload as Prisma.InputJsonValue,
+      },
+    });
+
+    if (!consignmentId) return { ok: true, matched: false };
+
+    const shipment = await this.prisma.client.shipment.findFirst({
+      where: {
+        businessId,
+        OR: [{ consignmentId }, { trackingCode: consignmentId }],
+      },
+    });
+    if (!shipment) return { ok: true, matched: false };
+
+    const normalized = normalizeCourierStatus(rawStatus) as ShipmentStatus;
+    await this.applyNormalizedShipmentTransition(
+      null,
+      shipment.id,
+      rawStatus,
+      normalized,
+    );
+
+    return { ok: true, matched: true, shipmentId: shipment.id, status: normalized };
+  }
+
+  private async applyNormalizedShipmentTransition(
+    user: AuthenticatedUser | null,
+    shipmentId: string,
+    providerStatus: string,
+    nextStatus: ShipmentStatus,
+  ) {
+    const shipment = await this.prisma.client.shipment.findUniqueOrThrow({
+      where: { id: shipmentId },
+    });
+
+    // Terminal-state protection: stale webhooks cannot regress DELIVERED/RETURNED/CANCELLED
+    if (TERMINAL_SHIPMENT_STATES.includes(shipment.status)) {
+      return { shipment, skipped: true };
+    }
+
+    const now = new Date();
+    const updated = await this.prisma.client.shipment.update({
+      where: { id: shipment.id },
+      data: {
+        providerStatus,
+        status: nextStatus,
+        lastSyncedAt: now,
+        ...(nextStatus === ShipmentStatus.DELIVERED ? { deliveredAt: now } : {}),
+        ...(nextStatus === ShipmentStatus.RETURNED ? { returnedAt: now } : {}),
+      },
+    });
+
+    if (nextStatus === ShipmentStatus.DELIVERED) {
+      await this.ordersService.updateStatus(
+        user,
+        shipment.organizationId,
+        shipment.businessId,
+        shipment.orderId,
+        {
+          status: OrderStatus.DELIVERED as unknown as never,
+          deliveryFeeBdt: poishaToBdt(shipment.deliveryFeePoisha),
+          codFeeBdt: poishaToBdt(shipment.codFeePoisha),
+          note: `Auto-marked DELIVERED via ${shipment.provider}`,
+        },
+      );
+    } else if (nextStatus === ShipmentStatus.RETURNED) {
+      await this.ordersService.updateStatus(
+        user,
+        shipment.organizationId,
+        shipment.businessId,
+        shipment.orderId,
+        {
+          status: OrderStatus.RETURNED as unknown as never,
+          returnFeeBdt: poishaToBdt(shipment.deliveryFeePoisha),
+          note: `Auto-marked RETURNED via ${shipment.provider} (awaiting warehouse inspection)`,
+        },
+      );
+    }
+
+    return { shipment: updated, skipped: false };
+  }
+
+  /**
+   * BDCourier Live Cross-Courier Fraud Check (cached 24h per phone across organization).
+   */
+  async checkCustomerFraud(
+    user: AuthenticatedUser,
+    businessId: string,
+    rawPhone: string,
+    forceRefresh = false,
+  ) {
+    const normalizedPhone = normalizeBdPhone(rawPhone);
+    if (!normalizedPhone) {
+      throw new BadRequestException('Invalid Bangladesh phone number.');
+    }
+
+    const [blacklistMatches, cached] = await Promise.all([
+      this.prisma.client.fraudBlacklistEntry.findMany({
+        where: {
+          organizationId: user.organizationId,
+          normalizedPhone,
+          isActive: true,
+        },
+        include: { business: { select: { id: true, name: true } } },
+      }),
+      this.prisma.client.fraudScoreCache.findUnique({
+        where: {
+          organizationId_normalizedPhone: {
+            organizationId: user.organizationId,
+            normalizedPhone,
+          },
+        },
+      }),
+    ]);
+
+    const cacheFresh =
+      cached &&
+      !forceRefresh &&
+      Date.now() - cached.checkedAt.getTime() < 24 * 60 * 60 * 1000;
+
+    let score = cached;
+    let providerNote: string | null = null;
+
+    if (!cacheFresh) {
+      const secrets = await this.getDecryptedProviderSecrets(
+        user.organizationId,
+        businessId,
+        IntegrationProvider.BDCOURIER,
+      );
+      const live = await queryBDCourierFraud(secrets, normalizedPhone);
+      if (live.success) {
+        score = await this.prisma.client.fraudScoreCache.upsert({
+          where: {
+            organizationId_normalizedPhone: {
+              organizationId: user.organizationId,
+              normalizedPhone,
+            },
+          },
+          update: {
+            totalParcels: live.totalParcels,
+            totalDelivered: live.totalDelivered,
+            totalCancelled: live.totalCancelled,
+            successRatePct: live.successRatePct,
+            rawCourierData: live.rawCourierData as Prisma.InputJsonValue,
+            checkedAt: new Date(),
+          },
+          create: {
+            organizationId: user.organizationId,
+            normalizedPhone,
+            totalParcels: live.totalParcels,
+            totalDelivered: live.totalDelivered,
+            totalCancelled: live.totalCancelled,
+            successRatePct: live.successRatePct,
+            rawCourierData: live.rawCourierData as Prisma.InputJsonValue,
+          },
+        });
+      } else {
+        providerNote = live.error || 'BDCourier lookup unavailable';
+      }
+    }
+
+    let riskStatus: FraudRiskStatus = FraudRiskStatus.SAFE;
+    const directBlocked = blacklistMatches.some(
+      (b) =>
+        b.severity === 'BLOCKED' &&
+        (b.businessId === null || b.businessId === businessId),
+    );
+    if (directBlocked) riskStatus = FraudRiskStatus.BLOCKED;
+    else if (blacklistMatches.length > 0) riskStatus = FraudRiskStatus.WARNING;
+    else if (score && score.totalParcels >= 3 && score.successRatePct !== null) {
+      if (score.successRatePct < 55) riskStatus = FraudRiskStatus.RISK;
+      else if (score.successRatePct < 80) riskStatus = FraudRiskStatus.WARNING;
+    }
+
+    // Update pending orders for this phone with latest score
+    await this.prisma.client.order.updateMany({
+      where: {
+        businessId,
+        normalizedPhone,
+        status: { in: [OrderStatus.PENDING, OrderStatus.FOLLOW_UP] },
+      },
+      data: {
+        fraudStatus: riskStatus,
+        fraudSuccessRatePct: score?.successRatePct ?? null,
+        fraudTotalParcels: score?.totalParcels ?? null,
+      },
+    });
+
+    return {
+      normalizedPhone,
+      riskStatus,
+      totalParcels: score?.totalParcels ?? 0,
+      totalDelivered: score?.totalDelivered ?? 0,
+      totalCancelled: score?.totalCancelled ?? 0,
+      successRatePct: score?.successRatePct ?? null,
+      blacklistMatches,
+      providerNote,
+      checkedAt: score?.checkedAt ?? null,
+    };
+  }
+
+  /**
+   * Gated Return Inspection Queue (never auto-restocks courier returns!).
+   */
+  async listReturnInspections(organizationId: string, businessId: string) {
+    return this.prisma.client.returnInspection.findMany({
+      where: { organizationId, businessId },
+      include: {
+        order: {
+          include: { items: true, shipment: true },
+        },
+        inspectedBy: { select: { id: true, fullName: true } },
+      },
+      orderBy: [{ status: 'asc' }, { createdAt: 'desc' }],
+      take: 100,
+    });
+  }
+
+  async completeReturnInspection(
+    user: AuthenticatedUser,
+    businessId: string,
+    inspectionId: string,
+    dto: CompleteReturnInspectionDto,
+  ) {
+    const inspection = await this.prisma.client.returnInspection.findFirst({
+      where: { id: inspectionId, organizationId: user.organizationId, businessId },
+      include: { order: { include: { items: true } } },
+    });
+    if (!inspection) throw new NotFoundException('Return inspection record not found.');
+    if (inspection.status === ReturnInspectionStatus.COMPLETED) {
+      throw new ConflictException('Return inspection already completed.');
+    }
+
+    const itemById = new Map(inspection.order.items.map((i) => [i.id, i]));
+    let restockCostPoisha = 0n;
+    let damageCostPoisha = 0n;
+
+    const completed = await this.prisma.client.$transaction(async (tx) => {
+      const warehouse = await this.inventory.getDefaultWarehouse(
+        tx,
+        user.organizationId,
+        businessId,
+      );
+
+      for (const dec of dto.decisions) {
+        const orderItem = itemById.get(dec.orderItemId);
+        if (!orderItem) continue;
+        const variantId = dec.variantId || orderItem.variantId;
+        const unitCost = orderItem.unitCostPoisha;
+
+        if (dec.restockableQty > 0 && variantId) {
+          const lineCost = unitCost * BigInt(dec.restockableQty);
+          restockCostPoisha += lineCost;
+
+          const batchCode = `RET-${inspection.order.orderNumber}`;
+          const batch = await tx.stockBatch.upsert({
+            where: {
+              businessId_warehouseId_variantId_batchCode: {
+                businessId,
+                warehouseId: warehouse.id,
+                variantId,
+                batchCode,
+              },
+            },
+            update: {
+              initialQuantity: { increment: dec.restockableQty },
+              remainingQuantity: { increment: dec.restockableQty },
+            },
+            create: {
+              organizationId: user.organizationId,
+              businessId,
+              warehouseId: warehouse.id,
+              variantId,
+              batchCode,
+              sourceType: 'RETURN',
+              unitCostPoisha: unitCost,
+              initialQuantity: dec.restockableQty,
+              remainingQuantity: dec.restockableQty,
+            },
+          });
+
+          const level = await tx.stockLevel.upsert({
+            where: {
+              warehouseId_variantId: { warehouseId: warehouse.id, variantId },
+            },
+            update: { quantityOnHand: { increment: dec.restockableQty } },
+            create: {
+              organizationId: user.organizationId,
+              businessId,
+              warehouseId: warehouse.id,
+              variantId,
+              quantityOnHand: dec.restockableQty,
+            },
+          });
+
+          await tx.stockMovement.create({
+            data: {
+              organizationId: user.organizationId,
+              businessId,
+              warehouseId: warehouse.id,
+              variantId,
+              batchId: batch.id,
+              movementType: StockMovementType.IN_RETURN,
+              quantityDelta: dec.restockableQty,
+              balanceAfter: level.quantityOnHand,
+              unitCostPoisha: unitCost,
+              totalCostPoisha: lineCost,
+              referenceType: 'RETURN_INSPECTION',
+              referenceId: inspection.id,
+              note: `Inspected return restocked (${inspection.order.orderNumber})`,
+              createdById: user.id,
+            },
+          });
+        }
+
+        const lostQty = dec.damagedQty + dec.wastageQty;
+        if (lostQty > 0 && variantId) {
+          const lostCost = unitCost * BigInt(lostQty);
+          damageCostPoisha += lostCost;
+
+          const level = await tx.stockLevel.upsert({
+            where: {
+              warehouseId_variantId: { warehouseId: warehouse.id, variantId },
+            },
+            update: { quantityDamaged: { increment: lostQty } },
+            create: {
+              organizationId: user.organizationId,
+              businessId,
+              warehouseId: warehouse.id,
+              variantId,
+              quantityOnHand: 0,
+              quantityDamaged: lostQty,
+            },
+          });
+
+          await tx.stockMovement.create({
+            data: {
+              organizationId: user.organizationId,
+              businessId,
+              warehouseId: warehouse.id,
+              variantId,
+              movementType: StockMovementType.DAMAGE_EXPIRY,
+              quantityDelta: 0,
+              balanceAfter: level.quantityOnHand,
+              unitCostPoisha: unitCost,
+              totalCostPoisha: lostCost,
+              referenceType: 'RETURN_INSPECTION',
+              referenceId: inspection.id,
+              note: `Returned damaged/wastage x${lostQty} (${inspection.order.orderNumber})`,
+              createdById: user.id,
+            },
+          });
+        }
+      }
+
+      return tx.returnInspection.update({
+        where: { id: inspection.id },
+        data: {
+          status: ReturnInspectionStatus.COMPLETED,
+          inspectedById: user.id,
+          inspectedAt: new Date(),
+          inspectionNote: dto.inspectionNote?.trim() || null,
+          decisionsJson: dto.decisions as unknown as Prisma.InputJsonValue,
+        },
+      });
+    });
+
+    const lines: BalancedJournalLineInput[] = [];
+    if (restockCostPoisha > 0n) {
+      lines.push(
+        {
+          accountCode: '1220',
+          debitPoisha: restockCostPoisha,
+          creditPoisha: 0n,
+          description: `Restocked return (${inspection.order.orderNumber})`,
+        },
+        {
+          accountCode: '5000',
+          debitPoisha: 0n,
+          creditPoisha: restockCostPoisha,
+          description: `COGS reversal on restocked return`,
+        },
+      );
+    }
+    if (damageCostPoisha > 0n) {
+      lines.push(
+        {
+          accountCode: '5200',
+          debitPoisha: damageCostPoisha,
+          creditPoisha: 0n,
+          description: `Damaged/Wastage return write-off (${inspection.order.orderNumber})`,
+        },
+        {
+          accountCode: '5000',
+          debitPoisha: 0n,
+          creditPoisha: damageCostPoisha,
+          description: `COGS reclassification to damage loss`,
+        },
+      );
+    }
+
+    if (lines.length >= 2) {
+      await this.ledger.postBalancedEntry({
+        organizationId: user.organizationId,
+        businessId,
+        actorUserId: user.id,
+        sourceType: JournalSourceType.COURIER_RETURN,
+        sourceId: inspection.id,
+        description: `Return Inspection ${inspection.order.orderNumber}`,
+        lines,
+      });
+    }
+
+    return completed;
+  }
+
+  /**
+   * COD Reconciliation & Overdue Missing Payment Alerts.
+   */
+  async getCodReconciliation(
+    organizationId: string,
+    businessId: string,
+    overdueDays = 5,
+  ) {
+    const [unsettled, batches] = await Promise.all([
+      this.prisma.client.shipment.findMany({
+        where: {
+          organizationId,
+          businessId,
+          status: ShipmentStatus.DELIVERED,
+          isCodSettled: false,
+          codAmountPoisha: { gt: 0n },
+        },
+        include: {
+          order: {
+            select: { orderNumber: true, customerName: true, customerPhone: true },
+          },
+        },
+        orderBy: { deliveredAt: 'asc' },
+      }),
+      this.prisma.client.codPayoutBatch.findMany({
+        where: { organizationId, businessId },
+        orderBy: { payoutDate: 'desc' },
+        take: 30,
+      }),
+    ]);
+
+    const overdueCutoff = new Date(
+      Date.now() - overdueDays * 24 * 60 * 60 * 1000,
+    );
+    let totalPendingCodPoisha = 0n;
+    let totalExpectedNetPoisha = 0n;
+    let overdueCount = 0;
+
+    const pendingShipments = unsettled.map((s) => {
+      const isOverdue = Boolean(s.deliveredAt && s.deliveredAt < overdueCutoff);
+      if (isOverdue) overdueCount++;
+      totalPendingCodPoisha += s.codAmountPoisha;
+      totalExpectedNetPoisha += s.netReceivablePoisha;
+      return { ...s, isOverdue };
+    });
+
+    return {
+      overdueThresholdDays: overdueDays,
+      overdueCount,
+      pendingCount: pendingShipments.length,
+      totalPendingCodPoisha,
+      totalExpectedNetPoisha,
+      pendingShipments,
+      recentBatches: batches,
+    };
+  }
+
+  async settleCodPayout(
+    user: AuthenticatedUser,
+    businessId: string,
+    dto: SettleCodPayoutDto,
+  ) {
+    const shipments = await this.prisma.client.shipment.findMany({
+      where: {
+        organizationId: user.organizationId,
+        businessId,
+        isCodSettled: false,
+        OR: [
+          { id: { in: dto.shipmentIdentifiers } },
+          { consignmentId: { in: dto.shipmentIdentifiers } },
+          { trackingCode: { in: dto.shipmentIdentifiers } },
+        ],
+      },
+    });
+
+    if (shipments.length === 0) {
+      throw new NotFoundException(
+        'No matching unsettled shipments found for the provided IDs/consignments.',
+      );
+    }
+
+    const totalCodCollectedPoisha = shipments.reduce(
+      (s, sh) => s + sh.codAmountPoisha,
+      0n,
+    );
+    const netReceivedPoisha = bdtToPoisha(dto.netReceivedBdt);
+    const totalFeesDeductedPoisha =
+      totalCodCollectedPoisha > netReceivedPoisha
+        ? totalCodCollectedPoisha - netReceivedPoisha
+        : 0n;
+
+    const settledAccount = dto.settledAccountCode || '1010';
+    const lines: BalancedJournalLineInput[] = [];
+    if (netReceivedPoisha > 0n) {
+      lines.push({
+        accountCode: settledAccount,
+        debitPoisha: netReceivedPoisha,
+        creditPoisha: 0n,
+        description: `Courier COD Payout (${dto.provider}: ${dto.referenceCode})`,
+      });
+    }
+    if (totalFeesDeductedPoisha > 0n) {
+      lines.push({
+        accountCode: '5100',
+        debitPoisha: totalFeesDeductedPoisha,
+        creditPoisha: 0n,
+        description: `Courier Fee & COD Adjustment (${dto.referenceCode})`,
+      });
+    }
+    const creditReceivable = netReceivedPoisha + totalFeesDeductedPoisha;
+    if (creditReceivable > 0n) {
+      lines.push({
+        accountCode: '1100',
+        debitPoisha: 0n,
+        creditPoisha: creditReceivable,
+        description: `Clear Courier COD Receivable (${shipments.length} parcels)`,
+      });
+    }
+
+    const journal =
+      lines.length >= 2
+        ? await this.ledger.postBalancedEntry({
+            organizationId: user.organizationId,
+            businessId,
+            actorUserId: user.id,
+            sourceType: JournalSourceType.COURIER_SETTLEMENT,
+            description: `COD Payout Reconciliation ${dto.provider} (${dto.referenceCode})`,
+            lines,
+          })
+        : null;
+
+    const batch = await this.prisma.client.$transaction(async (tx) => {
+      const created = await tx.codPayoutBatch.create({
+        data: {
+          organizationId: user.organizationId,
+          businessId,
+          provider: dto.provider as CourierProvider,
+          referenceCode: dto.referenceCode.trim(),
+          settledAccountCode: settledAccount,
+          totalCodCollectedPoisha,
+          totalFeesDeductedPoisha,
+          netReceivedPoisha,
+          consignmentCount: shipments.length,
+          note: dto.note?.trim() || null,
+          journalEntryId: journal?.id ?? null,
+        },
+      });
+
+      await tx.shipment.updateMany({
+        where: { id: { in: shipments.map((s) => s.id) } },
+        data: {
+          isCodSettled: true,
+          codSettledAt: new Date(),
+          codPayoutBatchId: created.id,
+        },
+      });
+
+      return created;
+    });
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      action: 'COD_PAYOUT_SETTLED',
+      entityType: 'CodPayoutBatch',
+      entityId: batch.id,
+      after: {
+        provider: dto.provider,
+        referenceCode: dto.referenceCode,
+        consignmentCount: shipments.length,
+        netReceivedPoisha,
+      },
+    });
+
+    return batch;
+  }
+}

@@ -1,18 +1,25 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { JournalSourceType } from '@biznex/database';
+import { AccountType, JournalSourceType, Prisma } from '@biznex/database';
 import {
   assertBalancedJournalLines,
   BalancedJournalLineInput,
+  bdtToPoisha,
 } from '@biznex/shared';
 import { randomBytes } from 'node:crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
 import { AuthenticatedUser } from '../../common/auth/auth.decorators';
-import { PostJournalEntryDto } from './ledger.dto';
+import {
+  CreateAccountDto,
+  CreateBankReconciliationDto,
+  PostJournalEntryDto,
+  UpdateAccountDto,
+} from './ledger.dto';
 
 @Injectable()
 export class LedgerService {
@@ -252,5 +259,603 @@ export class LedgerService {
       totalCreditPoisha,
       accounts,
     };
+  }
+
+  // ==========================================================================
+  // PHASE 3: CHART OF ACCOUNTS EDITOR & IMMUTABLE REVERSAL VOUCHERS
+  // ==========================================================================
+
+  async createAccount(
+    user: AuthenticatedUser,
+    businessId: string,
+    dto: CreateAccountDto,
+  ) {
+    const code = dto.code.trim().toUpperCase();
+    const existing = await this.prisma.client.account.findUnique({
+      where: { businessId_code: { businessId, code } },
+    });
+    if (existing) {
+      throw new ConflictException(`Account code "${code}" already exists in this business.`);
+    }
+
+    const created = await this.prisma.client.account.create({
+      data: {
+        organizationId: user.organizationId,
+        businessId,
+        code,
+        name: dto.name.trim(),
+        type: dto.type as AccountType,
+        subType: dto.subType?.trim().toUpperCase() || 'CUSTOM',
+        isSystem: false,
+      },
+    });
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      action: 'COA_ACCOUNT_CREATED',
+      entityType: 'Account',
+      entityId: created.id,
+      after: { code: created.code, name: created.name, type: created.type },
+    });
+
+    return created;
+  }
+
+  async updateAccount(
+    user: AuthenticatedUser,
+    businessId: string,
+    accountId: string,
+    dto: UpdateAccountDto,
+  ) {
+    const acct = await this.prisma.client.account.findFirst({
+      where: { id: accountId, organizationId: user.organizationId, businessId },
+    });
+    if (!acct) throw new NotFoundException('Account not found.');
+    if (acct.isSystem && dto.isActive === false) {
+      throw new BadRequestException('System Chart of Accounts entries cannot be deactivated.');
+    }
+
+    return this.prisma.client.account.update({
+      where: { id: acct.id },
+      data: {
+        ...(dto.name !== undefined ? { name: dto.name.trim() } : {}),
+        ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
+      },
+    });
+  }
+
+  /**
+   * Immutable Double-Entry Reversal: creates a mirror voucher swapping Debit <-> Credit.
+   */
+  async reverseEntry(
+    user: AuthenticatedUser,
+    businessId: string,
+    entryId: string,
+  ) {
+    const original = await this.prisma.client.journalEntry.findFirst({
+      where: { id: entryId, organizationId: user.organizationId, businessId },
+      include: {
+        lines: { include: { account: { select: { code: true } } } },
+      },
+    });
+    if (!original) throw new NotFoundException('Journal entry not found.');
+
+    const alreadyReversed = await this.prisma.client.journalEntry.findFirst({
+      where: { businessId, reversedEntryId: original.id },
+      select: { entryNumber: true },
+    });
+    if (alreadyReversed) {
+      throw new ConflictException(
+        `Entry ${original.entryNumber} was already reversed by ${alreadyReversed.entryNumber}.`,
+      );
+    }
+
+    const reversal = await this.postBalancedEntry({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      sourceType: JournalSourceType.REVERSAL,
+      sourceId: original.id,
+      description: `Reversal of ${original.entryNumber}: ${original.description}`,
+      lines: original.lines.map((l) => ({
+        accountCode: l.account.code,
+        debitPoisha: l.creditPoisha,
+        creditPoisha: l.debitPoisha,
+        description: `Reversal — ${l.memo || original.entryNumber}`,
+      })),
+    });
+
+    await this.prisma.client.journalEntry.update({
+      where: { id: reversal.id },
+      data: { reversedEntryId: original.id },
+    });
+
+    return reversal;
+  }
+
+  // ==========================================================================
+  // PHASE 3: FULL CFO FINANCIAL STATEMENTS (P&L, BALANCE SHEET, CASH FLOW)
+  // ==========================================================================
+
+  private buildDateFilter(from?: string, to?: string): Prisma.DateTimeFilter | undefined {
+    const filter: Prisma.DateTimeFilter = {};
+    if (from) filter.gte = new Date(from);
+    if (to) {
+      const end = new Date(to);
+      if (to.length === 10) end.setUTCHours(23, 59, 59, 999);
+      filter.lte = end;
+    }
+    return Object.keys(filter).length > 0 ? filter : undefined;
+  }
+
+  async getProfitAndLossStatement(
+    organizationId: string,
+    businessId: string,
+    from?: string,
+    to?: string,
+  ) {
+    const dateFilter = this.buildDateFilter(from, to);
+
+    const [accounts, lines] = await Promise.all([
+      this.prisma.client.account.findMany({
+        where: {
+          organizationId,
+          businessId,
+          type: { in: [AccountType.REVENUE, AccountType.COGS, AccountType.EXPENSE] },
+        },
+        orderBy: { code: 'asc' },
+      }),
+      this.prisma.client.journalLine.groupBy({
+        by: ['accountId'],
+        where: {
+          organizationId,
+          businessId,
+          ...(dateFilter ? { journalEntry: { entryDate: dateFilter } } : {}),
+        },
+        _sum: { debitPoisha: true, creditPoisha: true },
+      }),
+    ]);
+
+    const sumMap = new Map(
+      lines.map((l) => [
+        l.accountId,
+        { debit: l._sum.debitPoisha ?? 0n, credit: l._sum.creditPoisha ?? 0n },
+      ]),
+    );
+
+    const revenueLines: Array<{ code: string; name: string; subType: string; amountPoisha: bigint }> = [];
+    const cogsLines: Array<{ code: string; name: string; subType: string; amountPoisha: bigint }> = [];
+    const expenseLines: Array<{ code: string; name: string; subType: string; amountPoisha: bigint }> = [];
+
+    let totalRevenuePoisha = 0n;
+    let totalCogsPoisha = 0n;
+    let totalExpensePoisha = 0n;
+
+    for (const a of accounts) {
+      const s = sumMap.get(a.id) ?? { debit: 0n, credit: 0n };
+      if (a.type === AccountType.REVENUE) {
+        const amt = s.credit - s.debit;
+        totalRevenuePoisha += amt;
+        revenueLines.push({ code: a.code, name: a.name, subType: a.subType, amountPoisha: amt });
+      } else if (a.type === AccountType.COGS) {
+        const amt = s.debit - s.credit;
+        totalCogsPoisha += amt;
+        cogsLines.push({ code: a.code, name: a.name, subType: a.subType, amountPoisha: amt });
+      } else if (a.type === AccountType.EXPENSE) {
+        const amt = s.debit - s.credit;
+        totalExpensePoisha += amt;
+        expenseLines.push({ code: a.code, name: a.name, subType: a.subType, amountPoisha: amt });
+      }
+    }
+
+    const grossProfitPoisha = totalRevenuePoisha - totalCogsPoisha;
+    const netProfitPoisha = grossProfitPoisha - totalExpensePoisha;
+    const grossMarginPct =
+      totalRevenuePoisha > 0n
+        ? Number((grossProfitPoisha * 10000n) / totalRevenuePoisha) / 100
+        : 0;
+    const netMarginPct =
+      totalRevenuePoisha > 0n
+        ? Number((netProfitPoisha * 10000n) / totalRevenuePoisha) / 100
+        : 0;
+
+    return {
+      period: { from: from || null, to: to || null },
+      revenueLines,
+      cogsLines,
+      expenseLines,
+      totalRevenuePoisha,
+      totalCogsPoisha,
+      grossProfitPoisha,
+      grossMarginPct,
+      totalExpensePoisha,
+      netProfitPoisha,
+      netMarginPct,
+    };
+  }
+
+  async getBalanceSheetStatement(
+    organizationId: string,
+    businessId: string,
+    asOf?: string,
+  ) {
+    const asOfDate = asOf
+      ? (() => {
+          const d = new Date(asOf);
+          if (asOf.length === 10) d.setUTCHours(23, 59, 59, 999);
+          return d;
+        })()
+      : new Date();
+
+    const [accounts, lines] = await Promise.all([
+      this.prisma.client.account.findMany({
+        where: { organizationId, businessId },
+        orderBy: { code: 'asc' },
+      }),
+      this.prisma.client.journalLine.groupBy({
+        by: ['accountId'],
+        where: {
+          organizationId,
+          businessId,
+          journalEntry: { entryDate: { lte: asOfDate } },
+        },
+        _sum: { debitPoisha: true, creditPoisha: true },
+      }),
+    ]);
+
+    const sumMap = new Map(
+      lines.map((l) => [
+        l.accountId,
+        { debit: l._sum.debitPoisha ?? 0n, credit: l._sum.creditPoisha ?? 0n },
+      ]),
+    );
+
+    const assets: Array<{ code: string; name: string; subType: string; balancePoisha: bigint }> = [];
+    const liabilities: Array<{ code: string; name: string; subType: string; balancePoisha: bigint }> = [];
+    const equity: Array<{ code: string; name: string; subType: string; balancePoisha: bigint }> = [];
+
+    let totalAssetsPoisha = 0n;
+    let totalLiabilitiesPoisha = 0n;
+    let totalRecordedEquityPoisha = 0n;
+    let currentEarningsPoisha = 0n;
+
+    for (const a of accounts) {
+      const s = sumMap.get(a.id) ?? { debit: 0n, credit: 0n };
+      if (a.type === AccountType.ASSET) {
+        const bal = s.debit - s.credit;
+        totalAssetsPoisha += bal;
+        assets.push({ code: a.code, name: a.name, subType: a.subType, balancePoisha: bal });
+      } else if (a.type === AccountType.LIABILITY) {
+        const bal = s.credit - s.debit;
+        totalLiabilitiesPoisha += bal;
+        liabilities.push({ code: a.code, name: a.name, subType: a.subType, balancePoisha: bal });
+      } else if (a.type === AccountType.EQUITY) {
+        const bal = s.credit - s.debit;
+        totalRecordedEquityPoisha += bal;
+        equity.push({ code: a.code, name: a.name, subType: a.subType, balancePoisha: bal });
+      } else if (a.type === AccountType.REVENUE) {
+        currentEarningsPoisha += s.credit - s.debit;
+      } else if (a.type === AccountType.COGS || a.type === AccountType.EXPENSE) {
+        currentEarningsPoisha -= s.debit - s.credit;
+      }
+    }
+
+    const totalEquityWithEarningsPoisha = totalRecordedEquityPoisha + currentEarningsPoisha;
+    const totalLiabilitiesAndEquityPoisha =
+      totalLiabilitiesPoisha + totalEquityWithEarningsPoisha;
+
+    return {
+      asOf: asOfDate.toISOString(),
+      assets,
+      liabilities,
+      equity,
+      currentEarningsPoisha,
+      totalAssetsPoisha,
+      totalLiabilitiesPoisha,
+      totalEquityWithEarningsPoisha,
+      totalLiabilitiesAndEquityPoisha,
+      isBalanced: totalAssetsPoisha === totalLiabilitiesAndEquityPoisha,
+    };
+  }
+
+  /**
+   * Direct Cash Flow Statement + Profit-vs-Cash Bridge.
+   */
+  async getCashFlowStatement(
+    organizationId: string,
+    businessId: string,
+    from?: string,
+    to?: string,
+  ) {
+    const cashAccounts = await this.prisma.client.account.findMany({
+      where: {
+        organizationId,
+        businessId,
+        subType: { in: ['CASH', 'BANK', 'MFS_CLEARING'] },
+      },
+      select: { id: true, code: true, name: true, subType: true },
+    });
+    const cashIds = new Set(cashAccounts.map((a) => a.id));
+
+    const dateFilter = this.buildDateFilter(from, to);
+
+    // Opening cash prior to `from`
+    let openingCashPoisha = 0n;
+    if (from) {
+      const prev = await this.prisma.client.journalLine.aggregate({
+        where: {
+          organizationId,
+          businessId,
+          accountId: { in: [...cashIds] },
+          journalEntry: { entryDate: { lt: new Date(from) } },
+        },
+        _sum: { debitPoisha: true, creditPoisha: true },
+      });
+      openingCashPoisha =
+        (prev._sum.debitPoisha ?? 0n) - (prev._sum.creditPoisha ?? 0n);
+    }
+
+    const entries = await this.prisma.client.journalEntry.findMany({
+      where: {
+        organizationId,
+        businessId,
+        ...(dateFilter ? { entryDate: dateFilter } : {}),
+        lines: { some: { accountId: { in: [...cashIds] } } },
+      },
+      include: {
+        lines: { include: { account: { select: { id: true, code: true, subType: true } } } },
+      },
+      orderBy: { entryDate: 'asc' },
+    });
+
+    let operatingInflowPoisha = 0n;
+    let operatingOutflowPoisha = 0n;
+    let investingInflowPoisha = 0n;
+    let investingOutflowPoisha = 0n;
+    let financingInflowPoisha = 0n;
+    let financingOutflowPoisha = 0n;
+
+    for (const entry of entries) {
+      let cashDelta = 0n;
+      let touchesFixedAsset = entry.sourceType === JournalSourceType.FIXED_ASSET;
+      let touchesFinancing = entry.sourceType === JournalSourceType.OWNER_CAPITAL;
+
+      for (const l of entry.lines) {
+        if (cashIds.has(l.accountId)) {
+          cashDelta += l.debitPoisha - l.creditPoisha;
+        } else {
+          if (l.account.subType === 'FIXED_ASSET') touchesFixedAsset = true;
+          if (
+            l.account.subType === 'CAPITAL' ||
+            l.account.subType === 'DRAWINGS' ||
+            l.account.subType === 'LOAN'
+          ) {
+            touchesFinancing = true;
+          }
+        }
+      }
+
+      if (cashDelta === 0n) continue;
+
+      if (touchesFixedAsset) {
+        if (cashDelta > 0n) investingInflowPoisha += cashDelta;
+        else investingOutflowPoisha += -cashDelta;
+      } else if (touchesFinancing) {
+        if (cashDelta > 0n) financingInflowPoisha += cashDelta;
+        else financingOutflowPoisha += -cashDelta;
+      } else {
+        if (cashDelta > 0n) operatingInflowPoisha += cashDelta;
+        else operatingOutflowPoisha += -cashDelta;
+      }
+    }
+
+    const operatingNetPoisha = operatingInflowPoisha - operatingOutflowPoisha;
+    const investingNetPoisha = investingInflowPoisha - investingOutflowPoisha;
+    const financingNetPoisha = financingInflowPoisha - financingOutflowPoisha;
+    const netCashChangePoisha =
+      operatingNetPoisha + investingNetPoisha + financingNetPoisha;
+    const closingCashPoisha = openingCashPoisha + netCashChangePoisha;
+
+    // Profit vs. Cash Bridge balances
+    const [pnl, allBalances] = await Promise.all([
+      this.getProfitAndLossStatement(organizationId, businessId, from, to),
+      this.listAccountsWithBalances(organizationId, businessId),
+    ]);
+
+    const sumBySubType = (subTypes: string[]) =>
+      allBalances
+        .filter((a) => subTypes.includes(a.subType))
+        .reduce((s, a) => s + a.netBalancePoisha, 0n);
+
+    return {
+      period: { from: from || null, to: to || null },
+      openingCashPoisha,
+      operating: {
+        inflowPoisha: operatingInflowPoisha,
+        outflowPoisha: operatingOutflowPoisha,
+        netPoisha: operatingNetPoisha,
+      },
+      investing: {
+        inflowPoisha: investingInflowPoisha,
+        outflowPoisha: investingOutflowPoisha,
+        netPoisha: investingNetPoisha,
+      },
+      financing: {
+        inflowPoisha: financingInflowPoisha,
+        outflowPoisha: financingOutflowPoisha,
+        netPoisha: financingNetPoisha,
+      },
+      netCashChangePoisha,
+      closingCashPoisha,
+      profitVsCashBridge: {
+        netProfitPoisha: pnl.netProfitPoisha,
+        courierCodReceivablePoisha: sumBySubType(['COURIER_RECEIVABLE']),
+        b2bDealerReceivablePoisha: sumBySubType(['ACCOUNTS_RECEIVABLE']),
+        inventoryTiedUpPoisha: sumBySubType([
+          'INVENTORY_RAW',
+          'INVENTORY_WIP',
+          'INVENTORY_FINISHED',
+          'INVENTORY_PACKAGING',
+        ]),
+        unpaidPayablesPoisha: sumBySubType(['ACCOUNTS_PAYABLE', 'SALARY_PAYABLE']),
+      },
+    };
+  }
+
+  /**
+   * Running Balance Account Book (Cash Book 1000, Bank Book 1010, MFS Book 1020, or any GL Account).
+   */
+  async getAccountBook(
+    organizationId: string,
+    businessId: string,
+    accountCode: string,
+    from?: string,
+    to?: string,
+  ) {
+    const account = await this.prisma.client.account.findFirst({
+      where: { organizationId, businessId, code: accountCode.trim().toUpperCase() },
+    });
+    if (!account) {
+      throw new NotFoundException(`Account code "${accountCode}" not found.`);
+    }
+
+    const isDebitNormal =
+      account.type === AccountType.ASSET ||
+      account.type === AccountType.COGS ||
+      account.type === AccountType.EXPENSE;
+
+    let openingBalancePoisha = 0n;
+    if (from) {
+      const prev = await this.prisma.client.journalLine.aggregate({
+        where: {
+          organizationId,
+          businessId,
+          accountId: account.id,
+          journalEntry: { entryDate: { lt: new Date(from) } },
+        },
+        _sum: { debitPoisha: true, creditPoisha: true },
+      });
+      const d = prev._sum.debitPoisha ?? 0n;
+      const c = prev._sum.creditPoisha ?? 0n;
+      openingBalancePoisha = isDebitNormal ? d - c : c - d;
+    }
+
+    const dateFilter = this.buildDateFilter(from, to);
+    const rawLines = await this.prisma.client.journalLine.findMany({
+      where: {
+        organizationId,
+        businessId,
+        accountId: account.id,
+        ...(dateFilter ? { journalEntry: { entryDate: dateFilter } } : {}),
+      },
+      include: {
+        journalEntry: {
+          select: {
+            id: true,
+            entryNumber: true,
+            entryDate: true,
+            sourceType: true,
+            description: true,
+          },
+        },
+      },
+      orderBy: [{ journalEntry: { entryDate: 'asc' } }, { createdAt: 'asc' }],
+      take: 500,
+    });
+
+    let running = openingBalancePoisha;
+    const rows = rawLines.map((l) => {
+      running += isDebitNormal
+        ? l.debitPoisha - l.creditPoisha
+        : l.creditPoisha - l.debitPoisha;
+      return {
+        lineId: l.id,
+        journalEntryId: l.journalEntry.id,
+        entryNumber: l.journalEntry.entryNumber,
+        entryDate: l.journalEntry.entryDate,
+        sourceType: l.journalEntry.sourceType,
+        description: l.memo || l.journalEntry.description,
+        debitPoisha: l.debitPoisha,
+        creditPoisha: l.creditPoisha,
+        runningBalancePoisha: running,
+      };
+    });
+
+    return {
+      account: {
+        id: account.id,
+        code: account.code,
+        name: account.name,
+        type: account.type,
+        subType: account.subType,
+      },
+      openingBalancePoisha,
+      closingBalancePoisha: running,
+      rows,
+    };
+  }
+
+  // ==========================================================================
+  // PHASE 3: BANK / CASH / MFS STATEMENT RECONCILIATION
+  // ==========================================================================
+
+  async listReconciliations(organizationId: string, businessId: string) {
+    return this.prisma.client.bankReconciliation.findMany({
+      where: { organizationId, businessId },
+      include: { reconciledBy: { select: { fullName: true } } },
+      orderBy: [{ statementDate: 'desc' }, { createdAt: 'desc' }],
+      take: 100,
+    });
+  }
+
+  async recordReconciliation(
+    user: AuthenticatedUser,
+    businessId: string,
+    dto: CreateBankReconciliationDto,
+  ) {
+    const code = dto.accountCode.trim().toUpperCase();
+    const account = await this.prisma.client.account.findFirst({
+      where: { organizationId: user.organizationId, businessId, code },
+    });
+    if (!account) {
+      throw new NotFoundException(`Account "${code}" not found.`);
+    }
+
+    const statementDate = new Date(dto.statementDate);
+    const asOfEnd = new Date(dto.statementDate);
+    if (dto.statementDate.length === 10) asOfEnd.setUTCHours(23, 59, 59, 999);
+
+    const agg = await this.prisma.client.journalLine.aggregate({
+      where: {
+        organizationId: user.organizationId,
+        businessId,
+        accountId: account.id,
+        journalEntry: { entryDate: { lte: asOfEnd } },
+      },
+      _sum: { debitPoisha: true, creditPoisha: true },
+    });
+
+    const ledgerBalancePoisha =
+      (agg._sum.debitPoisha ?? 0n) - (agg._sum.creditPoisha ?? 0n);
+    const statementBalancePoisha = bdtToPoisha(dto.statementBalanceBdt);
+    const differencePoisha = statementBalancePoisha - ledgerBalancePoisha;
+
+    return this.prisma.client.bankReconciliation.create({
+      data: {
+        organizationId: user.organizationId,
+        businessId,
+        accountCode: code,
+        statementDate,
+        statementBalancePoisha,
+        ledgerBalancePoisha,
+        differencePoisha,
+        isMatched: differencePoisha === 0n,
+        reconciledById: user.id,
+        note: dto.note?.trim() || null,
+      },
+      include: { reconciledBy: { select: { fullName: true } } },
+    });
   }
 }

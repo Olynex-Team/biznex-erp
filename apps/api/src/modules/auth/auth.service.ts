@@ -1,17 +1,20 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
+  NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import { DeviceType } from '@biznex/database';
+import { DeviceType, SaasPlanCode, SubscriptionStatus } from '@biznex/database';
+import { SAAS_PLANS } from '@biznex/shared';
 import bcrypt from 'bcryptjs';
 import { randomBytes } from 'node:crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { CredentialVaultService } from '../../common/crypto/credential-vault.service';
 import { AuditService } from '../../common/audit/audit.service';
-import { LoginDto } from './auth.dto';
+import { LoginDto, SignupTenantDto } from './auth.dto';
 
 @Injectable()
 export class AuthService {
@@ -251,6 +254,153 @@ export class AuthService {
     });
 
     return { totpEnabled: true };
+  }
+
+  /**
+   * Phase 4: Self-Serve SaaS Tenant Organization Onboarding (14-day Free Trial).
+   * Atomically creates isolated Organization + Super Admin User + SaasSubscription.
+   */
+  async signupTenant(
+    dto: SignupTenantDto,
+    meta: { ipAddress?: string; userAgent?: string },
+  ) {
+    const email = dto.email.trim().toLowerCase();
+    const slug = dto.organizationSlug.trim().toLowerCase();
+
+    const [existingUser, existingOrg] = await Promise.all([
+      this.prisma.client.user.findUnique({ where: { email }, select: { id: true } }),
+      this.prisma.client.organization.findUnique({ where: { slug }, select: { id: true } }),
+    ]);
+    if (existingUser) {
+      throw new ConflictException('An account with this email already exists.');
+    }
+    if (existingOrg) {
+      throw new ConflictException(`Organization slug "${slug}" is already taken.`);
+    }
+
+    const chosenCode = (dto.planCode || 'GROWTH') as keyof typeof SAAS_PLANS;
+    const plan = SAAS_PLANS[chosenCode];
+    const passwordHash = await bcrypt.hash(dto.password, 12);
+    const now = new Date();
+    const trialEndsAt = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000);
+
+    const { org, user } = await this.prisma.client.$transaction(async (tx) => {
+      const createdOrg = await tx.organization.create({
+        data: {
+          name: dto.organizationName.trim(),
+          slug,
+          planTier: plan.code,
+          currency: 'BDT',
+          timezone: 'Asia/Dhaka',
+        },
+      });
+
+      const createdUser = await tx.user.create({
+        data: {
+          organizationId: createdOrg.id,
+          email,
+          fullName: dto.fullName.trim(),
+          phone: dto.phone?.trim() || null,
+          passwordHash,
+          isSuperAdmin: true,
+        },
+      });
+
+      await tx.saasSubscription.create({
+        data: {
+          organizationId: createdOrg.id,
+          planCode: plan.code as SaasPlanCode,
+          status: SubscriptionStatus.TRIALING,
+          monthlyPricePoisha: plan.monthlyPricePoisha,
+          maxBusinesses: plan.maxBusinesses,
+          maxMonthlyOrders: plan.maxMonthlyOrders,
+          maxStaffUsers: plan.maxStaffUsers,
+          allowManufacturing: plan.allowManufacturing,
+          allowB2bDealers: plan.allowB2bDealers,
+          allowLandedCost: plan.allowLandedCost,
+          trialEndsAt,
+          currentPeriodStart: now,
+          currentPeriodEnd: trialEndsAt,
+        },
+      });
+
+      return { org: createdOrg, user: createdUser };
+    });
+
+    const tokens = await this.issueSessionTokens(user, {
+      deviceType: DeviceType.WEB,
+      deviceName: 'SaaS Self-Serve Onboarding',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+    });
+
+    await this.audit.log({
+      organizationId: org.id,
+      actorUserId: user.id,
+      action: 'SAAS_TENANT_ONBOARDED',
+      entityType: 'Organization',
+      entityId: org.id,
+      after: { slug: org.slug, planCode: plan.code, trialEndsAt },
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+    });
+
+    return {
+      ...tokens,
+      trialEndsAt,
+      planCode: plan.code,
+      user: {
+        id: user.id,
+        email: user.email,
+        fullName: user.fullName,
+        isSuperAdmin: true,
+        totpEnabled: false,
+        organization: {
+          id: org.id,
+          name: org.name,
+          slug: org.slug,
+          currency: org.currency,
+          timezone: org.timezone,
+        },
+        businesses: [],
+      },
+    };
+  }
+
+  /**
+   * Lists active Web, Android & iOS refresh sessions for the authenticated user.
+   */
+  async listActiveSessions(userId: string) {
+    return this.prisma.client.refreshSession.findMany({
+      where: {
+        userId,
+        revokedAt: null,
+        expiresAt: { gt: new Date() },
+      },
+      select: {
+        id: true,
+        deviceType: true,
+        deviceName: true,
+        ipAddress: true,
+        userAgent: true,
+        createdAt: true,
+        expiresAt: true,
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  async revokeSession(userId: string, sessionId: string) {
+    const session = await this.prisma.client.refreshSession.findFirst({
+      where: { id: sessionId, userId, revokedAt: null },
+    });
+    if (!session) throw new NotFoundException('Active session not found.');
+
+    await this.prisma.client.refreshSession.update({
+      where: { id: session.id },
+      data: { revokedAt: new Date() },
+    });
+    return { revoked: true, sessionId: session.id };
   }
 
   private async issueSessionTokens(

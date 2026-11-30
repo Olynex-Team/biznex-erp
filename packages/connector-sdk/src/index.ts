@@ -129,6 +129,148 @@ export class BiznexConnectorClient {
     const qs = encodeURIComponent(skus.join(','));
     return this.request<StockQueryResponse>('GET', `/connect/catalog/stock?skus=${qs}`);
   }
+
+  submitReturn(payload: {
+    orderReference: string;
+    reason: string;
+    customerPhone?: string;
+  }) {
+    return this.request<{
+      accepted: boolean;
+      deduplicated: boolean;
+      orderNumber: string;
+      inspectionId: string;
+    }>('POST', '/connect/returns', payload, `ret-${payload.orderReference}`);
+  }
+}
+
+export interface MobileTokenStorage {
+  getAccessToken(): Promise<string | null> | string | null;
+  getRefreshToken(): Promise<string | null> | string | null;
+  setTokens(accessToken: string, refreshToken: string): Promise<void> | void;
+  clearTokens(): Promise<void> | void;
+}
+
+/**
+ * Lightweight zero-dependency Mobile SDK for React Native / Expo / Android APK clients.
+ * Handles stateless JWT + rotating Refresh Token authentication (deviceType: 'ANDROID' | 'IOS'),
+ * Owner Mother Pulse, Moderator Order Intake, and Warehouse Barcode Scanner actions.
+ */
+export class BiznexMobileClient {
+  private readonly baseUrl: string;
+  private readonly storage: MobileTokenStorage;
+
+  constructor(config: { baseUrl: string; storage: MobileTokenStorage }) {
+    this.baseUrl = config.baseUrl.replace(/\/+$/, '');
+    this.storage = config.storage;
+  }
+
+  private async request<T>(
+    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+    path: string,
+    body?: unknown,
+    auth = true,
+  ): Promise<T> {
+    const run = async (token: string | null) =>
+      fetch(`${this.baseUrl}${path}`, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(auth && token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+
+    let accessToken = auth ? await this.storage.getAccessToken() : null;
+    let res = await run(accessToken);
+
+    if (res.status === 401 && auth) {
+      const refreshToken = await this.storage.getRefreshToken();
+      if (refreshToken) {
+        const refreshRes = await fetch(`${this.baseUrl}/auth/refresh`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refreshToken }),
+        });
+        if (refreshRes.ok) {
+          const rotated = (await refreshRes.json()) as {
+            accessToken: string;
+            refreshToken: string;
+          };
+          await this.storage.setTokens(rotated.accessToken, rotated.refreshToken);
+          accessToken = rotated.accessToken;
+          res = await run(accessToken);
+        } else {
+          await this.storage.clearTokens();
+        }
+      }
+    }
+
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new Error(`Biznex Mobile API ${res.status}: ${text || res.statusText}`);
+    }
+    return (await res.json()) as T;
+  }
+
+  async login(params: {
+    email: string;
+    password: string;
+    totpCode?: string;
+    deviceType?: 'ANDROID' | 'IOS';
+    deviceName?: string;
+  }) {
+    const res = await this.request<{
+      requiresTwoFactor?: boolean;
+      accessToken?: string;
+      refreshToken?: string;
+      user?: Record<string, unknown>;
+    }>(
+      'POST',
+      '/auth/login',
+      {
+        ...params,
+        deviceType: params.deviceType ?? 'ANDROID',
+      },
+      false,
+    );
+    if (res.accessToken && res.refreshToken) {
+      await this.storage.setTokens(res.accessToken, res.refreshToken);
+    }
+    return res;
+  }
+
+  getBootstrap() {
+    return this.request<Record<string, unknown>>('GET', '/mobile/bootstrap');
+  }
+
+  getOwnerPulse() {
+    return this.request<Record<string, unknown>>('GET', '/mobile/owner-pulse');
+  }
+
+  scanBarcode(businessId: string, code: string) {
+    return this.request<Record<string, unknown>>(
+      'GET',
+      `/mobile/businesses/${businessId}/barcode/${encodeURIComponent(code)}`,
+    );
+  }
+
+  executeBarcodeAction(
+    businessId: string,
+    payload: {
+      code: string;
+      action: 'RECEIVE_STOCK' | 'DAMAGE_WRITE_OFF' | 'MARK_ORDER_PACKED';
+      quantity?: number;
+      unitCostBdt?: number;
+      note?: string;
+    },
+  ) {
+    return this.request<Record<string, unknown>>(
+      'POST',
+      `/mobile/businesses/${businessId}/barcode/quick-action`,
+      payload,
+    );
+  }
 }
 
 /**

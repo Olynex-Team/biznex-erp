@@ -1,16 +1,76 @@
 import { Injectable } from '@nestjs/common';
+import { bdtToPoisha } from '@biznex/shared';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { AuditService } from '../../common/audit/audit.service';
 import { AuthenticatedUser } from '../../common/auth/auth.decorators';
+import { CreateHqExpenseDto } from './mother.dto';
 
 @Injectable()
 export class MotherService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly audit: AuditService,
+  ) {}
+
+  async listHqExpenses(organizationId: string) {
+    const items = await this.prisma.client.hqExpense.findMany({
+      where: { organizationId },
+      include: { createdBy: { select: { fullName: true, email: true } } },
+      orderBy: [{ expenseDate: 'desc' }, { createdAt: 'desc' }],
+      take: 250,
+    });
+
+    const totalPoisha = items.reduce((s, e) => s + e.amountPoisha, 0n);
+    const byCategory: Record<string, bigint> = {};
+    for (const item of items) {
+      byCategory[item.category] = (byCategory[item.category] ?? 0n) + item.amountPoisha;
+    }
+
+    return { items, totalPoisha, byCategory };
+  }
+
+  async createHqExpense(user: AuthenticatedUser, dto: CreateHqExpenseDto) {
+    const amountPoisha = bdtToPoisha(dto.amountBdt);
+    const created = await this.prisma.client.hqExpense.create({
+      data: {
+        organizationId: user.organizationId,
+        expenseDate: dto.expenseDate ? new Date(dto.expenseDate) : new Date(),
+        category: dto.category.trim().toUpperCase(),
+        title: dto.title.trim(),
+        vendorName: dto.vendorName?.trim() || null,
+        amountPoisha,
+        paymentMethod: dto.paymentMethod?.trim().toUpperCase() || 'BANK',
+        referenceNo: dto.referenceNo?.trim() || null,
+        note: dto.note?.trim() || null,
+        createdById: user.id,
+      },
+    });
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      actorUserId: user.id,
+      action: 'MOTHER_HQ_EXPENSE_RECORDED',
+      entityType: 'HqExpense',
+      entityId: created.id,
+      after: { title: created.title, category: created.category, amountPoisha },
+    });
+
+    return created;
+  }
 
   async getOverview(user: AuthenticatedUser) {
     const orgId = user.organizationId;
 
-    const [businesses, activeUsersCount, masterFraudCount, accounts, lineSums, recentAudits] =
-      await Promise.all([
+    const [
+      businesses,
+      activeUsersCount,
+      masterFraudCount,
+      accounts,
+      lineSums,
+      recentAudits,
+      allOrders,
+      hqExpenseAgg,
+    ] = await Promise.all([
         this.prisma.client.business.findMany({
           where: { organizationId: orgId },
           include: {
@@ -21,6 +81,7 @@ export class MotherService {
                 websiteConnectors: true,
                 journalEntries: true,
                 fraudBlacklistEntries: true,
+                orders: true,
               },
             },
           },
@@ -50,6 +111,14 @@ export class MotherService {
           orderBy: { createdAt: 'desc' },
           take: 15,
         }),
+        this.prisma.client.order.findMany({
+          where: { organizationId: orgId },
+          select: { businessId: true, status: true, isOfflineSale: true },
+        }),
+        this.prisma.client.hqExpense.aggregate({
+          where: { organizationId: orgId },
+          _sum: { amountPoisha: true },
+        }),
       ]);
 
     const sumByAccountId = new Map(
@@ -70,6 +139,8 @@ export class MotherService {
         expensePoisha: bigint;
         cashBankMfsPoisha: bigint;
         courierReceivablePoisha: bigint;
+        b2bReceivablePoisha: bigint;
+        inventoryAssetPoisha: bigint;
         payablePoisha: bigint;
       }
     >();
@@ -81,6 +152,8 @@ export class MotherService {
         expensePoisha: 0n,
         cashBankMfsPoisha: 0n,
         courierReceivablePoisha: 0n,
+        b2bReceivablePoisha: 0n,
+        inventoryAssetPoisha: 0n,
         payablePoisha: 0n,
       });
     }
@@ -105,6 +178,10 @@ export class MotherService {
         m.cashBankMfsPoisha += sums.debit - sums.credit;
       } else if (acct.subType === 'COURIER_RECEIVABLE') {
         m.courierReceivablePoisha += sums.debit - sums.credit;
+      } else if (acct.subType === 'ACCOUNTS_RECEIVABLE') {
+        m.b2bReceivablePoisha += sums.debit - sums.credit;
+      } else if (acct.subType.startsWith('INVENTORY')) {
+        m.inventoryAssetPoisha += sums.debit - sums.credit;
       } else if (
         acct.subType === 'ACCOUNTS_PAYABLE' ||
         acct.subType === 'SALARY_PAYABLE'
@@ -118,6 +195,8 @@ export class MotherService {
     let totalExpensePoisha = 0n;
     let totalCashBankMfsPoisha = 0n;
     let totalCourierReceivablePoisha = 0n;
+    let totalB2bReceivablePoisha = 0n;
+    let totalInventoryAssetPoisha = 0n;
     let totalPayablePoisha = 0n;
 
     const businessSummaries = businesses.map((b) => {
@@ -133,6 +212,8 @@ export class MotherService {
       totalExpensePoisha += m.expensePoisha;
       totalCashBankMfsPoisha += m.cashBankMfsPoisha;
       totalCourierReceivablePoisha += m.courierReceivablePoisha;
+      totalB2bReceivablePoisha += m.b2bReceivablePoisha;
+      totalInventoryAssetPoisha += m.inventoryAssetPoisha;
       totalPayablePoisha += m.payablePoisha;
 
       return {
@@ -151,12 +232,30 @@ export class MotherService {
       };
     });
 
+    const totalHqExpensePoisha = hqExpenseAgg._sum.amountPoisha ?? 0n;
     const totalNetProfitPoisha =
       totalRevenuePoisha - totalCogsPoisha - totalExpensePoisha;
+    const groupNetProfitAfterHqPoisha =
+      totalNetProfitPoisha - totalHqExpensePoisha;
     const totalProfitMarginPct =
       totalRevenuePoisha > 0n
-        ? Number((totalNetProfitPoisha * 10000n) / totalRevenuePoisha) / 100
+        ? Number((groupNetProfitAfterHqPoisha * 10000n) / totalRevenuePoisha) / 100
         : 0;
+    const netLiquidPositionPoisha =
+      totalCashBankMfsPoisha +
+      totalCourierReceivablePoisha +
+      totalB2bReceivablePoisha -
+      totalPayablePoisha;
+
+    const onlineOrders = allOrders.filter((o) => !o.isOfflineSale);
+    const offlinePosSales = allOrders.filter((o) => o.isOfflineSale).length;
+    const confirmedOrders = onlineOrders.filter((o) =>
+      ['CONFIRMED', 'PACKING', 'DISPATCHED', 'DELIVERED', 'PARTIAL_DELIVERED', 'RETURNED'].includes(o.status),
+    ).length;
+    const deliveredOrders = onlineOrders.filter(
+      (o) => o.status === 'DELIVERED' || o.status === 'PARTIAL_DELIVERED',
+    ).length;
+    const returnedOrders = onlineOrders.filter((o) => o.status === 'RETURNED').length;
 
     return {
       counts: {
@@ -165,15 +264,27 @@ export class MotherService {
         activeUsers: activeUsersCount,
         masterFraudEntries: masterFraudCount,
       },
+      orderFunnel: {
+        rawOrders: onlineOrders.length,
+        confirmedOrders,
+        deliveredOrders,
+        returnedOrders,
+        offlinePosSales,
+      },
       consolidated: {
         totalRevenuePoisha,
         totalCogsPoisha,
         totalExpensePoisha,
+        totalHqExpensePoisha,
         totalNetProfitPoisha,
+        groupNetProfitAfterHqPoisha,
         totalProfitMarginPct,
         totalCashBankMfsPoisha,
         totalCourierReceivablePoisha,
+        totalB2bReceivablePoisha,
+        totalInventoryAssetPoisha,
         totalPayablePoisha,
+        netLiquidPositionPoisha,
       },
       businesses: businessSummaries,
       recentAudits,
