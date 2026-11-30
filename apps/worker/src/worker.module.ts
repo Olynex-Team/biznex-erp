@@ -1,0 +1,52 @@
+import { Module } from '@nestjs/common';
+import { BullModule } from '@nestjs/bullmq';
+import { ConfigModule, ConfigService } from '@nestjs/config';
+import path from 'node:path';
+import { BIZNEX_QUEUES } from './queues.constants';
+import {
+  CourierSyncProcessor,
+  FraudCheckProcessor,
+  WebhookDeliveryProcessor,
+} from './processors';
+
+@Module({
+  imports: [
+    ConfigModule.forRoot({
+      isGlobal: true,
+      envFilePath: [
+        path.resolve(__dirname, '../../../.env'),
+        path.resolve(process.cwd(), '.env'),
+      ],
+    }),
+    BullModule.forRootAsync({
+      inject: [ConfigService],
+      useFactory: (config: ConfigService) => {
+        const redisUrl =
+          config.get<string>('REDIS_URL') ||
+          process.env.REDIS_URL ||
+          'redis://localhost:6379';
+        const parsed = new URL(redisUrl);
+        return {
+          connection: {
+            host: parsed.hostname,
+            port: Number(parsed.port || 6379),
+            password: parsed.password || undefined,
+            maxRetriesPerRequest: null,
+          },
+        };
+      },
+    }),
+    BullModule.registerQueue(
+      { name: BIZNEX_QUEUES.FRAUD_CHECK },
+      { name: BIZNEX_QUEUES.COURIER_SYNC },
+      { name: BIZNEX_QUEUES.WEBHOOK_DELIVERY },
+      { name: BIZNEX_QUEUES.REPORT_EXPORT },
+    ),
+  ],
+  providers: [
+    WebhookDeliveryProcessor,
+    FraudCheckProcessor,
+    CourierSyncProcessor,
+  ],
+})
+export class WorkerModule {}

@@ -1,0 +1,31 @@
+{
+  "name": "biznex-erp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Unified Multi-Business E-Commerce, Retail & Manufacturing ERP Platform",
+  "packageManager": "pnpm@10.27.0",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "dev": "turbo run dev --concurrency=15",
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "lint": "turbo run lint",
+    "test": "turbo run test",
+    "db:generate": "pnpm --filter @biznex/database generate",
+    "db:push": "pnpm --filter @biznex/database db:push",
+    "db:migrate": "pnpm --filter @biznex/database db:migrate:dev",
+    "db:migrate:deploy": "pnpm --filter @biznex/database db:migrate:deploy",
+    "db:seed": "pnpm --filter @biznex/database db:seed",
+    "db:studio": "pnpm --filter @biznex/database studio",
+    "docker:redis": "docker compose up -d redis",
+    "docker:up": "docker compose up -d --build",
+    "docker:down": "docker compose down"
+  },
+  "devDependencies": {
+    "prettier": "^3.7.4",
+    "turbo": "^2.10.8",
+    "typescript": "^5.9.2"
+  }
+}

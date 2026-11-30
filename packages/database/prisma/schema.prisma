@@ -1,0 +1,413 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum UserRole {
+  SUPER_ADMIN
+  BUSINESS_MANAGER
+  ACCOUNTANT
+  PRODUCTION_MANAGER
+  STORE_MANAGER
+  SALES_MODERATOR
+  CUSTOMER_SUPPORT
+  MARKETING_MANAGER
+  HR_MANAGER
+  PACKING_STAFF
+}
+
+enum DeviceType {
+  WEB
+  ANDROID
+  IOS
+}
+
+enum BusinessTemplate {
+  ECOMMERCE_D2C
+  MANUFACTURING_ECOMMERCE
+  FOOD_PERISHABLE_MFG
+  CUSTOM_MTO_B2B
+  WHOLESALE_IMPORT
+  SERVICE_AGENCY
+}
+
+enum IntegrationProvider {
+  STEADFAST
+  PATHAO
+  REDX
+  BDCOURIER
+  SMS_GATEWAY
+  PAYMENT_GATEWAY
+}
+
+enum FraudSeverity {
+  WARNING
+  BLOCKED
+}
+
+enum AccountType {
+  ASSET
+  LIABILITY
+  EQUITY
+  REVENUE
+  COGS
+  EXPENSE
+}
+
+enum JournalSourceType {
+  MANUAL
+  ORDER_DELIVERY
+  POS_SALE
+  COURIER_RETURN
+  COURIER_SETTLEMENT
+  PURCHASE_GRN
+  PRODUCTION_YIELD
+  EXPENSE
+  PAYROLL
+  OWNER_CAPITAL
+  HQ_EXPENSE
+  REVERSAL
+}
+
+// ============================================================================
+// TIER 1: ORGANIZATION (MOTHER COMPANY / FUTURE SAAS TENANT)
+// ============================================================================
+
+model Organization {
+  id       String  @id @default(uuid())
+  name     String
+  slug     String  @unique
+  planTier String  @default("INTERNAL_ENTERPRISE")
+  currency String  @default("BDT")
+  timezone String  @default("Asia/Dhaka")
+  isActive Boolean @default(true)
+
+  users                  User[]
+  businesses             Business[]
+  memberships            BusinessMembership[]
+  warehouses             Warehouse[]
+  integrationCredentials IntegrationCredential[]
+  websiteConnectors      WebsiteConnector[]
+  fraudBlacklistEntries  FraudBlacklistEntry[]
+  accounts               Account[]
+  journalEntries         JournalEntry[]
+  journalLines           JournalLine[]
+  auditLogs              AuditLog[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// ============================================================================
+// IDENTITY, AUTH & DEVICE SESSIONS (WEB + FUTURE ANDROID APK READY)
+// ============================================================================
+
+model User {
+  id                  String    @id @default(uuid())
+  organizationId      String
+  email               String    @unique
+  fullName            String
+  phone               String?
+  passwordHash        String
+  isSuperAdmin        Boolean   @default(false)
+  isActive            Boolean   @default(true)
+  totpEnabled         Boolean   @default(false)
+  totpSecretEncrypted String?
+  lastLoginAt         DateTime?
+
+  organization    Organization          @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  sessions        RefreshSession[]
+  memberships     BusinessMembership[]
+  fraudReports    FraudBlacklistEntry[] @relation("FraudReporter")
+  journalEntries  JournalEntry[]        @relation("JournalAuthor")
+  auditLogs       AuditLog[]            @relation("AuditActor")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([organizationId, isActive])
+}
+
+model RefreshSession {
+  id         String     @id @default(uuid())
+  userId     String
+  tokenHash  String     @unique
+  deviceType DeviceType @default(WEB)
+  deviceName String?
+  ipAddress  String?
+  userAgent  String?
+  expiresAt  DateTime
+  revokedAt  DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
+}
+
+// ============================================================================
+// TIER 2: DYNAMIC BUSINESS WORKSPACES (FRESH ISOLATED PROFILES)
+// ============================================================================
+
+model Business {
+  id            String           @id @default(uuid())
+  organizationId String
+  name          String
+  slug          String
+  invoicePrefix String           @default("BZN")
+  templateKey   BusinessTemplate @default(ECOMMERCE_D2C)
+  logoUrl       String?
+  phone         String?
+  email         String?
+  address       String?
+  buildingInfo  String?
+  currency      String           @default("BDT")
+  timezone      String           @default("Asia/Dhaka")
+  featureFlags  Json
+  orderSequence Int              @default(0)
+  isActive      Boolean          @default(true)
+
+  organization           Organization            @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  memberships            BusinessMembership[]
+  warehouses             Warehouse[]
+  integrationCredentials IntegrationCredential[]
+  websiteConnectors      WebsiteConnector[]
+  fraudBlacklistEntries  FraudBlacklistEntry[]
+  accounts               Account[]
+  journalEntries         JournalEntry[]
+  journalLines           JournalLine[]
+  auditLogs              AuditLog[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([organizationId, slug])
+  @@index([organizationId, isActive])
+}
+
+model BusinessMembership {
+  id             String   @id @default(uuid())
+  organizationId String
+  businessId     String
+  userId         String
+  role           UserRole
+  isActive       Boolean  @default(true)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([businessId, userId])
+  @@index([organizationId, userId])
+  @@index([businessId, role])
+}
+
+model Warehouse {
+  id             String  @id @default(uuid())
+  organizationId String
+  businessId     String
+  name           String
+  code           String
+  address        String?
+  isDefault      Boolean @default(false)
+  isActive       Boolean @default(true)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([businessId, code])
+  @@index([organizationId, businessId])
+}
+
+// ============================================================================
+// PER-BUSINESS ENCRYPTED CREDENTIAL VAULT & WEBSITE CONNECTORS
+// ============================================================================
+
+model IntegrationCredential {
+  id               String              @id @default(uuid())
+  organizationId   String
+  businessId       String
+  provider         IntegrationProvider
+  label            String
+  encryptedPayload String
+  iv               String
+  authTag          String
+  isActive         Boolean             @default(true)
+  lastTestedAt     DateTime?
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([businessId, provider, label])
+  @@index([organizationId, businessId, provider])
+}
+
+model WebsiteConnector {
+  id                     String    @id @default(uuid())
+  organizationId         String
+  businessId             String
+  name                   String
+  domain                 String
+  apiKeyPrefix           String
+  apiKeyHash             String    @unique
+  webhookUrl             String?
+  webhookSecretEncrypted String?
+  webhookSecretIv        String?
+  webhookSecretAuthTag   String?
+  isActive               Boolean   @default(true)
+  lastEventAt            DateTime?
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([organizationId, businessId])
+}
+
+// ============================================================================
+// PER-BUSINESS + MOTHER MASTER FRAUD BLACKLIST
+// ============================================================================
+
+model FraudBlacklistEntry {
+  id              String        @id @default(uuid())
+  organizationId  String
+  businessId      String? // null = Mother/Global block across all businesses
+  normalizedPhone String
+  ipAddress       String?
+  customerName    String?
+  reason          String
+  severity        FraudSeverity @default(BLOCKED)
+  reportedById    String?
+  isActive        Boolean       @default(true)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business?    @relation(fields: [businessId], references: [id], onDelete: SetNull)
+  reportedBy   User?        @relation("FraudReporter", fields: [reportedById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([organizationId, normalizedPhone, isActive])
+  @@index([businessId, normalizedPhone, isActive])
+  @@index([organizationId, ipAddress])
+}
+
+// ============================================================================
+// AUTO DOUBLE-ENTRY ACCOUNTING LEDGER (INTEGER POISHA: 100 POISHA = 1 BDT)
+// ============================================================================
+
+model Account {
+  id             String      @id @default(uuid())
+  organizationId String
+  businessId     String
+  code           String
+  name           String
+  type           AccountType
+  subType        String
+  isSystem       Boolean     @default(false)
+  isActive       Boolean     @default(true)
+
+  organization Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  journalLines JournalLine[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([businessId, code])
+  @@index([organizationId, businessId, type])
+}
+
+model JournalEntry {
+  id                String            @id @default(uuid())
+  organizationId    String
+  businessId        String? // null permitted only for Mother HQ Group Expenses
+  entryNumber       String
+  entryDate         DateTime          @default(now())
+  sourceType        JournalSourceType
+  sourceId          String?
+  description       String
+  totalDebitPoisha  BigInt
+  totalCreditPoisha BigInt
+  reversedEntryId   String?
+  createdById       String?
+
+  organization Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business?     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  createdBy    User?         @relation("JournalAuthor", fields: [createdById], references: [id], onDelete: SetNull)
+  lines        JournalLine[]
+
+  createdAt DateTime @default(now())
+
+  @@unique([organizationId, entryNumber])
+  @@index([organizationId, businessId, entryDate])
+  @@index([businessId, sourceType, sourceId])
+}
+
+model JournalLine {
+  id             String  @id @default(uuid())
+  organizationId String
+  businessId     String
+  journalEntryId String
+  accountId      String
+  debitPoisha    BigInt  @default(0)
+  creditPoisha   BigInt  @default(0)
+  memo           String?
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  journalEntry JournalEntry @relation(fields: [journalEntryId], references: [id], onDelete: Cascade)
+  account      Account      @relation(fields: [accountId], references: [id], onDelete: Restrict)
+
+  createdAt DateTime @default(now())
+
+  @@index([organizationId, businessId, accountId])
+  @@index([journalEntryId])
+}
+
+// ============================================================================
+// IMMUTABLE AUDIT LOG
+// ============================================================================
+
+model AuditLog {
+  id             String   @id @default(uuid())
+  organizationId String
+  businessId     String?
+  actorUserId    String?
+  action         String
+  entityType     String
+  entityId       String?
+  beforeJson     Json?
+  afterJson      Json?
+  ipAddress      String?
+  userAgent      String?
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business?    @relation(fields: [businessId], references: [id], onDelete: SetNull)
+  actor        User?        @relation("AuditActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, createdAt])
+  @@index([businessId, createdAt])
+  @@index([entityType, entityId])
+}
