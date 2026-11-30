@@ -3,14 +3,24 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
+  Columns3,
   ExternalLink,
   Layers,
+  LayoutGrid,
   Plus,
+  Printer,
   Wrench,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { formatBdt } from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
+import {
+  EmptyState,
+  Modal,
+  PageHeader,
+  SlideOver,
+  StatusBadge,
+} from '@/components/ui';
 import { apiRequest } from '@/lib/api';
 
 type MtoStatus =
@@ -60,6 +70,14 @@ interface EmployeeOption {
   fullName: string;
 }
 
+const KANBAN_STAGES: MtoStatus[] = [
+  'QUEUED',
+  'FABRICATING',
+  'QC_PASSED',
+  'READY_TO_SHIP',
+  'DELIVERED',
+];
+
 const NEXT_STAGE: Partial<Record<MtoStatus, MtoStatus>> = {
   QUEUED: 'FABRICATING',
   FABRICATING: 'QC_PASSED',
@@ -69,12 +87,14 @@ const NEXT_STAGE: Partial<Record<MtoStatus, MtoStatus>> = {
 
 export function MtoClient({ businessId }: { businessId: string }) {
   const [jobs, setJobs] = useState<MtoJobRow[]>([]);
+  const [viewMode, setViewMode] = useState<'KANBAN' | 'GRID'>('KANBAN');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [variants, setVariants] = useState<VariantOption[]>([]);
   const [employees, setEmployees] = useState<EmployeeOption[]>([]);
   const [submitting, setSubmitting] = useState(false);
 
-  // Create MTO form
+  // Create MTO SlideOver
+  const [createOpen, setCreateOpen] = useState(false);
   const [title, setTitle] = useState('');
   const [quantity, setQuantity] = useState(1);
   const [artworkUrl, setArtworkUrl] = useState('');
@@ -84,17 +104,20 @@ export function MtoClient({ businessId }: { businessId: string }) {
   const [assignedEmpId, setAssignedEmpId] = useState('');
   const [dueDate, setDueDate] = useState('');
 
-  // Consume raw sheet inline panel
-  const [consumeJobId, setConsumeJobId] = useState<string | null>(null);
+  // Consume raw sheet modal
+  const [consumeJob, setConsumeJob] = useState<MtoJobRow | null>(null);
   const [consumeVariantId, setConsumeVariantId] = useState('');
   const [consumeQty, setConsumeQty] = useState(1);
+
+  // Printable shop-floor ticket modal
+  const [printJob, setPrintJob] = useState<MtoJobRow | null>(null);
 
   async function load() {
     try {
       const [jobRes, prodRes, empRes] = await Promise.all([
         apiRequest<MtoJobRow[]>(
           `/businesses/${businessId}/production/mto${
-            statusFilter !== 'ALL' ? `?status=${statusFilter}` : ''
+            viewMode === 'GRID' && statusFilter !== 'ALL' ? `?status=${statusFilter}` : ''
           }`,
         ),
         apiRequest<
@@ -125,7 +148,7 @@ export function MtoClient({ businessId }: { businessId: string }) {
 
   useEffect(() => {
     load();
-  }, [businessId, statusFilter]);
+  }, [businessId, statusFilter, viewMode]);
 
   async function handleCreateJob(e: React.FormEvent) {
     e.preventDefault();
@@ -153,6 +176,7 @@ export function MtoClient({ businessId }: { businessId: string }) {
       setSpecPlateNo('');
       setSpecSize('');
       setSpecColor('');
+      setCreateOpen(false);
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to create job');
@@ -176,21 +200,18 @@ export function MtoClient({ businessId }: { businessId: string }) {
 
   async function handleConsumeMaterial(e: React.FormEvent) {
     e.preventDefault();
-    if (!consumeJobId || !consumeVariantId) return;
+    if (!consumeJob || !consumeVariantId) return;
     setSubmitting(true);
     try {
       await apiRequest(
-        `/businesses/${businessId}/production/mto/${consumeJobId}/consume`,
+        `/businesses/${businessId}/production/mto/${consumeJob.id}/consume`,
         {
           method: 'POST',
-          body: {
-            variantId: consumeVariantId,
-            quantity: Number(consumeQty),
-          },
+          body: { variantId: consumeVariantId, quantity: Number(consumeQty) },
         },
       );
       toast.success('Raw material sheet issued & job cost updated (Dr 1210 WIP / Cr 1200 Raw)');
-      setConsumeJobId(null);
+      setConsumeJob(null);
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Material issue failed');
@@ -199,21 +220,176 @@ export function MtoClient({ businessId }: { businessId: string }) {
     }
   }
 
+  const renderJobCard = (job: MtoJobRow) => {
+    const nextStage = NEXT_STAGE[job.status];
+    return (
+      <div
+        key={job.id}
+        className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-4 shadow-xs"
+      >
+        <div>
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <span className="font-mono text-[11px] font-bold text-teal-700">
+                {job.jobNumber}
+              </span>
+              <h4 className="mt-0.5 text-xs font-bold text-slate-900">{job.title}</h4>
+            </div>
+            <StatusBadge status={job.status} />
+          </div>
+
+          {job.order && (
+            <p className="mt-1 text-[11px] text-slate-500">
+              <strong>{job.order.orderNumber}</strong> · {job.order.customerName}
+            </p>
+          )}
+          {job.assignedEmployee && (
+            <p className="mt-0.5 text-[11px] font-semibold text-indigo-700">
+              Operator: {job.assignedEmployee.fullName}
+            </p>
+          )}
+
+          {job.specsJson && (
+            <div className="mt-2.5 rounded-lg bg-slate-50 p-2 text-[11px] text-slate-700">
+              {Object.entries(job.specsJson).map(([k, v]) => (
+                <div key={k} className="flex justify-between gap-2">
+                  <span className="text-slate-500">{k}:</span>
+                  <span className="font-mono font-semibold text-slate-900">{String(v)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {job.artworkUrl && (
+            <a
+              href={job.artworkUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-teal-700 hover:underline"
+            >
+              <ExternalLink className="h-3 w-3" /> Artwork File
+            </a>
+          )}
+
+          <div className="mt-2.5 border-t border-slate-100 pt-2 text-[11px] text-slate-600">
+            <div className="flex justify-between">
+              <span>Qty: {job.quantity}</span>
+              <strong className="font-mono text-slate-900">
+                {formatBdt(job.totalCostPoisha)}
+              </strong>
+            </div>
+            {job.materialUsages.length > 0 && (
+              <p className="mt-1 text-[10px] text-slate-500">
+                Issued:{' '}
+                {job.materialUsages.map((u) => `${u.variant.sku} ×${u.quantityUsed}`).join(', ')}
+              </p>
+            )}
+          </div>
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-1.5 border-t border-slate-100 pt-2.5">
+          <div className="flex gap-1">
+            <button
+              type="button"
+              onClick={() => setConsumeJob(job)}
+              className="rounded-lg border border-slate-200 px-2 py-1 text-[10px] font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              + Sheet
+            </button>
+            <button
+              type="button"
+              onClick={() => setPrintJob(job)}
+              className="rounded-lg border border-slate-200 p-1 text-slate-600 hover:bg-slate-50"
+              title="Print Shop-Floor Job Ticket"
+            >
+              <Printer className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          {nextStage && (
+            <button
+              type="button"
+              onClick={() => handleAdvanceStage(job, nextStage)}
+              className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-slate-800"
+            >
+              {nextStage.replace(/_/g, ' ')} <ArrowRight className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  };
+
   return (
     <AppShell activeBusinessId={businessId}>
-      <div className="space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-extrabold text-slate-900">
-              Custom Make-to-Order (MTO) Shop-Floor Tickets
-            </h2>
-            <p className="text-xs text-slate-500">
-              Auto-spawned from MAKE_TO_ORDER customer orders (e.g., laser-cut number plates, custom signage) or created manually.
-            </p>
+      <div className="space-y-5">
+        <PageHeader
+          title="Custom Make-to-Order (MTO) Shop-Floor"
+          subtitle="Laser-cut plates, custom acrylic & signage fabrication tickets with raw sheet WIP costing"
+          actions={
+            <>
+              <div className="flex rounded-lg border border-slate-200 bg-white p-1 text-xs font-bold">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('KANBAN')}
+                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 ${
+                    viewMode === 'KANBAN' ? 'bg-slate-900 text-white' : 'text-slate-600'
+                  }`}
+                >
+                  <Columns3 className="h-3.5 w-3.5" /> Kanban
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('GRID')}
+                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 ${
+                    viewMode === 'GRID' ? 'bg-slate-900 text-white' : 'text-slate-600'
+                  }`}
+                >
+                  <LayoutGrid className="h-3.5 w-3.5" /> Grid
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCreateOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-700"
+              >
+                <Plus className="h-4 w-4" /> Queue MTO Job
+              </button>
+            </>
+          }
+        />
+
+        {viewMode === 'KANBAN' ? (
+          <div className="grid gap-4 overflow-x-auto pb-2 lg:grid-cols-5">
+            {KANBAN_STAGES.map((stage) => {
+              const colJobs = jobs.filter((j) => j.status === stage);
+              return (
+                <div
+                  key={stage}
+                  className="flex min-w-[230px] flex-col rounded-xl border border-slate-200 bg-slate-100/70 p-3"
+                >
+                  <div className="mb-3 flex items-center justify-between px-1">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-700">
+                      {stage.replace(/_/g, ' ')}
+                    </span>
+                    <span className="rounded-full bg-white px-2 py-0.5 font-mono text-[10px] font-bold text-slate-700">
+                      {colJobs.length}
+                    </span>
+                  </div>
+                  <div className="space-y-3">
+                    {colJobs.length === 0 ? (
+                      <p className="py-6 text-center text-[11px] text-slate-400">Empty</p>
+                    ) : (
+                      colJobs.map(renderJobCard)
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
-          <div className="flex flex-wrap gap-1.5 text-xs">
-            {(['ALL', 'QUEUED', 'FABRICATING', 'QC_PASSED', 'READY_TO_SHIP', 'DELIVERED'] as const).map(
-              (s) => (
+        ) : (
+          <div className="space-y-4">
+            <div className="flex flex-wrap gap-1.5 text-xs">
+              {(['ALL', ...KANBAN_STAGES] as const).map((s) => (
                 <button
                   key={s}
                   type="button"
@@ -221,42 +397,51 @@ export function MtoClient({ businessId }: { businessId: string }) {
                   className={`rounded-lg px-2.5 py-1.5 font-bold transition ${
                     statusFilter === s
                       ? 'bg-slate-900 text-white'
-                      : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                      : 'border border-slate-200 bg-white text-slate-600'
                   }`}
                 >
                   {s}
                 </button>
-              ),
+              ))}
+            </div>
+            {jobs.length === 0 ? (
+              <EmptyState
+                icon={Wrench}
+                title="No MTO job tickets found"
+                description="Create a custom fabrication ticket or wait for MAKE_TO_ORDER website orders."
+              />
+            ) : (
+              <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+                {jobs.map(renderJobCard)}
+              </div>
             )}
           </div>
-        </div>
+        )}
+      </div>
 
-        {/* Manual MTO Creation Form */}
-        <form
-          onSubmit={handleCreateJob}
-          className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
-        >
-          <div className="mb-3 flex items-center gap-2">
-            <Wrench className="h-4 w-4 text-teal-600" />
-            <h3 className="text-sm font-bold text-slate-900">
-              Create Custom Fabrication / MTO Ticket
-            </h3>
-          </div>
-          <div className="grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
-            <input
-              required
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="Job Title (e.g., Bike Laser Number Plate — Dhaka Metro) *"
-              className="rounded-lg border border-slate-300 px-3 py-2 lg:col-span-2"
-            />
+      {/* Create MTO SlideOver */}
+      <SlideOver
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        title="Create Custom Fabrication / MTO Ticket"
+        subtitle="Track registration text, acrylic dimensions, artwork URL & operator"
+      >
+        <form onSubmit={handleCreateJob} className="space-y-3 text-xs">
+          <input
+            required
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="Job Title (e.g., Bike Laser Number Plate — Dhaka Metro) *"
+            className="w-full rounded-lg border border-slate-300 px-3 py-2"
+          />
+          <div className="grid grid-cols-2 gap-3">
             <input
               type="number"
               min={1}
               value={quantity}
               onChange={(e) => setQuantity(Number(e.target.value))}
               placeholder="Quantity"
-              className="rounded-lg border border-slate-300 px-3 py-2"
+              className="rounded-lg border border-slate-300 px-3 py-2 font-mono"
             />
             <input
               type="date"
@@ -264,12 +449,14 @@ export function MtoClient({ businessId }: { businessId: string }) {
               onChange={(e) => setDueDate(e.target.value)}
               className="rounded-lg border border-slate-300 px-3 py-2"
             />
-            <input
-              value={specPlateNo}
-              onChange={(e) => setSpecPlateNo(e.target.value)}
-              placeholder="Custom Text / Registration (Bangla OK)"
-              className="rounded-lg border border-slate-300 px-3 py-2"
-            />
+          </div>
+          <input
+            value={specPlateNo}
+            onChange={(e) => setSpecPlateNo(e.target.value)}
+            placeholder="Custom Text / Registration (Bangla OK)"
+            className="w-full rounded-lg border border-slate-300 px-3 py-2"
+          />
+          <div className="grid grid-cols-2 gap-3">
             <input
               value={specSize}
               onChange={(e) => setSpecSize(e.target.value)}
@@ -279,197 +466,141 @@ export function MtoClient({ businessId }: { businessId: string }) {
             <input
               value={specColor}
               onChange={(e) => setSpecColor(e.target.value)}
-              placeholder="Material / Finish (e.g., 3mm Gloss Black Acrylic)"
+              placeholder="Material / Color (3mm Acrylic)"
               className="rounded-lg border border-slate-300 px-3 py-2"
             />
-            <input
-              value={artworkUrl}
-              onChange={(e) => setArtworkUrl(e.target.value)}
-              placeholder="Artwork SVG/PDF/Drive URL"
-              className="rounded-lg border border-slate-300 px-3 py-2"
-            />
-            <select
-              value={assignedEmpId}
-              onChange={(e) => setAssignedEmpId(e.target.value)}
-              className="rounded-lg border border-slate-300 px-3 py-2 lg:col-span-2"
-            >
-              <option value="">Assign Operator / Fabricator (Optional)...</option>
-              {employees.map((e) => (
-                <option key={e.id} value={e.id}>
-                  {e.fullName} ({e.employeeCode})
-                </option>
-              ))}
-            </select>
-            <div className="flex justify-end lg:col-span-2">
-              <button
-                type="submit"
-                disabled={submitting}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-5 py-2 font-bold text-white hover:bg-teal-700"
-              >
-                <Plus className="h-4 w-4" /> Queue MTO Job Ticket
-              </button>
-            </div>
           </div>
-        </form>
-
-        {/* Consume Raw Sheet Bar */}
-        {consumeJobId && (
-          <form
-            onSubmit={handleConsumeMaterial}
-            className="flex flex-wrap items-center gap-3 rounded-xl border-2 border-teal-500 bg-teal-50/60 p-4 text-xs"
+          <input
+            value={artworkUrl}
+            onChange={(e) => setArtworkUrl(e.target.value)}
+            placeholder="Artwork SVG/PDF/Drive URL"
+            className="w-full rounded-lg border border-slate-300 px-3 py-2"
+          />
+          <select
+            value={assignedEmpId}
+            onChange={(e) => setAssignedEmpId(e.target.value)}
+            className="w-full rounded-lg border border-slate-300 px-3 py-2"
           >
-            <Layers className="h-4 w-4 text-teal-700" />
-            <span className="font-bold text-teal-950">Issue Raw Material / Sheet:</span>
-            <select
-              required
-              value={consumeVariantId}
-              onChange={(e) => setConsumeVariantId(e.target.value)}
-              className="min-w-60 rounded-lg border border-slate-300 bg-white px-3 py-1.5"
-            >
-              {variants.map((v) => (
-                <option key={v.id} value={v.id}>
-                  {v.productName} ({v.sku})
-                </option>
-              ))}
-            </select>
-            <input
-              type="number"
-              min={1}
-              value={consumeQty}
-              onChange={(e) => setConsumeQty(Number(e.target.value))}
-              className="w-20 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
-            />
-            <button
-              type="submit"
-              disabled={submitting}
-              className="rounded-lg bg-teal-700 px-4 py-1.5 font-bold text-white hover:bg-teal-800"
-            >
-              Deduct &amp; Charge Job
-            </button>
+            <option value="">Assign Operator / Fabricator...</option>
+            {employees.map((e) => (
+              <option key={e.id} value={e.id}>
+                {e.fullName} ({e.employeeCode})
+              </option>
+            ))}
+          </select>
+          <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
-              onClick={() => setConsumeJobId(null)}
-              className="text-slate-500 hover:text-slate-900"
+              onClick={() => setCreateOpen(false)}
+              className="rounded-lg border border-slate-300 px-4 py-2 font-semibold"
             >
               Cancel
             </button>
-          </form>
-        )}
+            <button
+              type="submit"
+              disabled={submitting}
+              className="rounded-lg bg-teal-600 px-5 py-2 font-bold text-white"
+            >
+              Queue MTO Job Ticket
+            </button>
+          </div>
+        </form>
+      </SlideOver>
 
-        {/* MTO Job Cards Grid */}
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {jobs.length === 0 ? (
-            <div className="rounded-xl border border-slate-200 bg-white p-10 text-center text-xs text-slate-400 md:col-span-2 xl:col-span-3">
-              No custom MTO job tickets found for this filter.
+      {/* Issue Raw Material Sheet Modal */}
+      <Modal
+        open={Boolean(consumeJob)}
+        onClose={() => setConsumeJob(null)}
+        title={consumeJob ? `Issue Raw Material — ${consumeJob.jobNumber}` : ''}
+        subtitle="Deducts FEFO/FIFO sheet stock and posts Dr 1210 WIP / Cr 1200 Raw Materials"
+        size="sm"
+      >
+        <form onSubmit={handleConsumeMaterial} className="space-y-3 text-xs">
+          <select
+            required
+            value={consumeVariantId}
+            onChange={(e) => setConsumeVariantId(e.target.value)}
+            className="w-full rounded-lg border border-slate-300 px-3 py-2"
+          >
+            {variants.map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.productName} ({v.sku})
+              </option>
+            ))}
+          </select>
+          <input
+            type="number"
+            min={1}
+            value={consumeQty}
+            onChange={(e) => setConsumeQty(Number(e.target.value))}
+            className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
+          />
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setConsumeJob(null)}
+              className="rounded-lg border border-slate-300 px-4 py-2 font-semibold"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="inline-flex items-center gap-1 rounded-lg bg-teal-700 px-4 py-2 font-bold text-white"
+            >
+              <Layers className="h-3.5 w-3.5" /> Deduct &amp; Charge Job
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Printable Shop-Floor Job Ticket Modal */}
+      {printJob && (
+        <Modal
+          open={Boolean(printJob)}
+          onClose={() => setPrintJob(null)}
+          title={`Shop-Floor Job Ticket — ${printJob.jobNumber}`}
+          size="md"
+        >
+          <div className="space-y-3 rounded-xl border-2 border-slate-900 p-5 text-xs">
+            <div className="flex items-start justify-between border-b-2 border-slate-900 pb-3">
+              <div>
+                <p className="font-mono text-lg font-extrabold">{printJob.jobNumber}</p>
+                <p className="text-sm font-bold text-slate-900">{printJob.title}</p>
+              </div>
+              <StatusBadge status={printJob.status} />
             </div>
-          ) : (
-            jobs.map((job) => {
-              const nextStage = NEXT_STAGE[job.status];
-              return (
-                <div
-                  key={job.id}
-                  className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
-                >
-                  <div>
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <span className="font-mono text-[11px] font-bold text-teal-700">
-                          {job.jobNumber}
-                        </span>
-                        <h4 className="mt-0.5 text-sm font-bold text-slate-900">
-                          {job.title}
-                        </h4>
-                      </div>
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                          job.status === 'READY_TO_SHIP' || job.status === 'DELIVERED'
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : job.status === 'FABRICATING'
-                              ? 'bg-amber-100 text-amber-800'
-                              : 'bg-sky-100 text-sky-800'
-                        }`}
-                      >
-                        {job.status}
-                      </span>
-                    </div>
-
-                    {job.order && (
-                      <p className="mt-1 text-xs text-slate-500">
-                        Order <strong>{job.order.orderNumber}</strong> · {job.order.customerName} ({job.order.customerPhone})
-                      </p>
-                    )}
-
-                    {/* Custom Specs Box */}
-                    {job.specsJson && (
-                      <div className="mt-3 rounded-lg bg-slate-50 p-2.5 text-[11px] text-slate-700">
-                        {Object.entries(job.specsJson).map(([k, v]) => (
-                          <div key={k} className="flex justify-between gap-2">
-                            <span className="font-semibold text-slate-500">{k}:</span>
-                            <span className="font-mono font-semibold text-slate-900">
-                              {String(v)}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {job.artworkUrl && (
-                      <a
-                        href={job.artworkUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-teal-700 hover:underline"
-                      >
-                        <ExternalLink className="h-3.5 w-3.5" /> Open Artwork File
-                      </a>
-                    )}
-
-                    {/* Material Consumption */}
-                    <div className="mt-3 border-t border-slate-100 pt-2.5 text-[11px] text-slate-600">
-                      <div className="flex justify-between">
-                        <span>Qty: {job.quantity}</span>
-                        <span>
-                          Job Cost:{' '}
-                          <strong className="font-mono text-slate-900">
-                            {formatBdt(job.totalCostPoisha)}
-                          </strong>
-                        </span>
-                      </div>
-                      {job.materialUsages.length > 0 && (
-                        <p className="mt-1 text-slate-500">
-                          Consumed:{' '}
-                          {job.materialUsages
-                            .map((u) => `${u.variant.sku} ×${u.quantityUsed}`)
-                            .join(', ')}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="mt-4 flex items-center justify-between gap-2 border-t border-slate-100 pt-3">
-                    <button
-                      type="button"
-                      onClick={() => setConsumeJobId(job.id)}
-                      className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
-                    >
-                      + Issue Sheet
-                    </button>
-                    {nextStage && (
-                      <button
-                        type="button"
-                        onClick={() => handleAdvanceStage(job, nextStage)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-slate-800"
-                      >
-                        Move to {nextStage} <ArrowRight className="h-3 w-3" />
-                      </button>
-                    )}
-                  </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>Quantity: <strong>{printJob.quantity}</strong></div>
+              <div>Operator: <strong>{printJob.assignedEmployee?.fullName || 'Unassigned'}</strong></div>
+              {printJob.order && (
+                <div className="col-span-2">
+                  Order: <strong>{printJob.order.orderNumber}</strong> ({printJob.order.customerName})
                 </div>
-              );
-            })
-          )}
-        </div>
-      </div>
+              )}
+            </div>
+            {printJob.specsJson && (
+              <div className="rounded-lg bg-slate-100 p-3 font-mono">
+                {Object.entries(printJob.specsJson).map(([k, v]) => (
+                  <div key={k} className="flex justify-between">
+                    <span>{k}:</span>
+                    <strong>{String(v)}</strong>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="flex justify-end pt-2 no-print">
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 font-semibold text-white"
+              >
+                <Printer className="h-4 w-4" /> Print Job Card
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
     </AppShell>
   );
 }

@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   BookOpen,
+  Download,
   FileText,
   Handshake,
   Plus,
@@ -11,8 +12,9 @@ import {
   Wallet,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { formatBdt } from '@biznex/shared';
+import { formatBdt, poishaToBdt } from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
+import { PageHeader, exportToCsv } from '@/components/ui';
 import { apiRequest } from '@/lib/api';
 
 interface DealerRow {
@@ -280,35 +282,57 @@ export function B2bClient({ businessId }: { businessId: string }) {
   return (
     <AppShell activeBusinessId={businessId}>
       <div className="space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
-          <div>
-            <h2 className="text-lg font-extrabold text-slate-900">
-              Wholesale &amp; B2B Dealers — Credit Ledgers &amp; Delivery Challans
-            </h2>
-            <p className="text-xs text-slate-500">
-              Custom dealer discount tiers, enforced credit limits, FEFO/FIFO stock deduction, Bangla-safe Delivery Challans &amp; AR collections.
-            </p>
-          </div>
-          <div className="flex gap-1.5 rounded-lg border border-slate-200 bg-white p-1 text-xs font-bold">
-            {(
-              [
-                ['CHALLANS', `Delivery Challans (${challans.length})`],
-                ['DEALERS', `Dealers & Credit (${dealers.length})`],
-                ['LEDGER', 'Dealer Statement'],
-              ] as const
-            ).map(([k, label]) => (
-              <button
-                key={k}
-                type="button"
-                onClick={() => setTab(k)}
-                className={`rounded-md px-3 py-1.5 ${
-                  tab === k ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+        <div className="print:hidden">
+          <PageHeader
+            title="Wholesale & B2B Dealers — Credit Ledgers & Delivery Challans"
+            subtitle="Custom dealer discount tiers, enforced credit limits, FEFO/FIFO stock deduction, Bangla-safe Delivery Challans & AR collections."
+            actions={
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportToCsv(
+                      'b2b-dealers.csv',
+                      ['Code', 'Business Name', 'Phone', 'District', 'Total Billed (BDT)', 'Collected (BDT)', 'Outstanding (BDT)', 'Credit Limit (BDT)'],
+                      dealers.map((d) => [
+                        d.code,
+                        d.businessName,
+                        d.phone,
+                        d.district || '',
+                        poishaToBdt(d.totalBilledPoisha),
+                        poishaToBdt(d.totalCollectedPoisha),
+                        poishaToBdt(d.outstandingReceivablePoisha),
+                        poishaToBdt(d.creditLimitPoisha),
+                      ]),
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <Download className="h-3.5 w-3.5" /> CSV
+                </button>
+                <div className="flex gap-1.5 rounded-lg border border-slate-200 bg-white p-1 text-xs font-bold">
+                  {(
+                    [
+                      ['CHALLANS', `Delivery Challans (${challans.length})`],
+                      ['DEALERS', `Dealers & Credit (${dealers.length})`],
+                      ['LEDGER', 'Dealer Statement'],
+                    ] as const
+                  ).map(([k, label]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => setTab(k)}
+                      className={`rounded-md px-3 py-1.5 ${
+                        tab === k ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </>
+            }
+          />
         </div>
 
         {/* Printable Delivery Challan Sheet */}

@@ -14,8 +14,9 @@ import {
   Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { bdtToPoisha, formatBdt } from '@biznex/shared';
+import { bdtToPoisha, formatBdt, poishaToBdt } from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
+import { PageHeader, exportToCsv } from '@/components/ui';
 import { apiDownload, apiRequest } from '@/lib/api';
 
 interface PnlData {
@@ -412,46 +413,64 @@ export function AccountingClient({ businessId }: { businessId: string }) {
     <AppShell activeBusinessId={businessId}>
       <div className="space-y-6">
         {/* Header & Export Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
-          <div>
-            <h2 className="text-lg font-extrabold text-slate-900">
-              CFO Accounting Suite &amp; Financial Statements
-            </h2>
-            <p className="text-xs text-slate-500">
-              Double-Entry P&amp;L, Balance Sheet, Cash Flow, Profit Bridge, Cash/Bank/MFS Books, Manual Vouchers &amp; Fixed Assets.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <input
-              type="date"
-              value={fromDate}
-              onChange={(e) => setFromDate(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
-              title="From Date"
-            />
-            <span className="text-slate-400">to</span>
-            <input
-              type="date"
-              value={toDate}
-              onChange={(e) => setToDate(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
-              title="To / As-Of Date"
-            />
-            <button
-              type="button"
-              onClick={handleExportExcel}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 font-bold text-white hover:bg-emerald-800"
-            >
-              <FileSpreadsheet className="h-3.5 w-3.5" /> Export Excel (.xlsx)
-            </button>
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-bold text-slate-700 hover:bg-slate-50"
-            >
-              <Printer className="h-3.5 w-3.5" /> Print / PDF
-            </button>
-          </div>
+        <div className="print:hidden">
+          <PageHeader
+            title="CFO Accounting Suite & Financial Statements"
+            subtitle="Double-Entry P&L, Balance Sheet, Cash Flow, Profit Bridge, Cash/Bank/MFS Books, Manual Vouchers & Fixed Assets."
+            actions={
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <input
+                  type="date"
+                  value={fromDate}
+                  onChange={(e) => setFromDate(e.target.value)}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+                  title="From Date"
+                />
+                <span className="text-slate-400">to</span>
+                <input
+                  type="date"
+                  value={toDate}
+                  onChange={(e) => setToDate(e.target.value)}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+                  title="To / As-Of Date"
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportToCsv(
+                      'chart-of-accounts.csv',
+                      ['Code', 'Account Name', 'Type', 'Debit (BDT)', 'Credit (BDT)', 'Net Balance (BDT)'],
+                      accounts.map((a) => [
+                        a.code,
+                        a.name,
+                        a.type,
+                        poishaToBdt(a.totalDebitPoisha),
+                        poishaToBdt(a.totalCreditPoisha),
+                        poishaToBdt(a.netBalancePoisha),
+                      ]),
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  <Download className="h-3.5 w-3.5" /> CSV
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportExcel}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 font-bold text-white hover:bg-emerald-800"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5" /> Export Excel (.xlsx)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  <Printer className="h-3.5 w-3.5" /> Print / PDF
+                </button>
+              </div>
+            }
+          />
         </div>
 
         {/* Navigation Tabs */}

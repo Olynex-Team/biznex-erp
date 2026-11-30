@@ -17,8 +17,10 @@ import { PermissionsGuard } from '../../common/auth/permissions.guard';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CouriersService } from './couriers.service';
 import {
+  BulkDispatchOrdersDto,
   CompleteReturnInspectionDto,
   DispatchOrderDto,
+  ImportCodCsvDto,
   SettleCodPayoutDto,
 } from './couriers.dto';
 
@@ -59,6 +61,21 @@ export class CouriersController {
     @Body() dto: DispatchOrderDto,
   ) {
     return this.couriersService.dispatchOrder(user, businessId, orderId, dto);
+  }
+
+  @Post('businesses/:businessId/couriers/bulk-dispatch')
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @ApiBearerAuth()
+  @RequirePermissions('orders:dispatch')
+  @ApiOperation({
+    summary: 'Bulk dispatch multiple confirmed/packing orders to Steadfast, Pathao, RedX, or Manual Rider',
+  })
+  bulkDispatch(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Body() dto: BulkDispatchOrdersDto,
+  ) {
+    return this.couriersService.bulkDispatchOrders(user, businessId, dto);
   }
 
   @Post('businesses/:businessId/couriers/shipments/:shipmentId/sync')
@@ -161,6 +178,19 @@ export class CouriersController {
     @Body() dto: SettleCodPayoutDto,
   ) {
     return this.couriersService.settleCodPayout(user, businessId, dto);
+  }
+
+  @Post('businesses/:businessId/couriers/cod-reconciliation/import-csv')
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @ApiBearerAuth()
+  @RequirePermissions('accounting:reconcile_cod')
+  @ApiOperation({ summary: 'Parse & reconcile Steadfast/Pathao/RedX COD payout CSV (dryRun preview or live settle)' })
+  importCodCsv(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Body() dto: ImportCodCsvDto,
+  ) {
+    return this.couriersService.importCodPayoutCsv(user, businessId, dto);
   }
 
   @Post('webhooks/courier/:provider/:businessId')

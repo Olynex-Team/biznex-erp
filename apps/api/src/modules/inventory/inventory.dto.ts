@@ -1,5 +1,8 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Type } from 'class-transformer';
 import {
+  ArrayMinSize,
+  IsArray,
   IsDateString,
   IsEnum,
   IsInt,
@@ -7,7 +10,9 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Length,
   Min,
+  ValidateNested,
 } from 'class-validator';
 
 export class ReceiveStockDto {
@@ -87,4 +92,74 @@ export class AdjustStockDto {
   @ApiProperty({ example: 'Damaged during monsoon storage' })
   @IsString()
   reason: string;
+}
+
+export class CreateWarehouseDto {
+  @ApiProperty({ example: 'Dhaka Hub Warehouse' })
+  @IsString()
+  @Length(2, 80)
+  name: string;
+
+  @ApiProperty({ example: 'DHK-WH2' })
+  @IsString()
+  @Length(2, 24)
+  code: string;
+
+  @ApiPropertyOptional({ example: 'Mirpur-10, Dhaka' })
+  @IsOptional()
+  @IsString()
+  address?: string;
+}
+
+export class TransferStockDto {
+  @ApiProperty()
+  @IsUUID()
+  fromWarehouseId: string;
+
+  @ApiProperty()
+  @IsUUID()
+  toWarehouseId: string;
+
+  @ApiProperty()
+  @IsUUID()
+  variantId: string;
+
+  @ApiProperty({ example: 10 })
+  @IsInt()
+  @Min(1)
+  quantity: number;
+
+  @ApiPropertyOptional({ example: 'Replenish Dhaka hub for weekend dispatch' })
+  @IsOptional()
+  @IsString()
+  note?: string;
+}
+
+export class CycleCountItemDto {
+  @ApiProperty()
+  @IsUUID()
+  variantId: string;
+
+  @ApiProperty({ example: 42 })
+  @IsInt()
+  @Min(0)
+  countedQuantity: number;
+}
+
+export class CycleCountAuditDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsUUID()
+  warehouseId?: string;
+
+  @ApiProperty({ example: 'Monthly physical stock count November' })
+  @IsString()
+  reason: string;
+
+  @ApiProperty({ type: [CycleCountItemDto] })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ValidateNested({ each: true })
+  @Type(() => CycleCountItemDto)
+  counts: CycleCountItemDto[];
 }

@@ -28,9 +28,11 @@ import { InventoryService } from '../inventory/inventory.service';
 import { LedgerService } from '../ledger/ledger.service';
 import {
   AddOrderNoteDto,
+  BulkUpdateOrderStatusDto,
   CreateManualOrderDto,
   CreatePosSaleDto,
   OrderItemInputDto,
+  UpdateOrderDto,
   UpdateOrderStatusDto,
 } from './orders.dto';
 
@@ -1082,6 +1084,450 @@ export class OrdersService {
     });
 
     return order;
+  }
+
+  /**
+   * Inline Order Edit & Upsell (updates customer info, moderator, fees, or items pre-dispatch).
+   */
+  async updateOrder(
+    user: AuthenticatedUser,
+    businessId: string,
+    orderId: string,
+    dto: UpdateOrderDto,
+  ) {
+    const existing = await this.prisma.client.order.findFirst({
+      where: { id: orderId, organizationId: user.organizationId, businessId },
+      include: { items: true },
+    });
+    if (!existing) throw new NotFoundException('Order not found.');
+
+    if (
+      existing.status === OrderStatus.DELIVERED ||
+      existing.status === OrderStatus.RETURNED ||
+      existing.status === OrderStatus.CANCELLED
+    ) {
+      throw new BadRequestException(
+        `Cannot edit an order that is already ${existing.status}.`,
+      );
+    }
+
+    if (dto.items && existing.stockDeducted) {
+      throw new BadRequestException(
+        'Cannot edit order items after physical dispatch has deducted stock.',
+      );
+    }
+
+    const updated = await this.prisma.client.$transaction(async (tx) => {
+      let subtotalPoisha = existing.subtotalPoisha;
+
+      if (dto.items) {
+        const oldPhysicalReqs = existing.items
+          .filter((i) => i.variantId)
+          .map((i) => ({ variantId: i.variantId!, quantity: i.quantity }));
+
+        if (existing.stockReserved && oldPhysicalReqs.length > 0) {
+          await this.inventory.releaseReservationInTx(
+            tx,
+            user.organizationId,
+            businessId,
+            oldPhysicalReqs,
+          );
+        }
+
+        const skus = dto.items.map((i) => i.sku.trim().toUpperCase());
+        const variantIds = dto.items
+          .map((i) => i.variantId)
+          .filter((id): id is string => Boolean(id));
+        const matchedVariants = await tx.productVariant.findMany({
+          where: {
+            businessId,
+            OR: [
+              { sku: { in: skus } },
+              ...(variantIds.length > 0 ? [{ id: { in: variantIds } }] : []),
+            ],
+          },
+        });
+        const byId = new Map(matchedVariants.map((v) => [v.id, v]));
+        const bySku = new Map(matchedVariants.map((v) => [v.sku, v]));
+
+        subtotalPoisha = 0n;
+        const itemCreates = dto.items.map((item) => {
+          const upperSku = item.sku.trim().toUpperCase();
+          const matched =
+            (item.variantId ? byId.get(item.variantId) : undefined) ||
+            bySku.get(upperSku);
+          const unitPricePoisha = bdtToPoisha(item.unitPriceBdt);
+          const lineTotalPoisha = unitPricePoisha * BigInt(item.quantity);
+          subtotalPoisha += lineTotalPoisha;
+
+          return {
+            organizationId: user.organizationId,
+            businessId,
+            variantId: matched?.id ?? null,
+            sku: matched?.sku ?? upperSku,
+            title: item.title.trim(),
+            variantLabel: item.variantLabel?.trim() || matched?.variantName || null,
+            quantity: item.quantity,
+            unitPricePoisha,
+            unitCostPoisha: matched?.defaultCostPoisha ?? 0n,
+            lineTotalPoisha,
+            mtoSpec: item.mtoSpec
+              ? (item.mtoSpec as Prisma.InputJsonValue)
+              : Prisma.JsonNull,
+          };
+        });
+
+        await tx.orderItem.deleteMany({ where: { orderId: existing.id } });
+        await tx.orderItem.createMany({
+          data: itemCreates.map((ic) => ({ ...ic, orderId: existing.id })),
+        });
+
+        if (existing.stockReserved) {
+          const newPhysicalReqs = itemCreates
+            .filter((i) => i.variantId)
+            .map((i) => ({ variantId: i.variantId!, quantity: i.quantity }));
+          if (newPhysicalReqs.length > 0) {
+            await this.inventory.reserveStockInTx(
+              tx,
+              user.organizationId,
+              businessId,
+              newPhysicalReqs,
+            );
+          }
+        }
+      }
+
+      const deliveryChargePoisha =
+        dto.deliveryChargeBdt !== undefined
+          ? bdtToPoisha(dto.deliveryChargeBdt)
+          : existing.deliveryChargePoisha;
+      const discountPoisha =
+        dto.discountBdt !== undefined
+          ? bdtToPoisha(dto.discountBdt)
+          : existing.discountPoisha;
+      const advancePaidPoisha =
+        dto.advancePaidBdt !== undefined
+          ? bdtToPoisha(dto.advancePaidBdt)
+          : existing.advancePaidPoisha;
+
+      const totalPoisha =
+        subtotalPoisha + deliveryChargePoisha > discountPoisha
+          ? subtotalPoisha + deliveryChargePoisha - discountPoisha
+          : 0n;
+      const codAmountPoisha = existing.isOfflineSale
+        ? 0n
+        : totalPoisha > advancePaidPoisha
+          ? totalPoisha - advancePaidPoisha
+          : 0n;
+      const paymentStatus: PaymentStatus =
+        advancePaidPoisha >= totalPoisha && totalPoisha > 0n
+          ? PaymentStatus.PAID
+          : advancePaidPoisha > 0n
+            ? PaymentStatus.PARTIAL
+            : PaymentStatus.UNPAID;
+
+      const normalizedPhone = dto.customerPhone
+        ? normalizeBdPhone(dto.customerPhone) ||
+          dto.customerPhone.replace(/[^\d]/g, '')
+        : existing.normalizedPhone;
+
+      return tx.order.update({
+        where: { id: existing.id },
+        data: {
+          ...(dto.customerName !== undefined
+            ? { customerName: dto.customerName.trim() }
+            : {}),
+          ...(dto.customerPhone !== undefined
+            ? { customerPhone: dto.customerPhone.trim(), normalizedPhone }
+            : {}),
+          ...(dto.customerAddress !== undefined
+            ? { customerAddress: dto.customerAddress.trim() }
+            : {}),
+          ...(dto.district !== undefined
+            ? { district: dto.district.trim() || null }
+            : {}),
+          ...(dto.upazila !== undefined
+            ? { upazila: dto.upazila.trim() || null }
+            : {}),
+          ...(dto.customerNote !== undefined
+            ? { customerNote: dto.customerNote.trim() || null }
+            : {}),
+          ...(dto.assignedToId !== undefined
+            ? { assignedToId: dto.assignedToId || null }
+            : {}),
+          subtotalPoisha,
+          deliveryChargePoisha,
+          discountPoisha,
+          totalPoisha,
+          advancePaidPoisha,
+          codAmountPoisha,
+          paymentStatus,
+        },
+        include: {
+          items: true,
+          shipment: true,
+          assignedTo: { select: { id: true, fullName: true } },
+        },
+      });
+    });
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      action: 'ORDER_UPDATED',
+      entityType: 'Order',
+      entityId: existing.id,
+      after: {
+        orderNumber: updated.orderNumber,
+        totalPoisha: updated.totalPoisha,
+        codAmountPoisha: updated.codAmountPoisha,
+      },
+    });
+
+    return updated;
+  }
+
+  /**
+   * High-velocity bulk status transitions (Bulk Confirm, Bulk Packing, etc.).
+   */
+  async bulkUpdateStatus(
+    user: AuthenticatedUser,
+    businessId: string,
+    dto: BulkUpdateOrderStatusDto,
+  ) {
+    const succeeded: string[] = [];
+    const failed: Array<{ orderId: string; error: string }> = [];
+
+    for (const orderId of dto.orderIds) {
+      try {
+        await this.updateStatus(user, user.organizationId, businessId, orderId, {
+          status: dto.status,
+          note: dto.note,
+        });
+        succeeded.push(orderId);
+      } catch (err) {
+        failed.push({
+          orderId,
+          error: err instanceof Error ? err.message : 'Status update failed',
+        });
+      }
+    }
+
+    return {
+      total: dto.orderIds.length,
+      succeededCount: succeeded.length,
+      failedCount: failed.length,
+      succeeded,
+      failed,
+    };
+  }
+
+  /**
+   * Customer 360 CRM & Fraud Profile for a BD phone number.
+   */
+  async getCustomerProfile(
+    user: AuthenticatedUser,
+    businessId: string,
+    rawPhone: string,
+  ) {
+    const normalizedPhone =
+      normalizeBdPhone(rawPhone) || rawPhone.replace(/[^\d]/g, '');
+
+    const [orders, fraudCache, blacklistMatches, otherBizCount] =
+      await Promise.all([
+        this.prisma.client.order.findMany({
+          where: {
+            organizationId: user.organizationId,
+            businessId,
+            normalizedPhone,
+          },
+          include: {
+            items: { select: { title: true, quantity: true, sku: true } },
+            shipment: { select: { provider: true, trackingCode: true, status: true } },
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 25,
+        }),
+        this.prisma.client.fraudScoreCache.findUnique({
+          where: {
+            organizationId_normalizedPhone: {
+              organizationId: user.organizationId,
+              normalizedPhone,
+            },
+          },
+        }),
+        this.prisma.client.fraudBlacklistEntry.findMany({
+          where: {
+            organizationId: user.organizationId,
+            normalizedPhone,
+            isActive: true,
+          },
+          include: { business: { select: { id: true, name: true } } },
+        }),
+        this.prisma.client.order.count({
+          where: {
+            organizationId: user.organizationId,
+            businessId: { not: businessId },
+            normalizedPhone,
+          },
+        }),
+      ]);
+
+    const deliveredOrders = orders.filter(
+      (o) =>
+        o.status === OrderStatus.DELIVERED ||
+        o.status === OrderStatus.PARTIAL_DELIVERED,
+    );
+    const returnedOrders = orders.filter(
+      (o) => o.status === OrderStatus.RETURNED,
+    );
+    const cancelledOrders = orders.filter(
+      (o) => o.status === OrderStatus.CANCELLED,
+    );
+    const lifetimeSpendPoisha = deliveredOrders.reduce(
+      (s, o) => s + o.totalPoisha,
+      0n,
+    );
+    const shippedCount = deliveredOrders.length + returnedOrders.length;
+    const businessDeliveryRatePct =
+      shippedCount > 0
+        ? Math.round((deliveredOrders.length / shippedCount) * 1000) / 10
+        : null;
+
+    return {
+      normalizedPhone,
+      stats: {
+        totalOrders: orders.length,
+        deliveredCount: deliveredOrders.length,
+        returnedCount: returnedOrders.length,
+        cancelledCount: cancelledOrders.length,
+        lifetimeSpendPoisha,
+        businessDeliveryRatePct,
+        otherBusinessesOrderCount: otherBizCount,
+      },
+      fraudCache,
+      blacklistMatches,
+      orders,
+    };
+  }
+
+  /**
+   * Warehouse Batch Picklist & 4x6 Thermal Sticker Payload (expands Virtual Bundles).
+   */
+  async generatePicklist(
+    user: AuthenticatedUser,
+    businessId: string,
+    orderIds: string[],
+  ) {
+    const [business, orders] = await Promise.all([
+      this.prisma.client.business.findFirst({
+        where: { id: businessId, organizationId: user.organizationId },
+        select: { name: true, phone: true, address: true, invoicePrefix: true },
+      }),
+      this.prisma.client.order.findMany({
+        where: {
+          id: { in: orderIds },
+          organizationId: user.organizationId,
+          businessId,
+        },
+        include: {
+          items: true,
+          shipment: true,
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
+    ]);
+
+    if (!business) throw new NotFoundException('Business workspace not found.');
+
+    const variantIds = [
+      ...new Set(
+        orders.flatMap((o) =>
+          o.items.map((i) => i.variantId).filter((v): v is string => Boolean(v)),
+        ),
+      ),
+    ];
+
+    const variants =
+      variantIds.length > 0
+        ? await this.prisma.client.productVariant.findMany({
+            where: { businessId, id: { in: variantIds } },
+            include: {
+              product: { select: { name: true, isBundle: true } },
+              bundleComponents: {
+                include: {
+                  componentVariant: {
+                    select: {
+                      id: true,
+                      sku: true,
+                      variantName: true,
+                      product: { select: { name: true } },
+                    },
+                  },
+                },
+              },
+            },
+          })
+        : [];
+
+    const variantMap = new Map(variants.map((v) => [v.id, v]));
+    const pickMap = new Map<
+      string,
+      {
+        sku: string;
+        productName: string;
+        variantName: string;
+        totalQty: number;
+        orderNumbers: Set<string>;
+      }
+    >();
+
+    for (const o of orders) {
+      for (const item of o.items) {
+        const v = item.variantId ? variantMap.get(item.variantId) : undefined;
+        if (v && v.product.isBundle && v.bundleComponents.length > 0) {
+          for (const comp of v.bundleComponents) {
+            const key = comp.componentVariant.sku;
+            const cur = pickMap.get(key) || {
+              sku: comp.componentVariant.sku,
+              productName: comp.componentVariant.product.name,
+              variantName: comp.componentVariant.variantName,
+              totalQty: 0,
+              orderNumbers: new Set<string>(),
+            };
+            cur.totalQty += comp.quantity * item.quantity;
+            cur.orderNumbers.add(o.orderNumber);
+            pickMap.set(key, cur);
+          }
+        } else {
+          const key = item.sku;
+          const cur = pickMap.get(key) || {
+            sku: item.sku,
+            productName: v?.product.name || item.title,
+            variantName: v?.variantName || item.variantLabel || 'Standard',
+            totalQty: 0,
+            orderNumbers: new Set<string>(),
+          };
+          cur.totalQty += item.quantity;
+          cur.orderNumbers.add(o.orderNumber);
+          pickMap.set(key, cur);
+        }
+      }
+    }
+
+    return {
+      business,
+      generatedAt: new Date().toISOString(),
+      pickItems: [...pickMap.values()].map((p) => ({
+        sku: p.sku,
+        productName: p.productName,
+        variantName: p.variantName,
+        totalQty: p.totalQty,
+        orderNumbers: [...p.orderNumbers],
+      })),
+      orders,
+    };
   }
 
   async notifyConnectedWebsites(

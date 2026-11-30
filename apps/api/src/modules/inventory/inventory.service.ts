@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -16,8 +17,11 @@ import { AuthenticatedUser } from '../../common/auth/auth.decorators';
 import { LedgerService } from '../ledger/ledger.service';
 import {
   AdjustStockDto,
+  CreateWarehouseDto,
+  CycleCountAuditDto,
   ReceiveStockDto,
   StockAdjustmentActionDto,
+  TransferStockDto,
 } from './inventory.dto';
 
 export interface VariantQuantityRequest {
@@ -995,6 +999,459 @@ export class InventoryService {
         watch90ValuePoisha,
       },
       items,
+    };
+  }
+
+  /**
+   * List active warehouses with SKU count, total units on hand & batch valuation.
+   */
+  async listWarehouses(organizationId: string, businessId: string) {
+    const warehouses = await this.prisma.client.warehouse.findMany({
+      where: { organizationId, businessId, isActive: true },
+      include: {
+        stockLevels: {
+          select: {
+            variantId: true,
+            quantityOnHand: true,
+            quantityAllocated: true,
+            quantityDamaged: true,
+          },
+        },
+        stockBatches: {
+          where: { remainingQuantity: { gt: 0 } },
+          select: { remainingQuantity: true, unitCostPoisha: true },
+        },
+      },
+      orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
+    });
+
+    return warehouses.map((wh) => {
+      const totalOnHand = wh.stockLevels.reduce((s, l) => s + l.quantityOnHand, 0);
+      const totalAllocated = wh.stockLevels.reduce((s, l) => s + l.quantityAllocated, 0);
+      const totalDamaged = wh.stockLevels.reduce((s, l) => s + l.quantityDamaged, 0);
+      const skuCount = wh.stockLevels.filter((l) => l.quantityOnHand > 0).length;
+      const valuationPoisha = wh.stockBatches.reduce(
+        (s, b) => s + BigInt(b.remainingQuantity) * b.unitCostPoisha,
+        0n,
+      );
+      return {
+        id: wh.id,
+        name: wh.name,
+        code: wh.code,
+        address: wh.address,
+        isDefault: wh.isDefault,
+        skuCount,
+        totalOnHand,
+        totalAllocated,
+        totalAvailable: Math.max(0, totalOnHand - totalAllocated),
+        totalDamaged,
+        valuationPoisha,
+      };
+    });
+  }
+
+  async createWarehouse(
+    user: AuthenticatedUser,
+    businessId: string,
+    dto: CreateWarehouseDto,
+  ) {
+    const code = dto.code.trim().toUpperCase();
+    const existing = await this.prisma.client.warehouse.findUnique({
+      where: { businessId_code: { businessId, code } },
+    });
+    if (existing) {
+      throw new ConflictException(`Warehouse code "${code}" already exists.`);
+    }
+
+    const wh = await this.prisma.client.warehouse.create({
+      data: {
+        organizationId: user.organizationId,
+        businessId,
+        name: dto.name.trim(),
+        code,
+        address: dto.address?.trim() || null,
+        isDefault: false,
+      },
+    });
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      action: 'WAREHOUSE_CREATED',
+      entityType: 'Warehouse',
+      entityId: wh.id,
+      after: { name: wh.name, code: wh.code },
+    });
+
+    return wh;
+  }
+
+  /**
+   * Atomic Inter-Warehouse Stock Transfer preserving weighted average batch cost.
+   */
+  async transferStock(
+    user: AuthenticatedUser,
+    businessId: string,
+    dto: TransferStockDto,
+  ) {
+    if (dto.fromWarehouseId === dto.toWarehouseId) {
+      throw new BadRequestException('Source and destination warehouses must be different.');
+    }
+
+    const [fromWh, toWh, variant] = await Promise.all([
+      this.prisma.client.warehouse.findFirst({
+        where: { id: dto.fromWarehouseId, organizationId: user.organizationId, businessId, isActive: true },
+      }),
+      this.prisma.client.warehouse.findFirst({
+        where: { id: dto.toWarehouseId, organizationId: user.organizationId, businessId, isActive: true },
+      }),
+      this.prisma.client.productVariant.findFirst({
+        where: { id: dto.variantId, organizationId: user.organizationId, businessId },
+        include: { product: { select: { isBundle: true, sourcingMode: true } } },
+      }),
+    ]);
+
+    if (!fromWh) throw new NotFoundException('Source warehouse not found.');
+    if (!toWh) throw new NotFoundException('Destination warehouse not found.');
+    if (!variant) throw new NotFoundException('Product variant not found.');
+    if (variant.product.isBundle || variant.product.sourcingMode === 'SERVICE') {
+      throw new BadRequestException('Cannot transfer virtual bundle or service SKUs.');
+    }
+
+    const sourceLevel = await this.prisma.client.stockLevel.findUnique({
+      where: {
+        warehouseId_variantId: {
+          warehouseId: fromWh.id,
+          variantId: variant.id,
+        },
+      },
+    });
+    const available = sourceLevel
+      ? Math.max(0, sourceLevel.quantityOnHand - sourceLevel.quantityAllocated)
+      : 0;
+    if (available < dto.quantity) {
+      throw new BadRequestException(
+        `Insufficient available stock in ${fromWh.name} (${available} available, requested ${dto.quantity}).`,
+      );
+    }
+
+    const result = await this.prisma.client.$transaction(async (tx) => {
+      const noteText =
+        dto.note?.trim() || `Transfer ${fromWh.code} -> ${toWh.code} (${variant.sku} x${dto.quantity})`;
+
+      const consumed = await this.consumeVariantFromBatches(tx, {
+        organizationId: user.organizationId,
+        businessId,
+        warehouseId: fromWh.id,
+        variantId: variant.id,
+        quantity: dto.quantity,
+        movementType: StockMovementType.TRANSFER_OUT,
+        releaseReservation: false,
+        incrementDamaged: false,
+        referenceType: 'WAREHOUSE_TRANSFER',
+        note: noteText,
+        actorUserId: user.id,
+      });
+
+      const unitCostPoisha =
+        dto.quantity > 0 ? consumed.totalCostPoisha / BigInt(dto.quantity) : variant.defaultCostPoisha;
+      const batchCode = `TRF-${toWh.code}-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${randomBytes(2).toString('hex').toUpperCase()}`;
+
+      const destBatch = await tx.stockBatch.create({
+        data: {
+          organizationId: user.organizationId,
+          businessId,
+          warehouseId: toWh.id,
+          variantId: variant.id,
+          batchCode,
+          sourceType: 'TRANSFER',
+          unitCostPoisha,
+          initialQuantity: dto.quantity,
+          remainingQuantity: dto.quantity,
+        },
+      });
+
+      const destLevel = await tx.stockLevel.upsert({
+        where: {
+          warehouseId_variantId: { warehouseId: toWh.id, variantId: variant.id },
+        },
+        update: { quantityOnHand: { increment: dto.quantity } },
+        create: {
+          organizationId: user.organizationId,
+          businessId,
+          warehouseId: toWh.id,
+          variantId: variant.id,
+          quantityOnHand: dto.quantity,
+        },
+      });
+
+      await tx.stockMovement.create({
+        data: {
+          organizationId: user.organizationId,
+          businessId,
+          warehouseId: toWh.id,
+          variantId: variant.id,
+          batchId: destBatch.id,
+          movementType: StockMovementType.TRANSFER_IN,
+          quantityDelta: dto.quantity,
+          balanceAfter: destLevel.quantityOnHand,
+          unitCostPoisha,
+          totalCostPoisha: consumed.totalCostPoisha,
+          referenceType: 'WAREHOUSE_TRANSFER',
+          referenceId: destBatch.id,
+          note: noteText,
+          createdById: user.id,
+        },
+      });
+
+      return {
+        sku: variant.sku,
+        fromWarehouse: fromWh.name,
+        toWarehouse: toWh.name,
+        quantity: dto.quantity,
+        fromBalanceAfter: consumed.balanceAfter,
+        toBalanceAfter: destLevel.quantityOnHand,
+        totalCostPoisha: consumed.totalCostPoisha,
+      };
+    });
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      action: 'STOCK_TRANSFERRED',
+      entityType: 'StockMovement',
+      after: result,
+    });
+
+    return result;
+  }
+
+  /**
+   * Physical Cycle-Count Stock Audit: reconciles counted quantities against system StockLevel
+   * and posts balanced inventory variance (5200 Shrinkage/Damage <-> 1220 Inventory) to GL.
+   */
+  async submitCycleCountAudit(
+    user: AuthenticatedUser,
+    businessId: string,
+    dto: CycleCountAuditDto,
+  ) {
+    const warehouse = await this.getDefaultWarehouse(
+      this.prisma.client,
+      user.organizationId,
+      businessId,
+      dto.warehouseId,
+    );
+
+    const variantIds = [...new Set(dto.counts.map((c) => c.variantId))];
+    const variants = await this.prisma.client.productVariant.findMany({
+      where: {
+        organizationId: user.organizationId,
+        businessId,
+        id: { in: variantIds },
+      },
+      include: { product: { select: { name: true } } },
+    });
+    const variantMap = new Map(variants.map((v) => [v.id, v]));
+
+    const existingLevels = await this.prisma.client.stockLevel.findMany({
+      where: { warehouseId: warehouse.id, variantId: { in: variantIds } },
+    });
+    const levelMap = new Map(existingLevels.map((l) => [l.variantId, l]));
+
+    let adjustedSkus = 0;
+    let totalSurplusQty = 0;
+    let totalShortageQty = 0;
+    let totalSurplusCostPoisha = 0n;
+    let totalShortageCostPoisha = 0n;
+
+    const variances: Array<{
+      variantId: string;
+      sku: string;
+      productName: string;
+      systemQty: number;
+      countedQty: number;
+      delta: number;
+      costImpactPoisha: bigint;
+    }> = [];
+
+    await this.prisma.client.$transaction(async (tx) => {
+      for (const item of dto.counts) {
+        const variant = variantMap.get(item.variantId);
+        if (!variant) continue;
+
+        const currentQty = levelMap.get(item.variantId)?.quantityOnHand ?? 0;
+        const delta = item.countedQuantity - currentQty;
+        if (delta === 0) continue;
+
+        adjustedSkus++;
+        if (delta > 0) {
+          totalSurplusQty += delta;
+          const unitCost = variant.defaultCostPoisha;
+          const addCost = unitCost * BigInt(delta);
+          totalSurplusCostPoisha += addCost;
+
+          const batchCode = `AUD-${warehouse.code}-${Date.now().toString().slice(-6)}`;
+          const batch = await tx.stockBatch.create({
+            data: {
+              organizationId: user.organizationId,
+              businessId,
+              warehouseId: warehouse.id,
+              variantId: variant.id,
+              batchCode,
+              sourceType: 'ADJUSTMENT',
+              unitCostPoisha: unitCost,
+              initialQuantity: delta,
+              remainingQuantity: delta,
+            },
+          });
+
+          const updatedLevel = await tx.stockLevel.upsert({
+            where: {
+              warehouseId_variantId: { warehouseId: warehouse.id, variantId: variant.id },
+            },
+            update: { quantityOnHand: { increment: delta } },
+            create: {
+              organizationId: user.organizationId,
+              businessId,
+              warehouseId: warehouse.id,
+              variantId: variant.id,
+              quantityOnHand: delta,
+            },
+          });
+
+          await tx.stockMovement.create({
+            data: {
+              organizationId: user.organizationId,
+              businessId,
+              warehouseId: warehouse.id,
+              variantId: variant.id,
+              batchId: batch.id,
+              movementType: StockMovementType.ADJUSTMENT_ADD,
+              quantityDelta: delta,
+              balanceAfter: updatedLevel.quantityOnHand,
+              unitCostPoisha: unitCost,
+              totalCostPoisha: addCost,
+              referenceType: 'CYCLE_COUNT_AUDIT',
+              note: `Cycle count surplus: ${dto.reason}`,
+              createdById: user.id,
+            },
+          });
+
+          variances.push({
+            variantId: variant.id,
+            sku: variant.sku,
+            productName: variant.product.name,
+            systemQty: currentQty,
+            countedQty: item.countedQuantity,
+            delta,
+            costImpactPoisha: addCost,
+          });
+        } else {
+          const shortage = Math.abs(delta);
+          totalShortageQty += shortage;
+          const deducted = await this.consumeVariantFromBatches(tx, {
+            organizationId: user.organizationId,
+            businessId,
+            warehouseId: warehouse.id,
+            variantId: variant.id,
+            quantity: shortage,
+            movementType: StockMovementType.ADJUSTMENT_SUB,
+            releaseReservation: false,
+            incrementDamaged: false,
+            referenceType: 'CYCLE_COUNT_AUDIT',
+            note: `Cycle count shortage: ${dto.reason}`,
+            actorUserId: user.id,
+          });
+          totalShortageCostPoisha += deducted.totalCostPoisha;
+
+          variances.push({
+            variantId: variant.id,
+            sku: variant.sku,
+            productName: variant.product.name,
+            systemQty: currentQty,
+            countedQty: item.countedQuantity,
+            delta,
+            costImpactPoisha: -deducted.totalCostPoisha,
+          });
+        }
+      }
+    });
+
+    const netCostImpactPoisha = totalSurplusCostPoisha - totalShortageCostPoisha;
+    if (netCostImpactPoisha < 0n) {
+      const loss = -netCostImpactPoisha;
+      await this.ledger.postBalancedEntry({
+        organizationId: user.organizationId,
+        businessId,
+        actorUserId: user.id,
+        sourceType: JournalSourceType.EXPENSE,
+        description: `Cycle Count Stock Shrinkage (${warehouse.code}): ${dto.reason}`,
+        lines: [
+          {
+            accountCode: '5200',
+            debitPoisha: loss,
+            creditPoisha: 0n,
+            description: `Cycle count shortage (${warehouse.code})`,
+          },
+          {
+            accountCode: '1220',
+            debitPoisha: 0n,
+            creditPoisha: loss,
+            description: `Finished Goods audit reduction`,
+          },
+        ],
+      });
+    } else if (netCostImpactPoisha > 0n) {
+      await this.ledger.postBalancedEntry({
+        organizationId: user.organizationId,
+        businessId,
+        actorUserId: user.id,
+        sourceType: JournalSourceType.EXPENSE,
+        description: `Cycle Count Stock Surplus (${warehouse.code}): ${dto.reason}`,
+        lines: [
+          {
+            accountCode: '1220',
+            debitPoisha: netCostImpactPoisha,
+            creditPoisha: 0n,
+            description: `Finished Goods audit surplus`,
+          },
+          {
+            accountCode: '5200',
+            debitPoisha: 0n,
+            creditPoisha: netCostImpactPoisha,
+            description: `Cycle count surplus offset (${warehouse.code})`,
+          },
+        ],
+      });
+    }
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      action: 'CYCLE_COUNT_AUDIT_POSTED',
+      entityType: 'Warehouse',
+      entityId: warehouse.id,
+      after: {
+        warehouseCode: warehouse.code,
+        auditedSkus: dto.counts.length,
+        adjustedSkus,
+        totalSurplusQty,
+        totalShortageQty,
+        netCostImpactPoisha,
+      },
+    });
+
+    return {
+      warehouseName: warehouse.name,
+      auditedSkus: dto.counts.length,
+      adjustedSkus,
+      totalSurplusQty,
+      totalShortageQty,
+      netCostImpactPoisha,
+      variances,
     };
   }
 }

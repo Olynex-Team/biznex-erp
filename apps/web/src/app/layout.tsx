@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { Hind_Siliguri, Inter } from 'next/font/google';
 import { Toaster } from 'sonner';
+import { LocaleProvider } from '@/i18n/LocaleProvider';
 import './globals.css';
 
 const inter = Inter({
@@ -31,8 +32,10 @@ export default function RootLayout({
   return (
     <html lang="en" className={`${inter.variable} ${hindSiliguri.variable}`}>
       <body className="min-h-screen antialiased">
-        {children}
-        <Toaster richColors position="top-right" />
+        <LocaleProvider>
+          {children}
+          <Toaster richColors position="top-right" />
+        </LocaleProvider>
       </body>
     </html>
   );

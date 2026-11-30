@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import {
   AuthenticatedUser,
@@ -25,6 +25,29 @@ export class MotherController {
   })
   overview(@CurrentUser() user: AuthenticatedUser) {
     return this.motherService.getOverview(user);
+  }
+
+  @Get('analytics')
+  @ApiOperation({
+    summary:
+      'Mother BI Analytics: Monthly Revenue vs Costs trend, Business Leaderboard & Expense Breakdown',
+  })
+  analytics(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query('months') months?: string,
+  ) {
+    return this.motherService.getAnalytics(user, Number(months || 6));
+  }
+
+  @Get('search')
+  @ApiOperation({
+    summary: 'Global Command Palette search across Businesses, Orders, SKUs & Fraud List',
+  })
+  search(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query('q') q?: string,
+  ) {
+    return this.motherService.searchGlobal(user, q || '');
   }
 
   @Get('hq-expenses')

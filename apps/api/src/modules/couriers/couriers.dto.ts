@@ -43,6 +43,58 @@ export class DispatchOrderDto {
   note?: string;
 }
 
+export class BulkDispatchOrdersDto {
+  @ApiProperty({ type: [String] })
+  @IsArray()
+  @ArrayMinSize(1)
+  @IsUUID('all', { each: true })
+  orderIds: string[];
+
+  @ApiProperty({ enum: CourierProviderDto, default: CourierProviderDto.STEADFAST })
+  @IsEnum(CourierProviderDto)
+  provider: CourierProviderDto;
+
+  @ApiPropertyOptional({ example: 100 })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  estimatedDeliveryFeeBdt?: number;
+
+  @ApiPropertyOptional({ example: 100 })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  codFeeBps?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  note?: string;
+}
+
+export class ImportCodCsvDto {
+  @ApiProperty({ enum: CourierProviderDto })
+  @IsEnum(CourierProviderDto)
+  provider: CourierProviderDto;
+
+  @ApiProperty({ example: 'SF-PAYOUT-2026-11-30' })
+  @IsString()
+  referenceCode: string;
+
+  @ApiProperty({ description: 'Raw CSV text exported from Steadfast / Pathao / RedX payout portal' })
+  @IsString()
+  csvText: string;
+
+  @ApiPropertyOptional({ example: '1010' })
+  @IsOptional()
+  @IsString()
+  settledAccountCode?: string;
+
+  @ApiPropertyOptional({ default: true })
+  @IsOptional()
+  dryRun?: boolean;
+}
+
 export class ReturnInspectionItemDecisionDto {
   @ApiProperty()
   @IsUUID()

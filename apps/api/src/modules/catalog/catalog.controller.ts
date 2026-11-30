@@ -20,6 +20,7 @@ import { CatalogService } from './catalog.service';
 import {
   CreateProductDto,
   CreateVariantInputDto,
+  UpdateProductDto,
   UpdateVariantDto,
 } from './catalog.dto';
 
@@ -81,6 +82,18 @@ export class CatalogController {
     @Body() dto: CreateVariantInputDto,
   ) {
     return this.catalogService.addVariant(user, businessId, productId, dto);
+  }
+
+  @Patch('products/:productId')
+  @RequirePermissions('catalog:write')
+  @ApiOperation({ summary: 'Update product metadata, category, sourcing mode, expiry tracking, or status' })
+  updateProduct(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('productId') productId: string,
+    @Body() dto: UpdateProductDto,
+  ) {
+    return this.catalogService.updateProduct(user, businessId, productId, dto);
   }
 
   @Patch('variants/:variantId')

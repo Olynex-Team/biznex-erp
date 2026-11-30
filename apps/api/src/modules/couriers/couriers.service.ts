@@ -38,10 +38,13 @@ import {
   queryBDCourierFraud,
 } from './providers.adapter';
 import {
+  BulkDispatchOrdersDto,
   CompleteReturnInspectionDto,
   DispatchOrderDto,
+  ImportCodCsvDto,
   SettleCodPayoutDto,
 } from './couriers.dto';
+import { parseCodPayoutCsv } from './cod-csv.util';
 
 const TERMINAL_SHIPMENT_STATES: ShipmentStatus[] = [
   ShipmentStatus.DELIVERED,
@@ -939,5 +942,172 @@ export class CouriersService {
     });
 
     return batch;
+  }
+
+  /**
+   * Bulk Courier Dispatch across multiple confirmed/packing orders.
+   */
+  async bulkDispatchOrders(
+    user: AuthenticatedUser,
+    businessId: string,
+    dto: BulkDispatchOrdersDto,
+  ) {
+    const succeeded: Array<{ orderId: string; trackingCode: string | null; provider: string }> = [];
+    const failed: Array<{ orderId: string; error: string }> = [];
+
+    for (const orderId of dto.orderIds) {
+      try {
+        const sh = await this.dispatchOrder(user, businessId, orderId, {
+          provider: dto.provider,
+          estimatedDeliveryFeeBdt: dto.estimatedDeliveryFeeBdt,
+          codFeeBps: dto.codFeeBps,
+          note: dto.note,
+        });
+        succeeded.push({
+          orderId,
+          trackingCode: sh.trackingCode,
+          provider: sh.provider,
+        });
+      } catch (err) {
+        failed.push({
+          orderId,
+          error: err instanceof Error ? err.message : 'Dispatch failed',
+        });
+      }
+    }
+
+    return {
+      total: dto.orderIds.length,
+      succeededCount: succeeded.length,
+      failedCount: failed.length,
+      succeeded,
+      failed,
+    };
+  }
+
+  /**
+   * Parses Steadfast/Pathao/RedX COD Payout CSV statements, matches consignments & flags discrepancies.
+   * When dryRun=false, settles all matched unsettled shipments into Double-Entry Ledger.
+   */
+  async importCodPayoutCsv(
+    user: AuthenticatedUser,
+    businessId: string,
+    dto: ImportCodCsvDto,
+  ) {
+    const parsed = parseCodPayoutCsv(dto.csvText);
+    if (parsed.rows.length === 0) {
+      throw new BadRequestException(
+        parsed.skippedRows[0]?.reason || 'No valid COD rows found in CSV.',
+      );
+    }
+
+    const identifiers = [...new Set(parsed.rows.map((r) => r.identifier))];
+    const shipments = await this.prisma.client.shipment.findMany({
+      where: {
+        organizationId: user.organizationId,
+        businessId,
+        OR: [
+          { consignmentId: { in: identifiers } },
+          { trackingCode: { in: identifiers } },
+          { order: { orderNumber: { in: identifiers } } },
+        ],
+      },
+      include: {
+        order: { select: { orderNumber: true, customerName: true } },
+      },
+    });
+
+    const lookup = new Map<string, (typeof shipments)[number]>();
+    for (const sh of shipments) {
+      if (sh.consignmentId) lookup.set(sh.consignmentId, sh);
+      if (sh.trackingCode) lookup.set(sh.trackingCode, sh);
+      lookup.set(sh.order.orderNumber, sh);
+    }
+
+    const matched: Array<{
+      shipmentId: string;
+      orderNumber: string;
+      identifier: string;
+      csvCodPoisha: bigint;
+      csvFeePoisha: bigint;
+      csvNetPoisha: bigint;
+      expectedNetPoisha: bigint;
+      variancePoisha: bigint;
+    }> = [];
+    const alreadySettled: Array<{ identifier: string; orderNumber: string }> = [];
+    const unmatched: Array<{ rowNumber: number; identifier: string; csvNetPoisha: bigint }> = [];
+    const matchedShipmentIds = new Set<string>();
+
+    for (const row of parsed.rows) {
+      const sh = lookup.get(row.identifier);
+      if (!sh) {
+        unmatched.push({
+          rowNumber: row.rowNumber,
+          identifier: row.identifier,
+          csvNetPoisha: row.netPayablePoisha,
+        });
+        continue;
+      }
+      if (sh.isCodSettled) {
+        alreadySettled.push({
+          identifier: row.identifier,
+          orderNumber: sh.order.orderNumber,
+        });
+        continue;
+      }
+      if (matchedShipmentIds.has(sh.id)) continue;
+      matchedShipmentIds.add(sh.id);
+
+      matched.push({
+        shipmentId: sh.id,
+        orderNumber: sh.order.orderNumber,
+        identifier: row.identifier,
+        csvCodPoisha: row.codAmountPoisha,
+        csvFeePoisha: row.feePoisha,
+        csvNetPoisha: row.netPayablePoisha,
+        expectedNetPoisha: sh.netReceivablePoisha,
+        variancePoisha: row.netPayablePoisha - sh.netReceivablePoisha,
+      });
+    }
+
+    const totalCsvNetPoisha = matched.reduce((s, m) => s + m.csvNetPoisha, 0n);
+    const totalExpectedNetPoisha = matched.reduce((s, m) => s + m.expectedNetPoisha, 0n);
+    const discrepancies = matched.filter((m) => m.variancePoisha !== 0n);
+
+    const preview = {
+      totalRowsParsed: parsed.rows.length,
+      skippedRows: parsed.skippedRows,
+      matchedCount: matched.length,
+      alreadySettledCount: alreadySettled.length,
+      unmatchedCount: unmatched.length,
+      discrepancyCount: discrepancies.length,
+      totalCsvNetPoisha,
+      totalExpectedNetPoisha,
+      matched,
+      alreadySettled,
+      unmatched,
+      discrepancies,
+    };
+
+    if (dto.dryRun !== false) {
+      return { dryRun: true, preview, settlement: null };
+    }
+
+    if (matched.length === 0) {
+      throw new BadRequestException(
+        'No unsettled matching shipments found in CSV to settle.',
+      );
+    }
+
+    const settlement = await this.settleCodPayout(user, businessId, {
+      provider: dto.provider,
+      referenceCode: dto.referenceCode,
+      shipmentIdentifiers: matched.map((m) => m.shipmentId),
+      netReceivedBdt: poishaToBdt(totalCsvNetPoisha),
+      settledAccountCode: dto.settledAccountCode || '1010',
+      note: `Imported via CSV (${matched.length} matched, ${unmatched.length} unmatched)`,
+    });
+
+    return { dryRun: false, preview, settlement };
   }
 }

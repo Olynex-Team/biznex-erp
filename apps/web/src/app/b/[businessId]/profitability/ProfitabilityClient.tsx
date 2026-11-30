@@ -1,14 +1,26 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { Calculator, RefreshCw, TrendingUp } from 'lucide-react';
+import { Download, RefreshCw, TrendingUp } from 'lucide-react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Legend,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import { toast } from 'sonner';
 import {
   bdtToPoisha,
   calculateProfitProjection,
   formatBdt,
+  poishaToBdt,
 } from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
+import { KpiCard, PageHeader, exportToCsv } from '@/components/ui';
 import { apiRequest } from '@/lib/api';
 
 interface LiveProfitabilityResponse {
@@ -78,7 +90,6 @@ export function ProfitabilityClient({ businessId }: { businessId: string }) {
   const [days, setDays] = useState(30);
   const [data, setData] = useState<LiveProfitabilityResponse | null>(null);
 
-  // What-If Simulator inputs (auto-hydrated from real 30-day averages!)
   const [sim, setSim] = useState({
     sellingPriceBdt: 1200,
     productCostBdt: 450,
@@ -133,119 +144,169 @@ export function ProfitabilityClient({ businessId }: { businessId: string }) {
     [sim],
   );
 
+  const liveProductChart = useMemo(
+    () =>
+      (data?.products ?? []).slice(0, 8).map((p) => ({
+        name: p.productName.slice(0, 14),
+        revenue: Math.round(poishaToBdt(p.revenuePoisha)),
+        netProfit: Math.round(poishaToBdt(p.netProfitPoisha)),
+      })),
+    [data],
+  );
+
+  const simWaterfallChart = useMemo(
+    () => [
+      { stage: 'Delivered Rev', amount: Math.round(poishaToBdt(simResult.deliveredRevenuePoisha)) },
+      { stage: 'Product COGS', amount: Math.round(poishaToBdt(simResult.productCostTotalPoisha)) },
+      { stage: 'Ad Spend', amount: Math.round(poishaToBdt(simResult.advertisingTotalPoisha)) },
+      {
+        stage: 'Courier & COD',
+        amount: Math.round(
+          poishaToBdt(
+            simResult.courierDeliveryTotalPoisha +
+              simResult.returnChargeTotalPoisha +
+              simResult.codChargeTotalPoisha,
+          ),
+        ),
+      },
+      {
+        stage: 'Ops & Pack',
+        amount: Math.round(
+          poishaToBdt(
+            simResult.packagingTotalPoisha +
+              simResult.operationalTotalPoisha +
+              simResult.callSmsTotalPoisha +
+              simResult.damageLossPoisha,
+          ),
+        ),
+      },
+      { stage: 'Net Profit', amount: Math.round(poishaToBdt(simResult.netProfitPoisha)) },
+    ],
+    [simResult],
+  );
+
   return (
     <AppShell activeBusinessId={businessId}>
       <div className="space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-extrabold text-slate-900">
-              Real-Time Product Profit Engine (Live Actual + What-If Simulator)
-            </h2>
-            <p className="text-xs text-slate-500">
-              True net profit per product &amp; channel using locked historical batch COGS, real courier/return fees, ad spend &amp; damage write-offs.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {mode === 'LIVE' && (
-              <select
-                value={days}
-                onChange={(e) => setDays(Number(e.target.value))}
-                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold"
-              >
-                <option value={7}>Last 7 Days</option>
-                <option value={30}>Last 30 Days</option>
-                <option value={90}>Last 90 Days</option>
-                <option value={0}>All Time</option>
-              </select>
-            )}
-            <div className="flex rounded-lg border border-slate-200 bg-white p-1 text-xs font-bold">
-              <button
-                type="button"
-                onClick={() => setMode('LIVE')}
-                className={`rounded-md px-3 py-1.5 ${
-                  mode === 'LIVE' ? 'bg-slate-900 text-white' : 'text-slate-600'
-                }`}
-              >
-                Live Actual Mode
-              </button>
-              <button
-                type="button"
-                onClick={() => setMode('SIMULATOR')}
-                className={`rounded-md px-3 py-1.5 ${
-                  mode === 'SIMULATOR' ? 'bg-teal-600 text-white' : 'text-slate-600'
-                }`}
-              >
-                What-If Simulator
-              </button>
-            </div>
-          </div>
-        </div>
+        <PageHeader
+          title="Real-Time Product Profit Engine"
+          subtitle="From Raw Materials to Real Profit — true net profit using batch COGS, courier/return fees, ad spend & damage loss"
+          actions={
+            <>
+              {mode === 'LIVE' && data && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      exportToCsv(
+                        'product-profitability.csv',
+                        ['Product', 'Mode', 'Deliv Units', 'POS Units', 'Returned', 'Revenue (BDT)', 'COGS (BDT)', 'Ad Spend (BDT)', 'Logistics+Loss (BDT)', 'Net Profit (BDT)', 'Margin %'],
+                        data.products.map((p) => [
+                          p.productName,
+                          p.sourcingMode,
+                          p.onlineDeliveredUnits,
+                          p.posSoldUnits,
+                          p.returnedUnits,
+                          poishaToBdt(p.revenuePoisha),
+                          poishaToBdt(p.cogsPoisha),
+                          poishaToBdt(p.adSpendPoisha),
+                          poishaToBdt(BigInt(p.logisticsFeesPoisha) + BigInt(p.damageLossPoisha)),
+                          poishaToBdt(p.netProfitPoisha),
+                          p.marginPct.toFixed(2),
+                        ]),
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700"
+                  >
+                    <Download className="h-3.5 w-3.5" /> CSV
+                  </button>
+                  <select
+                    value={days}
+                    onChange={(e) => setDays(Number(e.target.value))}
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold"
+                  >
+                    <option value={7}>Last 7 Days</option>
+                    <option value={30}>Last 30 Days</option>
+                    <option value={90}>Last 90 Days</option>
+                    <option value={0}>All Time</option>
+                  </select>
+                </>
+              )}
+              <div className="flex rounded-lg border border-slate-200 bg-white p-1 text-xs font-bold">
+                <button
+                  type="button"
+                  onClick={() => setMode('LIVE')}
+                  className={`rounded-md px-3 py-1.5 ${
+                    mode === 'LIVE' ? 'bg-slate-900 text-white' : 'text-slate-600'
+                  }`}
+                >
+                  Live Actual Mode
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMode('SIMULATOR')}
+                  className={`rounded-md px-3 py-1.5 ${
+                    mode === 'SIMULATOR' ? 'bg-teal-600 text-white' : 'text-slate-600'
+                  }`}
+                >
+                  What-If Simulator
+                </button>
+              </div>
+            </>
+          }
+        />
 
         {mode === 'LIVE' ? (
           !data ? (
             <div className="h-40 animate-pulse rounded-xl border border-slate-200 bg-white" />
           ) : (
             <div className="space-y-6">
-              {/* Online vs Offline Channel Comparison */}
               <div className="grid gap-4 md:grid-cols-3">
-                <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-                  <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                    Online D2C / Courier Channel
-                  </p>
-                  <p className="mt-1.5 text-2xl font-extrabold text-slate-900">
-                    {formatBdt(data.channels.online.netProfitPoisha)}
-                  </p>
-                  <p className="mt-1 text-xs text-slate-500">
-                    Rev {formatBdt(data.channels.online.revenuePoisha)} · Margin{' '}
-                    <strong className="text-teal-700">
-                      {data.channels.online.marginPct.toFixed(1)}%
-                    </strong>
-                  </p>
-                  <p className="mt-1 text-[11px] text-slate-500">
-                    COGS {formatBdt(data.channels.online.cogsPoisha)} · Ads{' '}
-                    {formatBdt(data.channels.online.adSpendPoisha)} · Courier{' '}
-                    {formatBdt(data.channels.online.logisticsFeesPoisha)}
-                  </p>
-                </div>
-
-                <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-                  <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                    Offline Showroom / Quick POS
-                  </p>
-                  <p className="mt-1.5 text-2xl font-extrabold text-slate-900">
-                    {formatBdt(data.channels.offlinePos.netProfitPoisha)}
-                  </p>
-                  <p className="mt-1 text-xs text-slate-500">
-                    Rev {formatBdt(data.channels.offlinePos.revenuePoisha)} · Margin{' '}
-                    <strong className="text-teal-700">
-                      {data.channels.offlinePos.marginPct.toFixed(1)}%
-                    </strong>
-                  </p>
-                  <p className="mt-1 text-[11px] text-slate-500">
-                    {data.channels.offlinePos.salesCount} sales · COGS{' '}
-                    {formatBdt(data.channels.offlinePos.cogsPoisha)}
-                  </p>
-                </div>
-
-                <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-5 shadow-xs">
-                  <p className="text-xs font-bold uppercase tracking-wider text-rose-700">
-                    Damages, Scrap &amp; Fixed Overhead
-                  </p>
-                  <p className="mt-1.5 text-2xl font-extrabold text-rose-900">
-                    {formatBdt(
-                      BigInt(data.channels.damageLossPoisha) +
-                        BigInt(data.channels.operatingExpensePoisha),
-                    )}
-                  </p>
-                  <p className="mt-1 text-xs text-rose-700">
-                    Damaged/Expired: {formatBdt(data.channels.damageLossPoisha)} · Operating Expenses:{' '}
-                    {formatBdt(data.channels.operatingExpensePoisha)}
-                  </p>
-                </div>
+                <KpiCard
+                  label="Online D2C / Courier Net Profit"
+                  value={formatBdt(data.channels.online.netProfitPoisha)}
+                  badge={`${data.channels.online.marginPct.toFixed(1)}%`}
+                  sub={`Rev ${formatBdt(data.channels.online.revenuePoisha)} · COGS ${formatBdt(data.channels.online.cogsPoisha)} · Ads ${formatBdt(data.channels.online.adSpendPoisha)}`}
+                />
+                <KpiCard
+                  label="Offline Showroom / Quick POS"
+                  value={formatBdt(data.channels.offlinePos.netProfitPoisha)}
+                  tone="teal"
+                  badge={`${data.channels.offlinePos.marginPct.toFixed(1)}%`}
+                  sub={`${data.channels.offlinePos.salesCount} sales · Rev ${formatBdt(data.channels.offlinePos.revenuePoisha)}`}
+                />
+                <KpiCard
+                  label="Damages, Scrap & Fixed Overhead"
+                  value={formatBdt(
+                    BigInt(data.channels.damageLossPoisha) +
+                      BigInt(data.channels.operatingExpensePoisha),
+                  )}
+                  tone="rose"
+                  sub={`Damaged: ${formatBdt(data.channels.damageLossPoisha)} · OpEx: ${formatBdt(data.channels.operatingExpensePoisha)}`}
+                />
               </div>
 
-              {/* Live Per-Product Net Profit Table */}
+              {liveProductChart.length > 0 && (
+                <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+                  <h3 className="mb-3 text-sm font-bold text-slate-900">
+                    Per-Product Revenue vs. Real Net Profit (BDT)
+                  </h3>
+                  <div className="h-64 w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={liveProductChart}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                        <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#64748b' }} />
+                        <YAxis tick={{ fontSize: 11, fill: '#64748b' }} />
+                        <Tooltip formatter={(v: unknown) => `৳${Number(v || 0).toLocaleString('en-IN')}`} />
+                        <Legend wrapperStyle={{ fontSize: '11px' }} />
+                        <Bar dataKey="revenue" name="Revenue (৳)" fill="#0f172a" radius={[4, 4, 0, 0]} />
+                        <Bar dataKey="netProfit" name="Net Profit (৳)" fill="#0d9488" radius={[4, 4, 0, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+              )}
+
               <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
                 <div className="mb-3 flex items-center gap-2">
                   <TrendingUp className="h-4 w-4 text-teal-600" />
@@ -290,9 +351,7 @@ export function ProfitabilityClient({ businessId }: { businessId: string }) {
                                 {p.onlineDeliveredUnits} / {p.posSoldUnits} /{' '}
                                 <span className="text-rose-600">{p.returnedUnits}</span>
                               </td>
-                              <td className="py-2.5 pr-3 text-right font-mono">
-                                {formatBdt(p.revenuePoisha)}
-                              </td>
+                              <td className="py-2.5 pr-3 text-right font-mono">{formatBdt(p.revenuePoisha)}</td>
                               <td className="py-2.5 pr-3 text-right font-mono text-slate-600">
                                 {formatBdt(p.cogsPoisha)}
                               </td>
@@ -300,9 +359,7 @@ export function ProfitabilityClient({ businessId }: { businessId: string }) {
                                 {formatBdt(p.adSpendPoisha)}
                               </td>
                               <td className="py-2.5 pr-3 text-right font-mono text-rose-600">
-                                {formatBdt(
-                                  BigInt(p.logisticsFeesPoisha) + BigInt(p.damageLossPoisha),
-                                )}
+                                {formatBdt(BigInt(p.logisticsFeesPoisha) + BigInt(p.damageLossPoisha))}
                               </td>
                               <td
                                 className={`py-2.5 pr-3 text-right font-mono font-extrabold ${
@@ -310,15 +367,11 @@ export function ProfitabilityClient({ businessId }: { businessId: string }) {
                                 }`}
                               >
                                 {formatBdt(p.netProfitPoisha)}{' '}
-                                <span className="text-[10px] font-semibold">
-                                  ({p.marginPct.toFixed(1)}%)
-                                </span>
+                                <span className="text-[10px] font-semibold">({p.marginPct.toFixed(1)}%)</span>
                               </td>
                               <td className="py-2.5 text-right font-mono text-[11px]">
                                 <div>{formatBdt(p.deliveredCpaPoisha)}</div>
-                                <div className="text-slate-400">
-                                  Max {formatBdt(p.breakEvenCpaPoisha)}
-                                </div>
+                                <div className="text-slate-400">Max {formatBdt(p.breakEvenCpaPoisha)}</div>
                               </td>
                             </tr>
                           );
@@ -331,23 +384,19 @@ export function ProfitabilityClient({ businessId }: { businessId: string }) {
             </div>
           )
         ) : (
-          /* WHAT-IF SIMULATOR PRE-LOADED WITH REAL 30-DAY BUSINESS AVERAGES */
           <div className="grid gap-6 lg:grid-cols-12">
-            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-7">
+            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-6">
               <div className="mb-4 flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Calculator className="h-4 w-4 text-teal-600" />
-                  <h3 className="text-sm font-bold text-slate-900">
-                    What-If Scenario Inputs (Pre-Loaded from Business Real Data)
-                  </h3>
-                </div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  What-If Scenario Inputs (Pre-Loaded from Business Real Data)
+                </h3>
                 {data && (
                   <button
                     type="button"
                     onClick={() => setSim(data.simulatorDefaults)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-700"
                   >
-                    <RefreshCw className="h-3 w-3" /> Reset to 30d Real Averages
+                    <RefreshCw className="h-3 w-3" /> Reset 30d
                   </button>
                 )}
               </div>
@@ -371,9 +420,7 @@ export function ProfitabilityClient({ businessId }: { businessId: string }) {
                   ] as Array<[keyof typeof sim, string]>
                 ).map(([key, label]) => (
                   <label key={key} className="block">
-                    <span className="mb-1 block font-semibold text-slate-600">
-                      {label}
-                    </span>
+                    <span className="mb-1 block font-semibold text-slate-600">{label}</span>
                     <input
                       type="number"
                       value={sim[key]}
@@ -387,9 +434,9 @@ export function ProfitabilityClient({ businessId }: { businessId: string }) {
               </div>
             </div>
 
-            <div className="space-y-4 lg:col-span-5">
+            <div className="space-y-4 lg:col-span-6">
               <div
-                className={`rounded-xl border p-6 shadow-xs ${
+                className={`rounded-xl border p-5 shadow-xs ${
                   simResult.netProfitPoisha >= 0n
                     ? 'border-teal-300 bg-teal-50/70'
                     : 'border-rose-300 bg-rose-50/70'
@@ -407,63 +454,27 @@ export function ProfitabilityClient({ businessId }: { businessId: string }) {
                 </p>
                 <p className="mt-1 text-xs font-semibold text-slate-700">
                   Margin: {simResult.netProfitMarginPct.toFixed(2)}% · Profit / Delivered:{' '}
-                  {formatBdt(simResult.profitPerDeliveredOrderPoisha)}
-                </p>
-                <p className="mt-2 rounded-lg bg-white/80 px-3 py-2 text-xs font-bold text-slate-900">
-                  Break-Even Raw Order CPA:{' '}
-                  <span className="font-mono text-teal-700">
+                  {formatBdt(simResult.profitPerDeliveredOrderPoisha)} · Break-Even Raw CPA:{' '}
+                  <strong className="font-mono text-teal-800">
                     {formatBdt(simResult.breakEvenRawOrderCpaPoisha)}
-                  </span>
+                  </strong>
                 </p>
               </div>
 
-              <div className="rounded-xl border border-slate-200 bg-white p-5 text-xs shadow-xs">
-                <h4 className="mb-2.5 font-bold text-slate-900">
-                  Projected Funnel &amp; Cost Waterfall
+              <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+                <h4 className="mb-2 text-xs font-bold text-slate-900">
+                  Projected Revenue &amp; Cost Waterfall (BDT)
                 </h4>
-                <div className="space-y-1.5">
-                  <div className="flex justify-between">
-                    <span>Shipped / Delivered / Returned</span>
-                    <strong className="font-mono">
-                      {simResult.shippedOrders} / {simResult.deliveredOrders} /{' '}
-                      {simResult.returnedOrders}
-                    </strong>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>Delivered Revenue</span>
-                    <strong className="font-mono text-teal-700">
-                      {formatBdt(simResult.deliveredRevenuePoisha)}
-                    </strong>
-                  </div>
-                  <div className="flex justify-between text-slate-600">
-                    <span>Product COGS</span>
-                    <span className="font-mono">−{formatBdt(simResult.productCostTotalPoisha)}</span>
-                  </div>
-                  <div className="flex justify-between text-slate-600">
-                    <span>Total Ad Spend</span>
-                    <span className="font-mono">−{formatBdt(simResult.advertisingTotalPoisha)}</span>
-                  </div>
-                  <div className="flex justify-between text-slate-600">
-                    <span>Courier + Return + COD Fees</span>
-                    <span className="font-mono">
-                      −{formatBdt(
-                        simResult.courierDeliveryTotalPoisha +
-                          simResult.returnChargeTotalPoisha +
-                          simResult.codChargeTotalPoisha,
-                      )}
-                    </span>
-                  </div>
-                  <div className="flex justify-between text-slate-600">
-                    <span>Packaging + Overhead + Call/SMS + Damage</span>
-                    <span className="font-mono">
-                      −{formatBdt(
-                        simResult.packagingTotalPoisha +
-                          simResult.operationalTotalPoisha +
-                          simResult.callSmsTotalPoisha +
-                          simResult.damageLossPoisha,
-                      )}
-                    </span>
-                  </div>
+                <div className="h-56 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={simWaterfallChart}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                      <XAxis dataKey="stage" tick={{ fontSize: 10, fill: '#64748b' }} />
+                      <YAxis tick={{ fontSize: 10, fill: '#64748b' }} />
+                      <Tooltip formatter={(v: unknown) => `৳${Number(v || 0).toLocaleString('en-IN')}`} />
+                      <Bar dataKey="amount" name="Amount (৳)" fill="#0d9488" radius={[4, 4, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
                 </div>
               </div>
             </div>

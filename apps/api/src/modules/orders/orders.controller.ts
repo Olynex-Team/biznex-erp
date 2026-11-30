@@ -19,8 +19,11 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { OrdersService } from './orders.service';
 import {
   AddOrderNoteDto,
+  BulkUpdateOrderStatusDto,
   CreateManualOrderDto,
   CreatePosSaleDto,
+  OrderPicklistDto,
+  UpdateOrderDto,
   UpdateOrderStatusDto,
 } from './orders.dto';
 
@@ -77,6 +80,39 @@ export class OrdersController {
     return this.ordersService.convertAbandoned(user, businessId, abandonedId);
   }
 
+  @Post('bulk-status')
+  @RequirePermissions('orders:confirm')
+  @ApiOperation({ summary: 'Bulk transition order statuses (Bulk Confirm, Bulk Packing, etc.)' })
+  bulkStatus(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Body() dto: BulkUpdateOrderStatusDto,
+  ) {
+    return this.ordersService.bulkUpdateStatus(user, businessId, dto);
+  }
+
+  @Post('picklist')
+  @RequirePermissions('orders:read')
+  @ApiOperation({ summary: 'Generate batch warehouse picklist (with bundle expansion) & 4x6 sticker payload' })
+  picklist(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Body() dto: OrderPicklistDto,
+  ) {
+    return this.ordersService.generatePicklist(user, businessId, dto.orderIds);
+  }
+
+  @Get('customer/:phone')
+  @RequirePermissions('orders:read')
+  @ApiOperation({ summary: 'Customer 360 profile: repeat orders, lifetime spend, delivery rate & BDCourier data' })
+  customerProfile(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('phone') phone: string,
+  ) {
+    return this.ordersService.getCustomerProfile(user, businessId, phone);
+  }
+
   @Get(':orderId')
   @RequirePermissions('orders:read')
   @ApiOperation({ summary: 'Get complete order detail (items, notes, shipment, invoice metadata)' })
@@ -90,6 +126,18 @@ export class OrdersController {
       businessId,
       orderId,
     );
+  }
+
+  @Patch(':orderId')
+  @RequirePermissions('orders:write')
+  @ApiOperation({ summary: 'Edit order customer details, assigned moderator, fees, or items (pre-dispatch)' })
+  updateOrder(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('orderId') orderId: string,
+    @Body() dto: UpdateOrderDto,
+  ) {
+    return this.ordersService.updateOrder(user, businessId, orderId, dto);
   }
 
   @Post()

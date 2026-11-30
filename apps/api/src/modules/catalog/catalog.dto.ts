@@ -183,3 +183,47 @@ export class UpdateVariantDto {
   @IsBoolean()
   isActive?: boolean;
 }
+
+export class UpdateProductDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @Length(2, 160)
+  name?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  category?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  description?: string;
+
+  @ApiPropertyOptional({ enum: ProductSourcingModeDto })
+  @IsOptional()
+  @IsEnum(ProductSourcingModeDto)
+  sourcingMode?: ProductSourcingModeDto;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  trackExpiry?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  lowStockAlertAt?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  imageUrl?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+}

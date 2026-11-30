@@ -11,6 +11,7 @@ import { AuthenticatedUser } from '../../common/auth/auth.decorators';
 import {
   CreateProductDto,
   CreateVariantInputDto,
+  UpdateProductDto,
   UpdateVariantDto,
 } from './catalog.dto';
 
@@ -342,5 +343,50 @@ export class CatalogService {
         ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
       },
     });
+  }
+
+  async updateProduct(
+    user: AuthenticatedUser,
+    businessId: string,
+    productId: string,
+    dto: UpdateProductDto,
+  ) {
+    const existing = await this.prisma.client.product.findFirst({
+      where: { id: productId, organizationId: user.organizationId, businessId },
+    });
+    if (!existing) throw new NotFoundException('Product not found.');
+
+    const updated = await this.prisma.client.product.update({
+      where: { id: productId },
+      data: {
+        ...(dto.name !== undefined ? { name: dto.name.trim() } : {}),
+        ...(dto.category !== undefined ? { category: dto.category.trim() || null } : {}),
+        ...(dto.description !== undefined
+          ? { description: dto.description.trim() || null }
+          : {}),
+        ...(dto.sourcingMode !== undefined
+          ? { sourcingMode: dto.sourcingMode as ProductSourcingMode }
+          : {}),
+        ...(dto.trackExpiry !== undefined ? { trackExpiry: dto.trackExpiry } : {}),
+        ...(dto.lowStockAlertAt !== undefined
+          ? { lowStockAlertAt: dto.lowStockAlertAt }
+          : {}),
+        ...(dto.imageUrl !== undefined ? { imageUrl: dto.imageUrl.trim() || null } : {}),
+        ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
+      },
+      include: { variants: true },
+    });
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      action: 'PRODUCT_UPDATED',
+      entityType: 'Product',
+      entityId: productId,
+      after: { name: updated.name, category: updated.category, isActive: updated.isActive },
+    });
+
+    return updated;
   }
 }

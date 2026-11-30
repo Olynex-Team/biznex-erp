@@ -20,6 +20,7 @@ import {
   CreateBusinessDto,
   CreateWebsiteConnectorDto,
   SaveCredentialDto,
+  UpdateBusinessDto,
   UpdateFeatureFlagsDto,
 } from './businesses.dto';
 
@@ -62,6 +63,26 @@ export class BusinessesController {
     @Param('businessId') businessId: string,
   ) {
     return this.businessesService.getById(user, businessId);
+  }
+
+  @Patch(':businessId')
+  @RequirePermissions('business:manage_settings')
+  @ApiOperation({ summary: 'Update business profile (name, invoice prefix, contact, address)' })
+  updateProfile(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Body() dto: UpdateBusinessDto,
+  ) {
+    return this.businessesService.updateBusiness(user, businessId, dto);
+  }
+
+  @Get(':businessId/staff')
+  @ApiOperation({ summary: 'List active staff & admins assigned to this business workspace' })
+  listStaff(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+  ) {
+    return this.businessesService.listBusinessStaff(user, businessId);
   }
 
   @Patch(':businessId/features')

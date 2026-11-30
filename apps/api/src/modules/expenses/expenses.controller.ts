@@ -1,4 +1,13 @@
-import { Body, Controller, Get, Param, Post, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Post,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import {
   AuthenticatedUser,
@@ -38,15 +47,56 @@ export class ExpensesController {
     return this.expensesService.createExpense(user, businessId, dto);
   }
 
+  @Delete('expenses/:expenseId')
+  @RequirePermissions('expenses:write')
+  @ApiOperation({ summary: 'Delete expense entry and post balanced journal reversal' })
+  remove(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('expenseId') expenseId: string,
+  ) {
+    return this.expensesService.deleteExpense(user, businessId, expenseId);
+  }
+
   @Get('overview')
   @ApiOperation({ summary: 'Business Dashboard Overview: P&L, Cash/COD, Order Funnel, Low Stock & Return Alerts' })
   overview(
     @CurrentUser() user: AuthenticatedUser,
     @Param('businessId') businessId: string,
   ) {
-    return this.expensesService.getBusinessOverview(
-      user.organizationId,
+    return this.expensesService.getBusinessOverview(user, businessId);
+  }
+
+  @Get('analytics')
+  @ApiOperation({ summary: 'Business BI Analytics: monthly trend, courier success, source breakdown & top SKUs' })
+  analytics(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Query('months') months?: string,
+  ) {
+    return this.expensesService.getBusinessAnalytics(
+      user,
       businessId,
+      Number(months || 6),
     );
+  }
+
+  @Get('notifications')
+  @ApiOperation({ summary: 'Actionable alerts for header Notification Bell' })
+  notifications(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+  ) {
+    return this.expensesService.getNotifications(user, businessId);
+  }
+
+  @Get('search')
+  @ApiOperation({ summary: 'Workspace-scoped global search for Ctrl+K Command Palette' })
+  search(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Query('q') q?: string,
+  ) {
+    return this.expensesService.searchWorkspace(user, businessId, q || '');
   }
 }

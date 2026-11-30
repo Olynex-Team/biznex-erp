@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   ClipboardList,
+  Download,
   Globe,
   PackageCheck,
   Plus,
@@ -12,8 +13,9 @@ import {
   Wallet,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { formatBdt } from '@biznex/shared';
+import { formatBdt, poishaToBdt } from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
+import { PageHeader, exportToCsv } from '@/components/ui';
 import { apiRequest } from '@/lib/api';
 
 interface SupplierRow {
@@ -301,34 +303,53 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
   return (
     <AppShell activeBusinessId={businessId}>
       <div className="space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-extrabold text-slate-900">
-              Procurement, Suppliers, GRN & Import Landed Costing
-            </h2>
-            <p className="text-xs text-slate-500">
-              Local BDT & Import (CNY/USD) Purchase Orders · Freight/Customs allocation · QC Receiving · Supplier Ledger
-            </p>
-          </div>
-          <div className="flex gap-1.5 rounded-lg border border-slate-200 bg-white p-1">
-            {(['POS', 'SUPPLIERS', 'HISTORY'] as const).map((t) => (
+        <PageHeader
+          title="Procurement, Suppliers, GRN & Import Landed Costing"
+          subtitle="Local BDT & Import (CNY/USD) Purchase Orders · Freight/Customs allocation · QC Receiving · Supplier Ledger"
+          actions={
+            <>
               <button
-                key={t}
                 type="button"
-                onClick={() => setTab(t)}
-                className={`rounded-md px-3 py-1.5 text-xs font-bold transition ${
-                  tab === t ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
-                }`}
+                onClick={() =>
+                  exportToCsv(
+                    'purchase-orders.csv',
+                    ['PO #', 'Supplier', 'Country', 'Currency', 'Status', 'Subtotal (BDT)', 'Landed Total (BDT)'],
+                    pos.map((p) => [
+                      p.poNumber,
+                      p.supplier.name,
+                      p.supplier.country,
+                      p.currency,
+                      p.status,
+                      poishaToBdt(p.subtotalBdtPoisha),
+                      poishaToBdt(p.totalLandedCostPoisha),
+                    ]),
+                  )
+                }
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                {t === 'POS'
-                  ? `Purchase Orders (${pos.length})`
-                  : t === 'SUPPLIERS'
-                    ? `Suppliers & AP (${suppliers.length})`
-                    : `Price Inflation (${history.length})`}
+                <Download className="h-3.5 w-3.5" /> CSV
               </button>
-            ))}
-          </div>
-        </div>
+              <div className="flex gap-1.5 rounded-lg border border-slate-200 bg-white p-1">
+                {(['POS', 'SUPPLIERS', 'HISTORY'] as const).map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => setTab(t)}
+                    className={`rounded-md px-3 py-1.5 text-xs font-bold transition ${
+                      tab === t ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    {t === 'POS'
+                      ? `Purchase Orders (${pos.length})`
+                      : t === 'SUPPLIERS'
+                        ? `Suppliers & AP (${suppliers.length})`
+                        : `Price Inflation (${history.length})`}
+                  </button>
+                ))}
+              </div>
+            </>
+          }
+        />
 
         {tab === 'POS' && (
           <>

@@ -3,6 +3,7 @@ import { BullModule } from '@nestjs/bullmq';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import path from 'node:path';
 import { BIZNEX_QUEUES } from './queues.constants';
+import { WorkerPrismaService } from './worker-prisma.service';
 import {
   CourierSyncProcessor,
   FraudCheckProcessor,
@@ -46,6 +47,7 @@ import {
     ),
   ],
   providers: [
+    WorkerPrismaService,
     WebhookDeliveryProcessor,
     FraudCheckProcessor,
     CourierSyncProcessor,

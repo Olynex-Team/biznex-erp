@@ -160,3 +160,44 @@ export class CreateWebsiteConnectorDto {
   @IsUrl({ require_tld: false })
   webhookUrl?: string;
 }
+
+export class UpdateBusinessDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @Length(2, 100)
+  name?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @Matches(/^[A-Z0-9]{2,6}$/, {
+    message: 'Invoice prefix must be 2 to 6 uppercase letters or digits.',
+  })
+  invoicePrefix?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  phone?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  email?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  address?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  buildingInfo?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  logoUrl?: string;
+}

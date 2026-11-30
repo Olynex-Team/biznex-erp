@@ -6,12 +6,14 @@ import {
   CalendarCheck,
   CheckCircle2,
   CreditCard,
+  Download,
   UserCheck,
   Wallet,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { formatBdt } from '@biznex/shared';
+import { formatBdt, poishaToBdt } from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
+import { PageHeader, exportToCsv } from '@/components/ui';
 import { apiRequest } from '@/lib/api';
 
 interface EmployeeRow {
@@ -285,37 +287,56 @@ export function WorkforceClient({ businessId }: { businessId: string }) {
   return (
     <AppShell activeBusinessId={businessId}>
       <div className="space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-extrabold text-slate-900">
-              Unified Workforce, Factory Labour & Moderator KPIs
-            </h2>
-            <p className="text-xs text-slate-500">
-              Monthly · Daily Wage · Piece-Rate (linked to Production) · Delivered-Order Moderator Commissions
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-1.5 rounded-lg border border-slate-200 bg-white p-1">
-            {(
-              [
-                ['PAYROLL', 'Salary Sheets'],
-                ['KPIS', 'Moderator KPIs'],
-                ['ATTENDANCE', 'Daily Attendance'],
-                ['STAFF', `Staff & Advances (${employees.length})`],
-              ] as const
-            ).map(([key, label]) => (
+        <PageHeader
+          title="Unified Workforce, Factory Labour & Moderator KPIs"
+          subtitle="Monthly · Daily Wage · Piece-Rate (linked to Production) · Delivered-Order Moderator Commissions"
+          actions={
+            <>
               <button
-                key={key}
                 type="button"
-                onClick={() => setTab(key)}
-                className={`rounded-md px-3 py-1.5 text-xs font-bold transition ${
-                  tab === key ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
-                }`}
+                onClick={() =>
+                  exportToCsv(
+                    'workforce-staff.csv',
+                    ['Code', 'Full Name', 'Department', 'Designation', 'Pay Model', 'Base Salary (BDT)', 'Open Advance (BDT)'],
+                    employees.map((e) => [
+                      e.employeeCode,
+                      e.fullName,
+                      e.department,
+                      e.designation,
+                      e.payModel,
+                      poishaToBdt(e.baseSalaryPoisha),
+                      poishaToBdt(e.openAdvancePoisha),
+                    ]),
+                  )
+                }
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                {label}
+                <Download className="h-3.5 w-3.5" /> CSV
               </button>
-            ))}
-          </div>
-        </div>
+              <div className="flex flex-wrap gap-1.5 rounded-lg border border-slate-200 bg-white p-1">
+                {(
+                  [
+                    ['PAYROLL', 'Salary Sheets'],
+                    ['KPIS', 'Moderator KPIs'],
+                    ['ATTENDANCE', 'Daily Attendance'],
+                    ['STAFF', `Staff & Advances (${employees.length})`],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setTab(key)}
+                    className={`rounded-md px-3 py-1.5 text-xs font-bold transition ${
+                      tab === key ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </>
+          }
+        />
 
         {/* TAB 1: PAYROLL SHEETS */}
         {tab === 'PAYROLL' && (

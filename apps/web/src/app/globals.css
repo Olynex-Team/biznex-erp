@@ -15,3 +15,59 @@ body {
   color: var(--foreground);
   font-family: var(--font-inter), var(--font-hind-siliguri), system-ui, sans-serif;
 }
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Sleek subtle scrollbars for enterprise tables & sidebars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.45);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.7);
+}
+
+/* Dedicated print helpers for 4x6 Bangla thermal shipping stickers, 80mm POS receipts & picklists */
+@media print {
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .print-sticker-4x6 {
+    width: 4in;
+    min-height: 5.8in;
+    page-break-after: always;
+    break-after: page;
+    border: 1.5px solid #0f172a !important;
+    box-shadow: none !important;
+  }
+
+  .print-sticker-4x6:last-child {
+    page-break-after: auto;
+    break-after: auto;
+  }
+
+  .print-receipt-80mm {
+    width: 80mm;
+    margin: 0 auto;
+    box-shadow: none !important;
+  }
+}

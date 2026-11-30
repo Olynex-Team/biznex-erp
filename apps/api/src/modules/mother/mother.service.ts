@@ -290,4 +290,317 @@ export class MotherService {
       recentAudits,
     };
   }
+
+  /**
+   * Mother BI Analytics: Monthly Revenue vs Costs & Net Profit series,
+   * Business Comparison Leaderboard, and Consolidated Expense Breakdown.
+   */
+  async getAnalytics(user: AuthenticatedUser, months = 6) {
+    const orgId = user.organizationId;
+    const safeMonths = Math.min(24, Math.max(1, Math.round(months || 6)));
+
+    // Build month buckets in Asia/Dhaka (UTC+6)
+    const offsetMs = 6 * 60 * 60 * 1000;
+    const nowDhaka = new Date(Date.now() + offsetMs);
+    const currentYear = nowDhaka.getUTCFullYear();
+    const currentMonth = nowDhaka.getUTCMonth();
+
+    const monthKeys: Array<{ key: string; label: string }> = [];
+    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    for (let i = safeMonths - 1; i >= 0; i--) {
+      const d = new Date(Date.UTC(currentYear, currentMonth - i, 1));
+      const y = d.getUTCFullYear();
+      const m = d.getUTCMonth();
+      const key = `${y}-${String(m + 1).padStart(2, '0')}`;
+      const label = `${monthNames[m]} '${String(y).slice(-2)}`;
+      monthKeys.push({ key, label });
+    }
+
+    const startDate = new Date(Date.UTC(currentYear, currentMonth - (safeMonths - 1), 1) - offsetMs);
+
+    const [
+      businesses,
+      journalLines,
+      hqExpenses,
+      bizExpenses,
+      orders,
+      overview,
+    ] = await Promise.all([
+      this.prisma.client.business.findMany({
+        where: { organizationId: orgId },
+        select: { id: true, name: true, invoicePrefix: true, templateKey: true, isActive: true },
+        orderBy: { createdAt: 'asc' },
+      }),
+      this.prisma.client.journalLine.findMany({
+        where: {
+          organizationId: orgId,
+          journalEntry: { entryDate: { gte: startDate } },
+          account: { type: { in: ['REVENUE', 'COGS', 'EXPENSE'] } },
+        },
+        select: {
+          debitPoisha: true,
+          creditPoisha: true,
+          account: { select: { type: true } },
+          journalEntry: { select: { entryDate: true } },
+        },
+      }),
+      this.prisma.client.hqExpense.findMany({
+        where: { organizationId: orgId, expenseDate: { gte: startDate } },
+        select: { expenseDate: true, category: true, amountPoisha: true },
+      }),
+      this.prisma.client.expense.findMany({
+        where: { organizationId: orgId, expenseDate: { gte: startDate } },
+        select: { category: true, amountPoisha: true },
+      }),
+      this.prisma.client.order.findMany({
+        where: { organizationId: orgId },
+        select: { businessId: true, status: true, isOfflineSale: true, createdAt: true },
+      }),
+      this.getOverview(user),
+    ]);
+
+    const toDhakaMonthKey = (dt: Date) => {
+      const shifted = new Date(dt.getTime() + offsetMs);
+      return `${shifted.getUTCFullYear()}-${String(shifted.getUTCMonth() + 1).padStart(2, '0')}`;
+    };
+
+    const bucketMap = new Map(
+      monthKeys.map((mk) => [
+        mk.key,
+        {
+          monthKey: mk.key,
+          label: mk.label,
+          revenuePoisha: 0n,
+          cogsPoisha: 0n,
+          expensePoisha: 0n,
+          hqExpensePoisha: 0n,
+          netProfitPoisha: 0n,
+          ordersCount: 0,
+          deliveredCount: 0,
+          returnedCount: 0,
+        },
+      ]),
+    );
+
+    for (const jl of journalLines) {
+      const key = toDhakaMonthKey(jl.journalEntry.entryDate);
+      const bucket = bucketMap.get(key);
+      if (!bucket) continue;
+      if (jl.account.type === 'REVENUE') {
+        bucket.revenuePoisha += jl.creditPoisha - jl.debitPoisha;
+      } else if (jl.account.type === 'COGS') {
+        bucket.cogsPoisha += jl.debitPoisha - jl.creditPoisha;
+      } else if (jl.account.type === 'EXPENSE') {
+        bucket.expensePoisha += jl.debitPoisha - jl.creditPoisha;
+      }
+    }
+
+    for (const hq of hqExpenses) {
+      const key = toDhakaMonthKey(hq.expenseDate);
+      const bucket = bucketMap.get(key);
+      if (bucket) {
+        bucket.hqExpensePoisha += hq.amountPoisha;
+      }
+    }
+
+    for (const ord of orders) {
+      if (ord.createdAt < startDate) continue;
+      const key = toDhakaMonthKey(ord.createdAt);
+      const bucket = bucketMap.get(key);
+      if (!bucket) continue;
+      bucket.ordersCount += 1;
+      if (ord.status === 'DELIVERED' || ord.status === 'PARTIAL_DELIVERED') {
+        bucket.deliveredCount += 1;
+      } else if (ord.status === 'RETURNED') {
+        bucket.returnedCount += 1;
+      }
+    }
+
+    const monthlySeries = monthKeys.map((mk) => {
+      const b = bucketMap.get(mk.key)!;
+      b.netProfitPoisha =
+        b.revenuePoisha - b.cogsPoisha - b.expensePoisha - b.hqExpensePoisha;
+      return b;
+    });
+
+    // Business comparison combining financials & operational funnel rates
+    const orderStatsByBiz = new Map<
+      string,
+      { online: number; delivered: number; returned: number; pos: number }
+    >();
+    for (const b of businesses) {
+      orderStatsByBiz.set(b.id, { online: 0, delivered: 0, returned: 0, pos: 0 });
+    }
+    for (const o of orders) {
+      const st = orderStatsByBiz.get(o.businessId);
+      if (!st) continue;
+      if (o.isOfflineSale) {
+        if (o.status !== 'CANCELLED') st.pos += 1;
+      } else {
+        st.online += 1;
+        if (o.status === 'DELIVERED' || o.status === 'PARTIAL_DELIVERED') st.delivered += 1;
+        else if (o.status === 'RETURNED') st.returned += 1;
+      }
+    }
+
+    const businessComparison = overview.businesses.map((b) => {
+      const st = orderStatsByBiz.get(b.id) ?? {
+        online: 0,
+        delivered: 0,
+        returned: 0,
+        pos: 0,
+      };
+      const shipped = st.delivered + st.returned;
+      const deliveryRatePct =
+        shipped > 0 ? Math.round((st.delivered / shipped) * 1000) / 10 : 0;
+      const returnRatePct =
+        shipped > 0 ? Math.round((st.returned / shipped) * 1000) / 10 : 0;
+      return {
+        ...b,
+        orderStats: {
+          ...st,
+          deliveryRatePct,
+          returnRatePct,
+        },
+      };
+    });
+
+    // Expense breakdown by category
+    const categoryTotals = new Map<string, bigint>();
+    for (const ex of bizExpenses) {
+      categoryTotals.set(
+        ex.category,
+        (categoryTotals.get(ex.category) ?? 0n) + ex.amountPoisha,
+      );
+    }
+    for (const hq of hqExpenses) {
+      const key = `HQ_${hq.category}`;
+      categoryTotals.set(key, (categoryTotals.get(key) ?? 0n) + hq.amountPoisha);
+    }
+
+    const expenseByCategory = [...categoryTotals.entries()]
+      .map(([category, amountPoisha]) => ({ category, amountPoisha }))
+      .sort((a, b) => Number(b.amountPoisha - a.amountPoisha));
+
+    return {
+      months: safeMonths,
+      monthlySeries,
+      businessComparison,
+      expenseByCategory,
+    };
+  }
+
+  /**
+   * Global Command Palette search across Businesses, Orders, Product SKUs & Master Fraud List.
+   */
+  async searchGlobal(user: AuthenticatedUser, rawQuery: string) {
+    const q = (rawQuery || '').trim();
+    if (q.length < 2) {
+      return { businesses: [], orders: [], variants: [], fraudEntries: [] };
+    }
+
+    const orgId = user.organizationId;
+    const [businesses, orders, variants, fraudEntries] = await Promise.all([
+      this.prisma.client.business.findMany({
+        where: {
+          organizationId: orgId,
+          OR: [
+            { name: { contains: q, mode: 'insensitive' } },
+            { invoicePrefix: { contains: q, mode: 'insensitive' } },
+          ],
+        },
+        select: { id: true, name: true, invoicePrefix: true, templateKey: true },
+        take: 6,
+      }),
+      this.prisma.client.order.findMany({
+        where: {
+          organizationId: orgId,
+          OR: [
+            { orderNumber: { contains: q, mode: 'insensitive' } },
+            { customerName: { contains: q, mode: 'insensitive' } },
+            { customerPhone: { contains: q } },
+            { normalizedPhone: { contains: q } },
+          ],
+        },
+        select: {
+          id: true,
+          businessId: true,
+          orderNumber: true,
+          customerName: true,
+          normalizedPhone: true,
+          status: true,
+          totalPoisha: true,
+          business: { select: { name: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 6,
+      }),
+      this.prisma.client.productVariant.findMany({
+        where: {
+          organizationId: orgId,
+          isActive: true,
+          OR: [
+            { sku: { contains: q, mode: 'insensitive' } },
+            { barcode: { contains: q, mode: 'insensitive' } },
+            { product: { name: { contains: q, mode: 'insensitive' } } },
+          ],
+        },
+        select: {
+          id: true,
+          businessId: true,
+          sku: true,
+          variantName: true,
+          product: { select: { name: true } },
+          business: { select: { name: true } },
+        },
+        take: 6,
+      }),
+      this.prisma.client.fraudBlacklistEntry.findMany({
+        where: {
+          organizationId: orgId,
+          isActive: true,
+          OR: [
+            { normalizedPhone: { contains: q } },
+            { customerName: { contains: q, mode: 'insensitive' } },
+            { reason: { contains: q, mode: 'insensitive' } },
+          ],
+        },
+        select: {
+          id: true,
+          normalizedPhone: true,
+          customerName: true,
+          severity: true,
+          reason: true,
+        },
+        take: 6,
+      }),
+    ]);
+
+    return {
+      businesses: businesses.map((b) => ({
+        id: b.id,
+        title: b.name,
+        subtitle: `${b.invoicePrefix} · ${b.templateKey.replace(/_/g, ' ')}`,
+        href: `/b/${b.id}`,
+      })),
+      orders: orders.map((o) => ({
+        id: o.id,
+        title: `${o.orderNumber} — ${o.customerName}`,
+        subtitle: `${o.business.name} · ${o.normalizedPhone} · ${o.status}`,
+        href: `/b/${o.businessId}/orders?search=${encodeURIComponent(o.orderNumber)}`,
+      })),
+      variants: variants.map((v) => ({
+        id: v.id,
+        title: `${v.product.name} (${v.sku})`,
+        subtitle: `${v.business.name} · ${v.variantName}`,
+        href: `/b/${v.businessId}/catalog`,
+      })),
+      fraudEntries: fraudEntries.map((f) => ({
+        id: f.id,
+        title: `${f.normalizedPhone}${f.customerName ? ` (${f.customerName})` : ''}`,
+        subtitle: `${f.severity} · ${f.reason}`,
+        href: `/mother/fraud`,
+      })),
+    };
+  }
 }

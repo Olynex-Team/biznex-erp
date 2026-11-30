@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import {
   AuthenticatedUser,
@@ -36,6 +36,17 @@ export class MarketingController {
     @Body() dto: CreateAdSpendDto,
   ) {
     return this.marketingService.recordAdSpend(user, businessId, dto);
+  }
+
+  @Delete('ad-spend/:entryId')
+  @RequirePermissions('marketing:write')
+  @ApiOperation({ summary: 'Delete ad spend entry and post balanced journal reversal' })
+  remove(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('entryId') entryId: string,
+  ) {
+    return this.marketingService.deleteAdSpend(user, businessId, entryId);
   }
 
   @Get('analytics')

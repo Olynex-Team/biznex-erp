@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  Download,
   Factory,
   Layers,
   Play,
@@ -11,8 +12,9 @@ import {
   XCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { formatBdt } from '@biznex/shared';
+import { formatBdt, poishaToBdt } from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
+import { PageHeader, exportToCsv } from '@/components/ui';
 import { apiRequest } from '@/lib/api';
 
 interface VariantOption {
@@ -332,36 +334,57 @@ export function ProductionClient({ businessId }: { businessId: string }) {
   return (
     <AppShell activeBusinessId={businessId}>
       <div className="space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-extrabold text-slate-900">
-              Unified Production &amp; BOM Engine
-            </h2>
-            <p className="text-xs text-slate-500">
-              Versioned recipes, scrap %, piece-rate labour, factory overhead &amp; dynamic batch unit costing with FEFO lot stamping.
-            </p>
-          </div>
-          <div className="flex rounded-lg border border-slate-200 bg-white p-1 text-xs font-semibold">
-            <button
-              type="button"
-              onClick={() => setTab('ORDERS')}
-              className={`rounded-md px-3 py-1.5 ${
-                tab === 'ORDERS' ? 'bg-slate-900 text-white' : 'text-slate-600'
-              }`}
-            >
-              Production Runs ({orders.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('BOMS')}
-              className={`rounded-md px-3 py-1.5 ${
-                tab === 'BOMS' ? 'bg-slate-900 text-white' : 'text-slate-600'
-              }`}
-            >
-              BOM Recipes ({boms.length})
-            </button>
-          </div>
-        </div>
+        <PageHeader
+          title="Unified Production & BOM Engine"
+          subtitle="Versioned recipes, scrap %, piece-rate labour, factory overhead & dynamic batch unit costing with FEFO lot stamping."
+          actions={
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  exportToCsv(
+                    'production-runs.csv',
+                    ['Run #', 'Product', 'SKU', 'Status', 'Planned', 'Good Yield', 'Scrap', 'Total Cost (BDT)', 'Unit Cost (BDT)'],
+                    orders.map((o) => [
+                      o.orderNumber,
+                      o.outputVariant.product.name,
+                      o.outputVariant.sku,
+                      o.status,
+                      o.plannedQuantity,
+                      o.goodYieldQuantity,
+                      o.scrapQuantity,
+                      poishaToBdt(o.totalBatchCostPoisha),
+                      poishaToBdt(o.actualUnitCostPoisha),
+                    ]),
+                  )
+                }
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <Download className="h-3.5 w-3.5" /> CSV
+              </button>
+              <div className="flex rounded-lg border border-slate-200 bg-white p-1 text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setTab('ORDERS')}
+                  className={`rounded-md px-3 py-1.5 ${
+                    tab === 'ORDERS' ? 'bg-slate-900 text-white' : 'text-slate-600'
+                  }`}
+                >
+                  Production Runs ({orders.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab('BOMS')}
+                  className={`rounded-md px-3 py-1.5 ${
+                    tab === 'BOMS' ? 'bg-slate-900 text-white' : 'text-slate-600'
+                  }`}
+                >
+                  BOM Recipes ({boms.length})
+                </button>
+              </div>
+            </>
+          }
+        />
 
         {tab === 'ORDERS' ? (
           <div className="space-y-6">

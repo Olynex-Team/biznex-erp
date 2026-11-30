@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import {
   AdPlatform,
   ExpenseCategory,
@@ -8,6 +8,7 @@ import {
 } from '@biznex/database';
 import { bdtToPoisha, poishaToBdt } from '@biznex/shared';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { AuditService } from '../../common/audit/audit.service';
 import { LedgerService } from '../ledger/ledger.service';
 import { AuthenticatedUser } from '../../common/auth/auth.decorators';
 import { CreateAdSpendDto } from './marketing.dto';
@@ -17,6 +18,7 @@ export class MarketingService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly ledger: LedgerService,
+    private readonly audit: AuditService,
   ) {}
 
   async listAdSpend(organizationId: string, businessId: string) {
@@ -643,5 +645,60 @@ export class MarketingService {
         batchDamageLossBdt: Math.round(poishaToBdt(totalDamageLossPoisha)),
       },
     };
+  }
+
+  async deleteAdSpend(
+    user: AuthenticatedUser,
+    businessId: string,
+    entryId: string,
+  ) {
+    const entry = await this.prisma.client.adSpendEntry.findFirst({
+      where: { id: entryId, organizationId: user.organizationId, businessId },
+    });
+    if (!entry) throw new NotFoundException('Ad spend entry not found.');
+
+    if (entry.journalEntryId) {
+      const je = await this.prisma.client.journalEntry.findFirst({
+        where: {
+          id: entry.journalEntryId,
+          organizationId: user.organizationId,
+          businessId,
+        },
+        include: { lines: { include: { account: { select: { code: true } } } } },
+      });
+      if (je && je.lines.length >= 2) {
+        await this.ledger.postBalancedEntry({
+          organizationId: user.organizationId,
+          businessId,
+          actorUserId: user.id,
+          sourceType: JournalSourceType.REVERSAL,
+          sourceId: je.id,
+          description: `Reversal of deleted ad spend (${entry.platform}${entry.campaignName ? ` · ${entry.campaignName}` : ''})`,
+          lines: je.lines.map((l) => ({
+            accountCode: l.account.code,
+            debitPoisha: l.creditPoisha,
+            creditPoisha: l.debitPoisha,
+            description: `Ad spend deletion reversal`,
+          })),
+        });
+      }
+    }
+
+    await this.prisma.client.adSpendEntry.delete({ where: { id: entry.id } });
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      action: 'AD_SPEND_DELETED',
+      entityType: 'AdSpendEntry',
+      entityId: entry.id,
+      before: {
+        platform: entry.platform,
+        bdtAmountPoisha: entry.bdtAmountPoisha,
+      },
+    });
+
+    return { deleted: true, id: entry.id };
   }
 }

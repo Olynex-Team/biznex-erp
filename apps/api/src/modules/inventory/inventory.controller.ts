@@ -16,7 +16,13 @@ import {
 import { PermissionsGuard } from '../../common/auth/permissions.guard';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { InventoryService } from './inventory.service';
-import { AdjustStockDto, ReceiveStockDto } from './inventory.dto';
+import {
+  AdjustStockDto,
+  CreateWarehouseDto,
+  CycleCountAuditDto,
+  ReceiveStockDto,
+  TransferStockDto,
+} from './inventory.dto';
 
 @ApiTags('Inventory & Stock Ledger')
 @ApiBearerAuth()
@@ -85,5 +91,48 @@ export class InventoryController {
     @Body() dto: AdjustStockDto,
   ) {
     return this.inventoryService.adjustStock(user, businessId, dto);
+  }
+
+  @Get('warehouses')
+  @RequirePermissions('inventory:read')
+  @ApiOperation({ summary: 'List active warehouses with SKU count, stock totals & valuation' })
+  listWarehouses(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+  ) {
+    return this.inventoryService.listWarehouses(user.organizationId, businessId);
+  }
+
+  @Post('warehouses')
+  @RequirePermissions('inventory:write')
+  @ApiOperation({ summary: 'Create an additional warehouse / dark-store / showroom hub' })
+  createWarehouse(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Body() dto: CreateWarehouseDto,
+  ) {
+    return this.inventoryService.createWarehouse(user, businessId, dto);
+  }
+
+  @Post('transfers')
+  @RequirePermissions('inventory:write')
+  @ApiOperation({ summary: 'Atomic inter-warehouse stock transfer preserving batch unit cost' })
+  transfer(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Body() dto: TransferStockDto,
+  ) {
+    return this.inventoryService.transferStock(user, businessId, dto);
+  }
+
+  @Post('stock-audit')
+  @RequirePermissions('inventory:write')
+  @ApiOperation({ summary: 'Submit physical cycle-count stock audit & auto-post inventory variances' })
+  cycleAudit(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Body() dto: CycleCountAuditDto,
+  ) {
+    return this.inventoryService.submitCycleCountAudit(user, businessId, dto);
   }
 }

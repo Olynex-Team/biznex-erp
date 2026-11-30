@@ -1,5 +1,6 @@
 import {
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -24,6 +25,7 @@ import {
   CreateBusinessDto,
   CreateWebsiteConnectorDto,
   SaveCredentialDto,
+  UpdateBusinessDto,
   UpdateFeatureFlagsDto,
 } from './businesses.dto';
 
@@ -420,5 +422,89 @@ export class BusinessesService {
       notice:
         'Store these credentials in your website .env now — they cannot be viewed again.',
     };
+  }
+
+  async updateBusiness(
+    user: AuthenticatedUser,
+    businessId: string,
+    dto: UpdateBusinessDto,
+  ) {
+    const existing = await this.prisma.client.business.findFirst({
+      where: { id: businessId, organizationId: user.organizationId },
+    });
+    if (!existing) throw new NotFoundException('Business workspace not found.');
+
+    const updated = await this.prisma.client.business.update({
+      where: { id: businessId },
+      data: {
+        ...(dto.name !== undefined ? { name: dto.name.trim() } : {}),
+        ...(dto.invoicePrefix !== undefined
+          ? { invoicePrefix: dto.invoicePrefix.trim().toUpperCase() }
+          : {}),
+        ...(dto.phone !== undefined ? { phone: dto.phone.trim() || null } : {}),
+        ...(dto.email !== undefined ? { email: dto.email.trim() || null } : {}),
+        ...(dto.address !== undefined ? { address: dto.address.trim() || null } : {}),
+        ...(dto.buildingInfo !== undefined
+          ? { buildingInfo: dto.buildingInfo.trim() || null }
+          : {}),
+        ...(dto.logoUrl !== undefined ? { logoUrl: dto.logoUrl.trim() || null } : {}),
+      },
+    });
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      action: 'BUSINESS_PROFILE_UPDATED',
+      entityType: 'Business',
+      entityId: businessId,
+      after: { name: updated.name, invoicePrefix: updated.invoicePrefix },
+    });
+
+    return updated;
+  }
+
+  async listBusinessStaff(user: AuthenticatedUser, businessId: string) {
+    if (!user.isSuperAdmin) {
+      const hasMembership = user.memberships.some(
+        (m) => m.businessId === businessId,
+      );
+      if (!hasMembership) {
+        throw new ForbiddenException(
+          'You do not have access to this business workspace.',
+        );
+      }
+    }
+
+    const [memberships, superAdmins] = await Promise.all([
+      this.prisma.client.businessMembership.findMany({
+        where: { organizationId: user.organizationId, businessId, isActive: true },
+        include: {
+          user: { select: { id: true, fullName: true, email: true, isActive: true } },
+        },
+      }),
+      this.prisma.client.user.findMany({
+        where: { organizationId: user.organizationId, isSuperAdmin: true, isActive: true },
+        select: { id: true, fullName: true, email: true },
+      }),
+    ]);
+
+    const seen = new Set<string>();
+    const staff: Array<{ id: string; fullName: string; email: string; role: string }> = [];
+    for (const sa of superAdmins) {
+      seen.add(sa.id);
+      staff.push({ id: sa.id, fullName: sa.fullName, email: sa.email, role: 'SUPER_ADMIN' });
+    }
+    for (const m of memberships) {
+      if (!m.user.isActive || seen.has(m.user.id)) continue;
+      seen.add(m.user.id);
+      staff.push({
+        id: m.user.id,
+        fullName: m.user.fullName,
+        email: m.user.email,
+        role: m.role,
+      });
+    }
+    return staff;
   }
 }
