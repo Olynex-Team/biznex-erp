@@ -14,7 +14,21 @@ import {
 import { toast } from 'sonner';
 import { formatBdt, poishaToBdt } from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
-import { PageHeader, exportToCsv } from '@/components/ui';
+import {
+  AppSelect,
+  Badge,
+  Button,
+  Checkbox,
+  Input,
+  Label,
+  PageHeader,
+  SlideOver,
+  StatusBadge,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  exportToCsv,
+} from '@/components/ui';
 import { apiRequest } from '@/lib/api';
 
 interface DealerRow {
@@ -103,6 +117,8 @@ export function B2bClient({ businessId }: { businessId: string }) {
   const [activeLedger, setActiveLedger] = useState<DealerLedgerData | null>(null);
   const [printingChallan, setPrintingChallan] = useState<ChallanRow | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [dealerDrawerOpen, setDealerDrawerOpen] = useState(false);
+  const [challanDrawerOpen, setChallanDrawerOpen] = useState(false);
 
   // New Dealer Form
   const [businessName, setBusinessName] = useState('');
@@ -195,6 +211,7 @@ export function B2bClient({ businessId }: { businessId: string }) {
       setContactName('');
       setPhone('');
       setAddress('');
+      setDealerDrawerOpen(false);
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to create dealer');
@@ -231,6 +248,7 @@ export function B2bClient({ businessId }: { businessId: string }) {
       setDiscountBdt(0);
       setAdvancePaidBdt(0);
       setChallanItems([{ variantId: '', quantity: 10, unitPriceBdt: '' }]);
+      setChallanDrawerOpen(false);
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to issue challan');
@@ -288,8 +306,10 @@ export function B2bClient({ businessId }: { businessId: string }) {
             subtitle="Custom dealer discount tiers, enforced credit limits, FEFO/FIFO stock deduction, Bangla-safe Delivery Challans & AR collections."
             actions={
               <>
-                <button
+                <Button
                   type="button"
+                  variant="outline"
+                  size="sm"
                   onClick={() =>
                     exportToCsv(
                       'b2b-dealers.csv',
@@ -306,30 +326,38 @@ export function B2bClient({ businessId }: { businessId: string }) {
                       ]),
                     )
                   }
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                 >
-                  <Download className="h-3.5 w-3.5" /> CSV
-                </button>
-                <div className="flex gap-1.5 rounded-lg border border-slate-200 bg-white p-1 text-xs font-bold">
-                  {(
-                    [
-                      ['CHALLANS', `Delivery Challans (${challans.length})`],
-                      ['DEALERS', `Dealers & Credit (${dealers.length})`],
-                      ['LEDGER', 'Dealer Statement'],
-                    ] as const
-                  ).map(([k, label]) => (
-                    <button
-                      key={k}
-                      type="button"
-                      onClick={() => setTab(k)}
-                      className={`rounded-md px-3 py-1.5 ${
-                        tab === k ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
+                  <Download className="h-3.5 w-3.5" />
+                  <span>CSV</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setDealerDrawerOpen(true)}
+                >
+                  <Handshake className="h-3.5 w-3.5" />
+                  <span>Add Dealer</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="brand"
+                  size="sm"
+                  onClick={() => setChallanDrawerOpen(true)}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>New Challan</span>
+                </Button>
+                <Tabs
+                  value={tab}
+                  onValueChange={(v) => setTab(v as 'CHALLANS' | 'DEALERS' | 'LEDGER')}
+                >
+                  <TabsList>
+                    <TabsTrigger value="CHALLANS">Delivery Challans ({challans.length})</TabsTrigger>
+                    <TabsTrigger value="DEALERS">Dealers &amp; Credit ({dealers.length})</TabsTrigger>
+                    <TabsTrigger value="LEDGER">Dealer Statement</TabsTrigger>
+                  </TabsList>
+                </Tabs>
               </>
             }
           />
@@ -337,26 +365,23 @@ export function B2bClient({ businessId }: { businessId: string }) {
 
         {/* Printable Delivery Challan Sheet */}
         {printingChallan && (
-          <div className="rounded-xl border-2 border-slate-900 bg-white p-8 shadow-md">
+          <div className="rounded-xl border-2 border-slate-900 bg-white p-8 text-slate-900 shadow-md">
             <div className="mb-4 flex items-center justify-between print:hidden">
-              <span className="text-xs font-bold text-teal-700">
+              <span className="text-sm font-bold text-teal-700">
                 Print Preview (A4 Delivery Challan &amp; Wholesale Invoice — Bangla Unicode Ready)
               </span>
               <div className="flex gap-2">
-                <button
+                <Button type="button" size="sm" onClick={() => window.print()}>
+                  <Printer className="h-4 w-4" /> Print / Save PDF
+                </Button>
+                <Button
                   type="button"
-                  onClick={() => window.print()}
-                  className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-4 py-1.5 text-xs font-bold text-white"
-                >
-                  <Printer className="h-3.5 w-3.5" /> Print / Save PDF
-                </button>
-                <button
-                  type="button"
+                  variant="outline"
+                  size="sm"
                   onClick={() => setPrintingChallan(null)}
-                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
                 >
                   Close
-                </button>
+                </Button>
               </div>
             </div>
 
@@ -365,7 +390,7 @@ export function B2bClient({ businessId }: { businessId: string }) {
                 <h1 className="text-xl font-extrabold text-slate-900">
                   {printingChallan.business.name}
                 </h1>
-                <p className="text-xs text-slate-600">
+                <p className="text-sm text-slate-600">
                   {printingChallan.business.address || 'Bangladesh'} · {printingChallan.business.phone || ''}
                 </p>
               </div>
@@ -373,7 +398,7 @@ export function B2bClient({ businessId }: { businessId: string }) {
                 <p className="text-sm font-extrabold uppercase tracking-wider text-slate-900">
                   DELIVERY CHALLAN / B2B INVOICE
                 </p>
-                <p className="font-mono text-xs font-bold text-teal-700">
+                <p className="font-mono text-sm font-bold text-teal-700">
                   {printingChallan.challanNumber}
                 </p>
                 <p className="text-xs text-slate-500">
@@ -382,7 +407,7 @@ export function B2bClient({ businessId }: { businessId: string }) {
               </div>
             </div>
 
-            <div className="my-4 rounded-lg bg-slate-50 p-3 text-xs">
+            <div className="my-4 rounded-lg bg-slate-50 p-3 text-sm">
               <p className="font-bold text-slate-900">
                 Bill / Deliver To: {printingChallan.dealer.businessName} ({printingChallan.dealer.code})
               </p>
@@ -393,8 +418,8 @@ export function B2bClient({ businessId }: { businessId: string }) {
               </p>
             </div>
 
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-300 text-slate-600">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-slate-300 text-xs uppercase text-slate-600">
                 <tr>
                   <th className="py-2">SKU</th>
                   <th className="py-2">Description</th>
@@ -416,8 +441,8 @@ export function B2bClient({ businessId }: { businessId: string }) {
               </tbody>
             </table>
 
-            <div className="mt-4 flex justify-end border-t border-slate-300 pt-3 text-xs">
-              <div className="w-64 space-y-1">
+            <div className="mt-4 flex justify-end border-t border-slate-300 pt-3 text-sm">
+              <div className="w-72 space-y-1">
                 <div className="flex justify-between">
                   <span>Subtotal:</span>
                   <span className="font-mono">{formatBdt(printingChallan.subtotalPoisha)}</span>
@@ -426,7 +451,7 @@ export function B2bClient({ businessId }: { businessId: string }) {
                   <span>Discount:</span>
                   <span className="font-mono">−{formatBdt(printingChallan.discountPoisha)}</span>
                 </div>
-                <div className="flex justify-between border-t border-slate-300 pt-1 text-sm font-extrabold">
+                <div className="flex justify-between border-t border-slate-300 pt-1 text-base font-extrabold">
                   <span>Net Invoice Total:</span>
                   <span className="font-mono">{formatBdt(printingChallan.totalPoisha)}</span>
                 </div>
@@ -455,214 +480,47 @@ export function B2bClient({ businessId }: { businessId: string }) {
         {/* TAB 1: DELIVERY CHALLANS */}
         {tab === 'CHALLANS' && (
           <div className="space-y-6 print:hidden">
-            <form
-              onSubmit={handleCreateChallan}
-              className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs text-xs space-y-3"
-            >
-              <div className="flex items-center gap-2">
-                <FileText className="h-4 w-4 text-teal-600" />
-                <h3 className="text-sm font-bold text-slate-900">
-                  Issue New Wholesale Delivery Challan / B2B Credit Invoice
-                </h3>
-              </div>
-
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-                <label className="lg:col-span-2">
-                  <span className="mb-1 block font-semibold">B2B Dealer *</span>
-                  <select
-                    required
-                    value={selDealerId}
-                    onChange={(e) => setSelDealerId(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                  >
-                    <option value="">Select B2B Dealer...</option>
-                    {dealers.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.businessName} ({d.code}) · Due {formatBdt(d.outstandingReceivablePoisha)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  <span className="mb-1 block font-semibold">Due Date</span>
-                  <input
-                    type="date"
-                    value={dueDate}
-                    onChange={(e) => setDueDate(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                  />
-                </label>
-                <label>
-                  <span className="mb-1 block font-semibold">Advance Paid Now (৳)</span>
-                  <input
-                    type="number"
-                    min={0}
-                    value={advancePaidBdt}
-                    onChange={(e) => setAdvancePaidBdt(Number(e.target.value))}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                  />
-                </label>
-                <label>
-                  <span className="mb-1 block font-semibold">Discount (৳)</span>
-                  <input
-                    type="number"
-                    min={0}
-                    value={discountBdt}
-                    onChange={(e) => setDiscountBdt(Number(e.target.value))}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                  />
-                </label>
-              </div>
-
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-700">Challan Items (Leave Price blank to auto-apply Dealer Wholesale Rate)</span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setChallanItems((prev) => [
-                        ...prev,
-                        { variantId: '', quantity: 10, unitPriceBdt: '' },
-                      ])
-                    }
-                    className="inline-flex items-center gap-1 font-semibold text-teal-700"
-                  >
-                    <Plus className="h-3.5 w-3.5" /> Add SKU
-                  </button>
-                </div>
-                {challanItems.map((line, idx) => (
-                  <div key={idx} className="grid gap-2 sm:grid-cols-12">
-                    <select
-                      required
-                      value={line.variantId}
-                      onChange={(e) =>
-                        setChallanItems((prev) =>
-                          prev.map((l, i) => (i === idx ? { ...l, variantId: e.target.value } : l)),
-                        )
-                      }
-                      className="rounded border border-slate-300 px-2.5 py-1.5 sm:col-span-6"
-                    >
-                      <option value="">Select Product Variant...</option>
-                      {variants.map((v) => (
-                        <option key={v.id} value={v.id}>
-                          {v.productName} ({v.sku}) — Wholesale {formatBdt(v.wholesalePricePoisha)}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="number"
-                      min={1}
-                      value={line.quantity}
-                      onChange={(e) =>
-                        setChallanItems((prev) =>
-                          prev.map((l, i) => (i === idx ? { ...l, quantity: Number(e.target.value) } : l)),
-                        )
-                      }
-                      placeholder="Qty"
-                      className="rounded border border-slate-300 px-2.5 py-1.5 sm:col-span-2"
-                    />
-                    <input
-                      type="number"
-                      step="0.01"
-                      min={0}
-                      value={line.unitPriceBdt}
-                      onChange={(e) =>
-                        setChallanItems((prev) =>
-                          prev.map((l, i) => (i === idx ? { ...l, unitPriceBdt: e.target.value } : l)),
-                        )
-                      }
-                      placeholder="Auto wholesale ৳"
-                      className="rounded border border-slate-300 px-2.5 py-1.5 sm:col-span-3"
-                    />
-                    <div className="flex items-center justify-end sm:col-span-1">
-                      {challanItems.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setChallanItems((prev) => prev.filter((_, i) => i !== idx))
-                          }
-                          className="text-rose-500"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-                <div className="flex items-center gap-4">
-                  <select
-                    value={payAcct}
-                    onChange={(e) => setPayAcct(e.target.value)}
-                    className="rounded border border-slate-300 px-2.5 py-1.5"
-                  >
-                    <option value="1010">Advance via 1010 Bank</option>
-                    <option value="1000">Advance via 1000 Cash</option>
-                    <option value="1020">Advance via 1020 MFS</option>
-                  </select>
-                  <label className="flex items-center gap-1.5 text-slate-600">
-                    <input
-                      type="checkbox"
-                      checked={overrideCredit}
-                      onChange={(e) => setOverrideCredit(e.target.checked)}
-                    />
-                    <span>Override Credit Limit</span>
-                  </label>
-                </div>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="rounded-lg bg-teal-600 px-5 py-2 font-bold text-white hover:bg-teal-700"
-                >
-                  Issue Challan &amp; Deduct Stock
-                </button>
-              </div>
-            </form>
-
-            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-              <h3 className="mb-3 text-sm font-bold text-slate-900">Issued Delivery Challans</h3>
+            <div className="rounded-xl border border-border bg-card p-5 shadow-xs">
+              <h3 className="mb-3 text-base font-bold text-foreground">Issued Delivery Challans</h3>
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-200 text-slate-500">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-border text-xs uppercase text-muted-foreground">
                     <tr>
-                      <th className="py-2 pr-3">Challan # / Date</th>
-                      <th className="py-2 pr-3">Dealer</th>
-                      <th className="py-2 pr-3">Status</th>
-                      <th className="py-2 pr-3 text-right">Total</th>
-                      <th className="py-2 pr-3 text-right">Paid</th>
-                      <th className="py-2 text-right">Action</th>
+                      <th className="py-2.5 pr-3">Challan # / Date</th>
+                      <th className="py-2.5 pr-3">Dealer</th>
+                      <th className="py-2.5 pr-3">Status</th>
+                      <th className="py-2.5 pr-3 text-right">Total</th>
+                      <th className="py-2.5 pr-3 text-right">Paid</th>
+                      <th className="py-2.5 text-right">Action</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-border/70">
                     {challans.map((c) => (
-                      <tr key={c.id}>
-                        <td className="py-2.5 pr-3 font-mono">
-                          <div className="font-bold text-slate-900">{c.challanNumber}</div>
-                          <div className="text-[11px] text-slate-400">
+                      <tr key={c.id} className="hover:bg-muted/40">
+                        <td className="py-3 pr-3 font-mono">
+                          <div className="font-bold text-foreground">{c.challanNumber}</div>
+                          <div className="text-sm text-muted-foreground">
                             {new Date(c.challanDate).toLocaleDateString()}
                           </div>
                         </td>
-                        <td className="py-2.5 pr-3">
-                          <p className="font-bold text-slate-900">{c.dealer.businessName}</p>
-                          <p className="text-[11px] text-slate-500">{c.items.length} line(s)</p>
+                        <td className="py-3 pr-3">
+                          <p className="font-bold text-foreground">{c.dealer.businessName}</p>
+                          <p className="text-sm text-muted-foreground">{c.items.length} line(s)</p>
                         </td>
-                        <td className="py-2.5 pr-3">
-                          <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${c.status === 'PAID' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
-                            {c.status}
-                          </span>
+                        <td className="py-3 pr-3">
+                          <StatusBadge status={c.status} />
                         </td>
-                        <td className="py-2.5 pr-3 text-right font-mono font-bold">{formatBdt(c.totalPoisha)}</td>
-                        <td className="py-2.5 pr-3 text-right font-mono text-teal-700">{formatBdt(c.paidPoisha)}</td>
-                        <td className="py-2.5 text-right">
-                          <button
+                        <td className="py-3 pr-3 text-right font-mono font-bold">{formatBdt(c.totalPoisha)}</td>
+                        <td className="py-3 pr-3 text-right font-mono text-teal-700 dark:text-teal-400">{formatBdt(c.paidPoisha)}</td>
+                        <td className="py-3 text-right">
+                          <Button
                             type="button"
+                            variant="outline"
+                            size="xs"
                             onClick={() => setPrintingChallan(c)}
-                            className="inline-flex items-center gap-1 rounded border border-slate-300 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
                           >
-                            <Printer className="h-3 w-3" /> Print Challan
-                          </button>
+                            <Printer className="h-3.5 w-3.5" /> Print Challan
+                          </Button>
                         </td>
                       </tr>
                     ))}
@@ -675,102 +533,16 @@ export function B2bClient({ businessId }: { businessId: string }) {
 
         {/* TAB 2: DEALERS & CREDIT LIMITS */}
         {tab === 'DEALERS' && (
-          <div className="grid gap-6 lg:grid-cols-12 print:hidden">
-            <form
-              onSubmit={handleCreateDealer}
-              className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-4 text-xs space-y-3"
-            >
-              <div className="flex items-center gap-2">
-                <Handshake className="h-4 w-4 text-teal-600" />
-                <h3 className="text-sm font-bold text-slate-900">Register B2B Dealer</h3>
-              </div>
-              <input
-                required
-                value={businessName}
-                onChange={(e) => setBusinessName(e.target.value)}
-                placeholder="Dealer / Distributor Business Name *"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2"
-              />
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  value={contactName}
-                  onChange={(e) => setContactName(e.target.value)}
-                  placeholder="Contact Person"
-                  className="rounded-lg border border-slate-300 px-3 py-2"
-                />
-                <input
-                  required
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  placeholder="Phone *"
-                  className="rounded-lg border border-slate-300 px-3 py-2"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  value={district}
-                  onChange={(e) => setDistrict(e.target.value)}
-                  placeholder="District"
-                  className="rounded-lg border border-slate-300 px-3 py-2"
-                />
-                <input
-                  value={address}
-                  onChange={(e) => setAddress(e.target.value)}
-                  placeholder="Shop / Godown Address"
-                  className="rounded-lg border border-slate-300 px-3 py-2"
-                />
-              </div>
-              <div className="grid grid-cols-3 gap-2">
-                <label>
-                  <span className="mb-1 block font-semibold">Credit Cap (৳)</span>
-                  <input
-                    type="number"
-                    min={0}
-                    value={creditLimitBdt}
-                    onChange={(e) => setCreditLimitBdt(Number(e.target.value))}
-                    className="w-full rounded border border-slate-300 px-2 py-1.5"
-                  />
-                </label>
-                <label>
-                  <span className="mb-1 block font-semibold">Opening Due</span>
-                  <input
-                    type="number"
-                    min={0}
-                    value={openingBalanceBdt}
-                    onChange={(e) => setOpeningBalanceBdt(Number(e.target.value))}
-                    className="w-full rounded border border-slate-300 px-2 py-1.5"
-                  />
-                </label>
-                <label>
-                  <span className="mb-1 block font-semibold">Disc (%)</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={50}
-                    value={discountPct}
-                    onChange={(e) => setDiscountPct(Number(e.target.value))}
-                    className="w-full rounded border border-slate-300 px-2 py-1.5"
-                  />
-                </label>
-              </div>
-              <button
-                type="submit"
-                disabled={submitting}
-                className="w-full rounded-lg bg-slate-900 py-2 font-bold text-white hover:bg-slate-800"
-              >
-                Save B2B Dealer
-              </button>
-            </form>
-
-            <div className="space-y-4 lg:col-span-8">
+          <div className="space-y-4 print:hidden">
+            <div className="space-y-4">
               {collectDealer && (
                 <form
                   onSubmit={handleRecordCollection}
-                  className="flex flex-wrap items-center gap-2 rounded-xl border-2 border-teal-500 bg-teal-50/50 p-4 text-xs"
+                  className="flex flex-wrap items-center gap-2.5 rounded-xl border-2 border-teal-500 bg-teal-50/50 p-4 text-sm dark:bg-teal-950/30"
                 >
-                  <Wallet className="h-4 w-4 text-teal-700" />
-                  <span className="font-bold">Collect from {collectDealer.businessName}:</span>
-                  <input
+                  <Wallet className="h-5 w-5 text-teal-700 dark:text-teal-400" />
+                  <span className="font-bold text-foreground">Collect from {collectDealer.businessName}:</span>
+                  <Input
                     required
                     type="number"
                     min={1}
@@ -778,88 +550,88 @@ export function B2bClient({ businessId }: { businessId: string }) {
                     value={collectAmtBdt}
                     onChange={(e) => setCollectAmtBdt(e.target.value)}
                     placeholder="Amount (৳)"
-                    className="w-32 rounded border border-slate-300 bg-white px-2.5 py-1.5"
+                    className="h-9 w-36"
                   />
-                  <select
+                  <AppSelect
                     value={collectAcct}
-                    onChange={(e) => setCollectAcct(e.target.value)}
-                    className="rounded border border-slate-300 bg-white px-2 py-1.5"
-                  >
-                    <option value="1010">1010 Bank</option>
-                    <option value="1000">1000 Cash</option>
-                    <option value="1020">1020 MFS</option>
-                  </select>
-                  <input
+                    onValueChange={setCollectAcct}
+                    options={[
+                      { value: '1010', label: '1010 Bank' },
+                      { value: '1000', label: '1000 Cash' },
+                      { value: '1020', label: '1020 MFS' },
+                    ]}
+                    triggerClassName="w-36 h-9"
+                  />
+                  <Input
                     value={collectRef}
                     onChange={(e) => setCollectRef(e.target.value)}
                     placeholder="Cheque / Ref"
-                    className="w-32 rounded border border-slate-300 bg-white px-2.5 py-1.5"
+                    className="h-9 w-40"
                   />
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="rounded-lg bg-teal-600 px-4 py-1.5 font-bold text-white"
-                  >
+                  <Button type="submit" variant="brand" size="sm" disabled={submitting}>
                     Post Receipt
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="sm"
                     onClick={() => setCollectDealer(null)}
-                    className="text-slate-500"
                   >
                     Cancel
-                  </button>
+                  </Button>
                 </form>
               )}
 
-              <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-                <h3 className="mb-3 text-sm font-bold text-slate-900">B2B Dealer Accounts Receivable</h3>
+              <div className="rounded-xl border border-border bg-card p-5 shadow-xs">
+                <h3 className="mb-3 text-base font-bold text-foreground">B2B Dealer Accounts Receivable</h3>
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="border-b border-slate-200 text-slate-500">
+                  <table className="w-full text-left text-sm">
+                    <thead className="border-b border-border text-xs uppercase text-muted-foreground">
                       <tr>
-                        <th className="py-2 pr-3">Dealer</th>
-                        <th className="py-2 pr-3 text-right">Credit Limit</th>
-                        <th className="py-2 pr-3 text-right">Billed / Paid</th>
-                        <th className="py-2 pr-3 text-right">Receivable Due</th>
-                        <th className="py-2 text-right">Actions</th>
+                        <th className="py-2.5 pr-3">Dealer</th>
+                        <th className="py-2.5 pr-3 text-right">Credit Limit</th>
+                        <th className="py-2.5 pr-3 text-right">Billed / Paid</th>
+                        <th className="py-2.5 pr-3 text-right">Receivable Due</th>
+                        <th className="py-2.5 text-right">Actions</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100">
+                    <tbody className="divide-y divide-border/70">
                       {dealers.map((d) => (
-                        <tr key={d.id}>
-                          <td className="py-2.5 pr-3">
-                            <p className="font-bold text-slate-900">{d.businessName}</p>
-                            <p className="text-[11px] text-slate-500">
+                        <tr key={d.id} className="hover:bg-muted/40">
+                          <td className="py-3 pr-3">
+                            <p className="font-bold text-foreground">{d.businessName}</p>
+                            <p className="text-sm text-muted-foreground">
                               {d.code} · {d.phone} {d.district ? `· ${d.district}` : ''}
                             </p>
                           </td>
-                          <td className="py-2.5 pr-3 text-right font-mono">
+                          <td className="py-3 pr-3 text-right font-mono">
                             {BigInt(d.creditLimitPoisha) > 0n ? formatBdt(d.creditLimitPoisha) : 'Unlimited'}
                           </td>
-                          <td className="py-2.5 pr-3 text-right font-mono text-[11px] text-slate-600">
+                          <td className="py-3 pr-3 text-right font-mono text-sm text-muted-foreground">
                             <div>{formatBdt(d.totalBilledPoisha)}</div>
-                            <div className="text-teal-700">{formatBdt(d.totalCollectedPoisha)}</div>
+                            <div className="text-teal-700 dark:text-teal-400">{formatBdt(d.totalCollectedPoisha)}</div>
                           </td>
-                          <td className={`py-2.5 pr-3 text-right font-mono font-extrabold ${d.isOverCreditLimit ? 'text-rose-700' : 'text-slate-900'}`}>
+                          <td className={`py-3 pr-3 text-right font-mono font-extrabold ${d.isOverCreditLimit ? 'text-rose-700 dark:text-rose-400' : 'text-foreground'}`}>
                             {formatBdt(d.outstandingReceivablePoisha)}
                           </td>
-                          <td className="py-2.5 text-right">
+                          <td className="py-3 text-right">
                             <div className="inline-flex gap-1.5">
-                              <button
+                              <Button
                                 type="button"
+                                variant="brand"
+                                size="xs"
                                 onClick={() => setCollectDealer(d)}
-                                className="rounded bg-teal-600 px-2.5 py-1 text-[11px] font-semibold text-white"
                               >
                                 Collect
-                              </button>
-                              <button
+                              </Button>
+                              <Button
                                 type="button"
+                                variant="outline"
+                                size="xs"
                                 onClick={() => openLedger(d.id)}
-                                className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 text-[11px] font-semibold text-slate-700"
                               >
-                                <BookOpen className="h-3 w-3" /> Statement
-                              </button>
+                                <BookOpen className="h-3.5 w-3.5" /> Statement
+                              </Button>
                             </div>
                           </td>
                         </tr>
@@ -874,52 +646,52 @@ export function B2bClient({ businessId }: { businessId: string }) {
 
         {/* TAB 3: DEALER STATEMENT OF ACCOUNT */}
         {tab === 'LEDGER' && (
-          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs print:hidden">
+          <div className="rounded-xl border border-border bg-card p-5 shadow-xs print:hidden">
             {!activeLedger ? (
-              <p className="py-8 text-center text-xs text-slate-400">
+              <p className="py-8 text-center text-sm text-muted-foreground">
                 Select a dealer from the Dealers tab and click &ldquo;Statement&rdquo; to view their running credit ledger.
               </p>
             ) : (
               <>
-                <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
                   <div>
-                    <h3 className="text-sm font-extrabold text-slate-900">
+                    <h3 className="text-base font-extrabold text-foreground">
                       Statement of Account — {activeLedger.dealer.businessName} ({activeLedger.dealer.code})
                     </h3>
-                    <p className="text-xs text-slate-500">
+                    <p className="text-sm text-muted-foreground">
                       Opening Balance: {formatBdt(activeLedger.openingBalancePoisha)}
                     </p>
                   </div>
-                  <span className="rounded-full bg-slate-900 px-3 py-1 font-mono text-xs font-bold text-white">
+                  <Badge className="px-3 py-1 font-mono text-sm font-bold">
                     Closing Receivable: {formatBdt(activeLedger.closingBalancePoisha)}
-                  </span>
+                  </Badge>
                 </div>
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-200 text-slate-500">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-border text-xs uppercase text-muted-foreground">
                     <tr>
-                      <th className="py-2 pr-3">Date</th>
-                      <th className="py-2 pr-3">Ref</th>
-                      <th className="py-2 pr-3">Description</th>
-                      <th className="py-2 pr-3 text-right">Billed (Dr)</th>
-                      <th className="py-2 pr-3 text-right">Paid (Cr)</th>
-                      <th className="py-2 text-right">Running Due</th>
+                      <th className="py-2.5 pr-3">Date</th>
+                      <th className="py-2.5 pr-3">Ref</th>
+                      <th className="py-2.5 pr-3">Description</th>
+                      <th className="py-2.5 pr-3 text-right">Billed (Dr)</th>
+                      <th className="py-2.5 pr-3 text-right">Paid (Cr)</th>
+                      <th className="py-2.5 text-right">Running Due</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-border/70">
                     {activeLedger.rows.map((r) => (
                       <tr key={r.id}>
-                        <td className="py-2 pr-3 font-mono text-slate-500">
+                        <td className="py-2.5 pr-3 font-mono text-muted-foreground">
                           {new Date(r.date).toLocaleDateString()}
                         </td>
-                        <td className="py-2 pr-3 font-mono font-bold">{r.reference}</td>
-                        <td className="py-2 pr-3">{r.description}</td>
-                        <td className="py-2 pr-3 text-right font-mono text-slate-900">
+                        <td className="py-2.5 pr-3 font-mono font-bold">{r.reference}</td>
+                        <td className="py-2.5 pr-3">{r.description}</td>
+                        <td className="py-2.5 pr-3 text-right font-mono text-foreground">
                           {BigInt(r.debitPoisha) > 0n ? formatBdt(r.debitPoisha) : '—'}
                         </td>
-                        <td className="py-2 pr-3 text-right font-mono text-teal-700">
+                        <td className="py-2.5 pr-3 text-right font-mono text-teal-700 dark:text-teal-400">
                           {BigInt(r.creditPoisha) > 0n ? formatBdt(r.creditPoisha) : '—'}
                         </td>
-                        <td className="py-2 text-right font-mono font-bold">
+                        <td className="py-2.5 text-right font-mono font-bold">
                           {formatBdt(r.runningBalancePoisha)}
                         </td>
                       </tr>
@@ -931,6 +703,258 @@ export function B2bClient({ businessId }: { businessId: string }) {
           </div>
         )}
       </div>
+
+      {/* SlideOver 1: Issue Delivery Challan */}
+      <SlideOver
+        open={challanDrawerOpen}
+        onClose={() => setChallanDrawerOpen(false)}
+        title="Issue Wholesale Delivery Challan"
+        subtitle="Deducts FEFO/FIFO stock and posts B2B Receivable (Dr 1110)."
+        width="2xl"
+      >
+        <form onSubmit={handleCreateChallan} className="space-y-4 text-sm">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="sm:col-span-2">
+              <Label className="mb-1.5 flex items-center gap-1.5">
+                <FileText className="h-4 w-4 text-teal-600" />
+                B2B Dealer *
+              </Label>
+              <AppSelect
+                value={selDealerId}
+                onValueChange={setSelDealerId}
+                options={[
+                  { value: '', label: 'Select B2B Dealer...' },
+                  ...dealers.map((d) => ({
+                    value: d.id,
+                    label: `${d.businessName} (${d.code}) · Due ${formatBdt(d.outstandingReceivablePoisha)}`,
+                  })),
+                ]}
+              />
+            </div>
+            <div>
+              <Label className="mb-1.5 block">Due Date</Label>
+              <Input
+                type="date"
+                value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)}
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label className="mb-1.5 block">Advance (৳)</Label>
+                <Input
+                  type="number"
+                  min={0}
+                  value={advancePaidBdt}
+                  onChange={(e) => setAdvancePaidBdt(Number(e.target.value))}
+                />
+              </div>
+              <div>
+                <Label className="mb-1.5 block">Discount (৳)</Label>
+                <Input
+                  type="number"
+                  min={0}
+                  value={discountBdt}
+                  onChange={(e) => setDiscountBdt(Number(e.target.value))}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-foreground">
+                Challan Items (Blank price auto-applies Wholesale Rate)
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  setChallanItems((prev) => [
+                    ...prev,
+                    { variantId: '', quantity: 10, unitPriceBdt: '' },
+                  ])
+                }
+              >
+                <Plus className="h-3.5 w-3.5" /> Add SKU
+              </Button>
+            </div>
+            {challanItems.map((line, idx) => (
+              <div key={idx} className="grid items-center gap-2 sm:grid-cols-12">
+                <div className="sm:col-span-6">
+                  <AppSelect
+                    value={line.variantId}
+                    onValueChange={(val) =>
+                      setChallanItems((prev) =>
+                        prev.map((l, i) => (i === idx ? { ...l, variantId: val } : l)),
+                      )
+                    }
+                    options={[
+                      { value: '', label: 'Select Product Variant...' },
+                      ...variants.map((v) => ({
+                        value: v.id,
+                        label: `${v.productName} (${v.sku}) — ${formatBdt(v.wholesalePricePoisha)}`,
+                      })),
+                    ]}
+                  />
+                </div>
+                <Input
+                  type="number"
+                  min={1}
+                  value={line.quantity}
+                  onChange={(e) =>
+                    setChallanItems((prev) =>
+                      prev.map((l, i) => (i === idx ? { ...l, quantity: Number(e.target.value) } : l)),
+                    )
+                  }
+                  placeholder="Qty"
+                  className="sm:col-span-2"
+                />
+                <Input
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  value={line.unitPriceBdt}
+                  onChange={(e) =>
+                    setChallanItems((prev) =>
+                      prev.map((l, i) => (i === idx ? { ...l, unitPriceBdt: e.target.value } : l)),
+                    )
+                  }
+                  placeholder="Auto ৳"
+                  className="sm:col-span-3"
+                />
+                <div className="flex items-center justify-end sm:col-span-1">
+                  {challanItems.length > 1 && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      onClick={() =>
+                        setChallanItems((prev) => prev.filter((_, i) => i !== idx))
+                      }
+                      className="text-rose-500 hover:bg-rose-50 hover:text-rose-700"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+            <div className="flex flex-wrap items-center gap-3">
+              <AppSelect
+                value={payAcct}
+                onValueChange={setPayAcct}
+                options={[
+                  { value: '1010', label: 'Advance via 1010 Bank' },
+                  { value: '1000', label: 'Advance via 1000 Cash' },
+                  { value: '1020', label: 'Advance via 1020 MFS' },
+                ]}
+                triggerClassName="w-52"
+              />
+              <label className="flex cursor-pointer items-center gap-2 text-muted-foreground">
+                <Checkbox
+                  checked={overrideCredit}
+                  onCheckedChange={(checked) => setOverrideCredit(checked === true)}
+                />
+                <span>Override Credit Limit</span>
+              </label>
+            </div>
+            <div className="flex gap-2">
+              <Button type="button" variant="outline" onClick={() => setChallanDrawerOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="brand" disabled={submitting}>
+                Issue Challan &amp; Deduct Stock
+              </Button>
+            </div>
+          </div>
+        </form>
+      </SlideOver>
+
+      {/* SlideOver 2: Register B2B Dealer */}
+      <SlideOver
+        open={dealerDrawerOpen}
+        onClose={() => setDealerDrawerOpen(false)}
+        title="Register B2B Dealer"
+        subtitle="Set custom wholesale credit cap, discount percentage, and opening due."
+        width="md"
+      >
+        <form onSubmit={handleCreateDealer} className="space-y-4 text-sm">
+          <Input
+            required
+            value={businessName}
+            onChange={(e) => setBusinessName(e.target.value)}
+            placeholder="Dealer / Distributor Business Name *"
+          />
+          <div className="grid grid-cols-2 gap-3">
+            <Input
+              value={contactName}
+              onChange={(e) => setContactName(e.target.value)}
+              placeholder="Contact Person"
+            />
+            <Input
+              required
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="Phone *"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <Input
+              value={district}
+              onChange={(e) => setDistrict(e.target.value)}
+              placeholder="District"
+            />
+            <Input
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+              placeholder="Shop / Godown Address"
+            />
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <Label className="mb-1.5 block text-xs">Credit Cap (৳)</Label>
+              <Input
+                type="number"
+                min={0}
+                value={creditLimitBdt}
+                onChange={(e) => setCreditLimitBdt(Number(e.target.value))}
+              />
+            </div>
+            <div>
+              <Label className="mb-1.5 block text-xs">Opening Due</Label>
+              <Input
+                type="number"
+                min={0}
+                value={openingBalanceBdt}
+                onChange={(e) => setOpeningBalanceBdt(Number(e.target.value))}
+              />
+            </div>
+            <div>
+              <Label className="mb-1.5 block text-xs">Disc (%)</Label>
+              <Input
+                type="number"
+                min={0}
+                max={50}
+                value={discountPct}
+                onChange={(e) => setDiscountPct(Number(e.target.value))}
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setDealerDrawerOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="brand" disabled={submitting}>
+              {submitting ? 'Saving...' : 'Save B2B Dealer'}
+            </Button>
+          </div>
+        </form>
+      </SlideOver>
     </AppShell>
   );
 }

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { Suspense } from 'react';
 import { BusinessWorkspaceClient } from './BusinessWorkspaceClient';
 
 export default async function BusinessWorkspacePage({
@@ -7,5 +7,9 @@ export default async function BusinessWorkspacePage({
   params: Promise<{ businessId: string }>;
 }) {
   const { businessId } = await params;
-  return <BusinessWorkspaceClient businessId={businessId} />;
+  return (
+    <Suspense fallback={<div className="p-8 text-sm text-muted-foreground">Loading business workspace...</div>}>
+      <BusinessWorkspaceClient businessId={businessId} />
+    </Suspense>
+  );
 }

@@ -18,8 +18,14 @@ import { toast } from 'sonner';
 import { formatBdt, poishaToBdt } from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
 import {
+  AppSelect,
+  Badge,
+  Button,
+  Checkbox,
   EmptyState,
+  Input,
   KpiCard,
+  Label,
   Modal,
   PageHeader,
   SlideOver,
@@ -342,8 +348,9 @@ export function CatalogClient({ businessId }: { businessId: string }) {
           subtitle="Manage SKUs, barcodes, online/POS/wholesale pricing tiers, virtual combos & low-stock alerts"
           actions={
             <>
-              <button
+              <Button
                 type="button"
+                variant="outline"
                 onClick={() =>
                   exportToCsv(
                     'catalog-skus.csv',
@@ -361,17 +368,12 @@ export function CatalogClient({ businessId }: { businessId: string }) {
                     ]),
                   )
                 }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                <Download className="h-3.5 w-3.5" /> Export CSV
-              </button>
-              <button
-                type="button"
-                onClick={openCreateDrawer}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-700"
-              >
+                <Download className="h-4 w-4" /> Export CSV
+              </Button>
+              <Button type="button" variant="brand" onClick={openCreateDrawer}>
                 <PlusCircle className="h-4 w-4" /> Add Product / Combo
-              </button>
+              </Button>
             </>
           }
         />
@@ -390,58 +392,57 @@ export function CatalogClient({ businessId }: { businessId: string }) {
         </div>
 
         {/* Filter Bar */}
-        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-3">
-          <div className="relative min-w-[220px] flex-1">
-            <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
-            <input
+        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card p-3.5 shadow-xs">
+          <div className="relative min-w-[240px] flex-1">
+            <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
+            <Input
               value={search}
               onChange={(e) => {
                 setSearch(e.target.value);
                 load(e.target.value);
               }}
               placeholder="Search SKU, barcode, or product name..."
-              className="w-full rounded-lg border border-slate-300 py-1.5 pl-8 pr-3 text-xs focus:border-teal-600 focus:outline-none"
+              className="pl-9"
             />
           </div>
-          <select
+          <AppSelect
             value={categoryFilter}
-            onChange={(e) => setCategoryFilter(e.target.value)}
-            className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium"
-          >
-            {categories.map((c) => (
-              <option key={c} value={c}>
-                {c === 'ALL' ? 'All Categories' : c}
-              </option>
-            ))}
-          </select>
-          <select
+            onValueChange={setCategoryFilter}
+            options={categories.map((c) => ({
+              value: c,
+              label: c === 'ALL' ? 'All Categories' : c,
+            }))}
+            triggerClassName="w-48"
+          />
+          <AppSelect
             value={modeFilter}
-            onChange={(e) => setModeFilter(e.target.value)}
-            className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium"
-          >
-            <option value="ALL">All Modes</option>
-            <option value="PURCHASED">Purchased</option>
-            <option value="MANUFACTURED">Manufactured (BOM)</option>
-            <option value="MAKE_TO_ORDER">Custom MTO</option>
-            <option value="HYBRID">Hybrid</option>
-            <option value="SERVICE">Service</option>
-          </select>
+            onValueChange={setModeFilter}
+            options={[
+              { value: 'ALL', label: 'All Modes' },
+              { value: 'PURCHASED', label: 'Purchased' },
+              { value: 'MANUFACTURED', label: 'Manufactured (BOM)' },
+              { value: 'MAKE_TO_ORDER', label: 'Custom MTO' },
+              { value: 'HYBRID', label: 'Hybrid' },
+              { value: 'SERVICE', label: 'Service' },
+            ]}
+            triggerClassName="w-52"
+          />
         </div>
 
         {/* Full-Width Catalog Table */}
-        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
-          <table className="w-full text-left text-xs">
-            <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
+        <div className="overflow-x-auto rounded-xl border border-border bg-card shadow-xs">
+          <table className="w-full text-left text-sm">
+            <thead className="border-b border-border bg-muted/60 text-xs uppercase text-muted-foreground">
               <tr>
-                <th className="px-4 py-2.5 font-semibold">Product / Variant</th>
-                <th className="px-4 py-2.5 font-semibold">SKU &amp; Barcode</th>
-                <th className="px-4 py-2.5 font-semibold">Mode</th>
-                <th className="px-4 py-2.5 text-right font-semibold">Online / POS / Cost</th>
-                <th className="px-4 py-2.5 text-right font-semibold">Available</th>
-                <th className="px-4 py-2.5 text-right font-semibold">Actions</th>
+                <th className="px-4 py-3 font-semibold">Product / Variant</th>
+                <th className="px-4 py-3 font-semibold">SKU &amp; Barcode</th>
+                <th className="px-4 py-3 font-semibold">Mode</th>
+                <th className="px-4 py-3 text-right font-semibold">Online / POS / Cost</th>
+                <th className="px-4 py-3 text-right font-semibold">Available</th>
+                <th className="px-4 py-3 text-right font-semibold">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="divide-y divide-border/70">
               {flatRows.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="p-6">
@@ -450,32 +451,28 @@ export function CatalogClient({ businessId }: { businessId: string }) {
                       title="No catalog items found"
                       description="Add your first product, apparel variant, food SKU, MTO service, or combo bundle."
                       action={
-                        <button
-                          type="button"
-                          onClick={openCreateDrawer}
-                          className="rounded-lg bg-teal-600 px-4 py-2 text-xs font-semibold text-white"
-                        >
+                        <Button type="button" variant="brand" onClick={openCreateDrawer}>
                           Add First Product
-                        </button>
+                        </Button>
                       }
                     />
                   </td>
                 </tr>
               ) : (
                 flatRows.map(({ product: p, variant: v }) => (
-                  <tr key={v.id} className="hover:bg-slate-50/70">
-                    <td className="px-4 py-3">
+                  <tr key={v.id} className="transition-colors hover:bg-muted/40">
+                    <td className="px-4 py-3.5">
                       <div className="flex items-center gap-3">
                         {p.imageUrl && (
                           <img
                             src={p.imageUrl}
                             alt={p.name}
-                            className="h-9 w-9 rounded-lg border border-slate-200 object-cover"
+                            className="h-10 w-10 rounded-lg border border-border object-cover"
                           />
                         )}
                         <div>
-                          <p className="font-bold text-slate-900">{p.name}</p>
-                          <p className="text-[11px] text-slate-500">
+                          <p className="font-bold text-foreground">{p.name}</p>
+                          <p className="text-sm text-muted-foreground">
                             {v.variantName}
                             {p.category ? ` · ${p.category}` : ''}
                             {p.isBundle ? ' · COMBO' : ''}
@@ -484,76 +481,74 @@ export function CatalogClient({ businessId }: { businessId: string }) {
                         </div>
                       </div>
                     </td>
-                    <td className="px-4 py-3 font-mono">
-                      <p className="font-bold text-slate-800">{v.sku}</p>
+                    <td className="px-4 py-3.5 font-mono">
+                      <p className="font-bold text-foreground">{v.sku}</p>
                       {v.barcode && (
-                        <p className="text-[10px] text-slate-400">BC: {v.barcode}</p>
+                        <p className="text-xs text-muted-foreground">BC: {v.barcode}</p>
                       )}
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="px-4 py-3.5">
                       <StatusBadge status={p.sourcingMode} />
                     </td>
-                    <td className="px-4 py-3 text-right font-mono tabular-nums">
-                      <p className="font-bold text-slate-900">
+                    <td className="px-4 py-3.5 text-right font-mono tabular-nums">
+                      <p className="font-bold text-foreground">
                         {formatBdt(v.retailPricePoisha)}{' '}
-                        <span className="text-[10px] font-normal text-slate-500">
+                        <span className="text-xs font-normal text-muted-foreground">
                           (POS {formatBdt(v.posPricePoisha)})
                         </span>
                       </p>
-                      <p className="text-[11px] text-slate-500">
+                      <p className="text-sm text-muted-foreground">
                         Est Cost: {formatBdt(v.defaultCostPoisha)}
                       </p>
                     </td>
-                    <td className="px-4 py-3 text-right">
-                      <span
-                        className={`rounded-full px-2.5 py-0.5 font-mono font-bold ${
-                          v.stockSummary.isLowStock
-                            ? 'bg-rose-100 text-rose-700'
-                            : 'bg-teal-50 text-teal-800'
-                        }`}
-                      >
+                    <td className="px-4 py-3.5 text-right">
+                      <Badge variant={v.stockSummary.isLowStock ? 'destructive' : 'success'} className="font-mono font-bold">
                         {v.stockSummary.quantityAvailable}
-                      </span>
+                      </Badge>
                       {v.stockSummary.quantityAllocated > 0 && (
-                        <span className="mt-0.5 block text-[10px] text-amber-700">
+                        <span className="mt-1 block text-xs font-medium text-amber-700 dark:text-amber-400">
                           {v.stockSummary.quantityAllocated} reserved
                         </span>
                       )}
                     </td>
-                    <td className="px-4 py-3 text-right">
-                      <div className="flex justify-end gap-1">
-                        <button
+                    <td className="px-4 py-3.5 text-right">
+                      <div className="flex justify-end gap-1.5">
+                        <Button
                           type="button"
+                          variant="outline"
+                          size="sm"
                           onClick={() => openEditVariantModal(p, v)}
-                          className="rounded border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
                           title="Edit Variant Price / Cost"
                         >
                           Price
-                        </button>
-                        <button
+                        </Button>
+                        <Button
                           type="button"
+                          variant="outline"
+                          size="sm"
                           onClick={() => openAddVariantModal(p)}
-                          className="rounded border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
                           title="Add Variant"
                         >
                           +Var
-                        </button>
-                        <button
+                        </Button>
+                        <Button
                           type="button"
+                          variant="outline"
+                          size="icon-sm"
                           onClick={() => openEditProductDrawer(p)}
-                          className="rounded border border-slate-200 p-1 text-slate-600 hover:bg-slate-100"
                           title="Edit Product Metadata"
                         >
-                          <Edit3 className="h-3.5 w-3.5" />
-                        </button>
-                        <button
+                          <Edit3 className="h-4 w-4" />
+                        </Button>
+                        <Button
                           type="button"
+                          variant="outline"
+                          size="icon-sm"
                           onClick={() => setLabelTarget({ productName: p.name, variant: v })}
-                          className="rounded border border-slate-200 p-1 text-slate-600 hover:bg-slate-100"
                           title="Print Barcode / Shelf Label"
                         >
-                          <Printer className="h-3.5 w-3.5" />
-                        </button>
+                          <Printer className="h-4 w-4" />
+                        </Button>
                       </div>
                     </td>
                   </tr>
@@ -572,213 +567,207 @@ export function CatalogClient({ businessId }: { businessId: string }) {
         subtitle="Bangla and English names supported across invoices and thermal labels"
         width="lg"
       >
-        <form onSubmit={handleSaveProduct} className="space-y-3 text-xs">
-          <label className="block">
-            <span className="mb-1 block font-semibold text-slate-700">Product Name *</span>
-            <input
+        <form onSubmit={handleSaveProduct} className="space-y-4 text-sm">
+          <div>
+            <Label className="mb-1.5 block">Product Name *</Label>
+            <Input
               required
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="e.g., Smart Nirani / প্রিমিয়াম পাঞ্জাবি"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
             />
-          </label>
-
-          <div className="grid grid-cols-2 gap-3">
-            <label className="block">
-              <span className="mb-1 block font-semibold text-slate-700">Category</span>
-              <input
-                value={category}
-                onChange={(e) => setCategory(e.target.value)}
-                placeholder="Agro / Apparel / Food"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2"
-              />
-            </label>
-            <label className="block">
-              <span className="mb-1 block font-semibold text-slate-700">Sourcing Mode</span>
-              <select
-                value={sourcingMode}
-                onChange={(e) => setSourcingMode(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2"
-              >
-                <option value="PURCHASED">Purchased</option>
-                <option value="MANUFACTURED">Manufactured (BOM)</option>
-                <option value="HYBRID">Hybrid</option>
-                <option value="MAKE_TO_ORDER">Custom MTO</option>
-                <option value="SERVICE">Service (No Stock)</option>
-              </select>
-            </label>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
-            <label className="block">
-              <span className="mb-1 block font-semibold text-slate-700">Low Stock Alert Threshold</span>
-              <input
+            <div>
+              <Label className="mb-1.5 block">Category</Label>
+              <Input
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                placeholder="Agro / Apparel / Food"
+              />
+            </div>
+            <div>
+              <Label className="mb-1.5 block">Sourcing Mode</Label>
+              <AppSelect
+                value={sourcingMode}
+                onValueChange={setSourcingMode}
+                options={[
+                  { value: 'PURCHASED', label: 'Purchased' },
+                  { value: 'MANUFACTURED', label: 'Manufactured (BOM)' },
+                  { value: 'HYBRID', label: 'Hybrid' },
+                  { value: 'MAKE_TO_ORDER', label: 'Custom MTO' },
+                  { value: 'SERVICE', label: 'Service (No Stock)' },
+                ]}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label className="mb-1.5 block">Low Stock Alert Threshold</Label>
+              <Input
                 type="number"
                 min={0}
                 value={lowStockAlertAt}
                 onChange={(e) => setLowStockAlertAt(Number(e.target.value))}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
+                className="font-mono"
               />
-            </label>
-            <label className="block">
-              <span className="mb-1 block font-semibold text-slate-700">Image URL (Optional)</span>
-              <input
+            </div>
+            <div>
+              <Label className="mb-1.5 block">Image URL (Optional)</Label>
+              <Input
                 value={imageUrl}
                 onChange={(e) => setImageUrl(e.target.value)}
                 placeholder="https://..."
-                className="w-full rounded-lg border border-slate-300 px-3 py-2"
               />
-            </label>
+            </div>
           </div>
 
           {!editingProduct && (
             <>
-              <div className="grid grid-cols-2 gap-3 border-t border-slate-200 pt-3">
-                <label className="block">
-                  <span className="mb-1 block font-semibold text-slate-700">Initial SKU *</span>
-                  <input
+              <div className="grid grid-cols-2 gap-3 border-t border-border pt-4">
+                <div>
+                  <Label className="mb-1.5 block">Initial SKU *</Label>
+                  <Input
                     required
                     value={sku}
                     onChange={(e) => setSku(e.target.value.toUpperCase())}
                     placeholder="KHM-NIR-01"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono uppercase"
+                    className="font-mono uppercase"
                   />
-                </label>
-                <label className="block">
-                  <span className="mb-1 block font-semibold text-slate-700">Variant Label</span>
-                  <input
+                </div>
+                <div>
+                  <Label className="mb-1.5 block">Variant Label</Label>
+                  <Input
                     value={variantName}
                     onChange={(e) => setVariantName(e.target.value)}
                     placeholder="Standard / M-Blue"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
                   />
-                </label>
+                </div>
               </div>
 
-              <div className="grid grid-cols-4 gap-2">
-                <label className="block">
-                  <span className="mb-1 block font-semibold text-slate-700">Online (৳)*</span>
-                  <input
+              <div className="grid grid-cols-4 gap-2.5">
+                <div>
+                  <Label className="mb-1.5 block">Online (৳)*</Label>
+                  <Input
                     type="number"
                     min={0}
                     required
                     value={retailPriceBdt}
                     onChange={(e) => setRetailPriceBdt(Number(e.target.value))}
-                    className="w-full rounded-lg border border-slate-300 px-2 py-2 font-mono"
+                    className="font-mono"
                   />
-                </label>
-                <label className="block">
-                  <span className="mb-1 block font-semibold text-slate-700">POS (৳)</span>
-                  <input
+                </div>
+                <div>
+                  <Label className="mb-1.5 block">POS (৳)</Label>
+                  <Input
                     type="number"
                     min={0}
                     value={posPriceBdt}
                     onChange={(e) => setPosPriceBdt(Number(e.target.value))}
-                    className="w-full rounded-lg border border-slate-300 px-2 py-2 font-mono"
+                    className="font-mono"
                   />
-                </label>
-                <label className="block">
-                  <span className="mb-1 block font-semibold text-slate-700">B2B (৳)</span>
-                  <input
+                </div>
+                <div>
+                  <Label className="mb-1.5 block">B2B (৳)</Label>
+                  <Input
                     type="number"
                     min={0}
                     value={wholesalePriceBdt}
                     onChange={(e) => setWholesalePriceBdt(Number(e.target.value))}
-                    className="w-full rounded-lg border border-slate-300 px-2 py-2 font-mono"
+                    className="font-mono"
                   />
-                </label>
-                <label className="block">
-                  <span className="mb-1 block font-semibold text-slate-700">Cost (৳)</span>
-                  <input
+                </div>
+                <div>
+                  <Label className="mb-1.5 block">Cost (৳)</Label>
+                  <Input
                     type="number"
                     min={0}
                     value={defaultCostBdt}
                     onChange={(e) => setDefaultCostBdt(Number(e.target.value))}
-                    className="w-full rounded-lg border border-slate-300 px-2 py-2 font-mono"
+                    className="font-mono"
                   />
-                </label>
+                </div>
               </div>
 
-              <label className="block">
-                <span className="mb-1 block font-semibold text-slate-700">Barcode (Optional)</span>
-                <input
+              <div>
+                <Label className="mb-1.5 block">Barcode (Optional)</Label>
+                <Input
                   value={barcode}
                   onChange={(e) => setBarcode(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
+                  className="font-mono"
                 />
-              </label>
+              </div>
             </>
           )}
 
-          <div className="flex flex-wrap gap-4 pt-1">
+          <div className="flex flex-wrap gap-5 pt-1">
             {!editingProduct && (
-              <label className="flex items-center gap-2 font-semibold text-slate-700">
-                <input
-                  type="checkbox"
+              <label className="flex cursor-pointer items-center gap-2.5 font-semibold text-foreground">
+                <Checkbox
                   checked={isBundle}
-                  onChange={(e) => {
-                    setIsBundle(e.target.checked);
-                    if (e.target.checked && bundleComponents.length === 0) {
+                  onCheckedChange={(checked) => {
+                    const next = checked === true;
+                    setIsBundle(next);
+                    if (next && bundleComponents.length === 0) {
                       setBundleComponents([
                         { componentVariantId: nonBundleVariants[0]?.id || '', quantity: 1 },
                       ]);
                     }
                   }}
-                  className="h-4 w-4 accent-teal-600"
                 />
                 Virtual Bundle / Combo
               </label>
             )}
-            <label className="flex items-center gap-2 font-semibold text-slate-700">
-              <input
-                type="checkbox"
+            <label className="flex cursor-pointer items-center gap-2.5 font-semibold text-foreground">
+              <Checkbox
                 checked={trackExpiry}
-                onChange={(e) => setTrackExpiry(e.target.checked)}
-                className="h-4 w-4 accent-teal-600"
+                onCheckedChange={(checked) => setTrackExpiry(checked === true)}
               />
               Track FEFO Expiry
             </label>
           </div>
 
           {!editingProduct && isBundle && (
-            <div className="space-y-2 rounded-lg border border-teal-200 bg-teal-50/70 p-3">
+            <div className="space-y-3 rounded-lg border border-teal-200 bg-teal-50/70 p-3.5 dark:border-teal-800 dark:bg-teal-950/30">
               <div className="flex items-center justify-between">
-                <span className="font-bold text-teal-900">Combo Components (Auto-Exploded)</span>
-                <button
+                <span className="font-bold text-teal-900 dark:text-teal-200">
+                  Combo Components (Auto-Exploded)
+                </span>
+                <Button
                   type="button"
+                  size="sm"
+                  variant="brand"
                   onClick={() =>
                     setBundleComponents((prev) => [
                       ...prev,
                       { componentVariantId: nonBundleVariants[0]?.id || '', quantity: 1 },
                     ])
                   }
-                  className="inline-flex items-center gap-1 rounded bg-teal-700 px-2 py-1 text-[10px] font-bold text-white"
                 >
-                  <Plus className="h-3 w-3" /> Add Component
-                </button>
+                  <Plus className="h-3.5 w-3.5" /> Add Component
+                </Button>
               </div>
               {bundleComponents.map((comp, idx) => (
-                <div key={idx} className="grid grid-cols-12 gap-2">
-                  <select
-                    value={comp.componentVariantId}
-                    onChange={(e) =>
-                      setBundleComponents((prev) =>
-                        prev.map((c, cIdx) =>
-                          cIdx === idx ? { ...c, componentVariantId: e.target.value } : c,
-                        ),
-                      )
-                    }
-                    className="col-span-8 rounded border border-teal-300 bg-white px-2 py-1.5"
-                  >
-                    <option value="">Select component SKU...</option>
-                    {nonBundleVariants.map((nv) => (
-                      <option key={nv.id} value={nv.id}>
-                        {nv.label}
-                      </option>
-                    ))}
-                  </select>
-                  <input
+                <div key={idx} className="grid grid-cols-12 items-center gap-2">
+                  <div className="col-span-8">
+                    <AppSelect
+                      value={comp.componentVariantId}
+                      onValueChange={(val) =>
+                        setBundleComponents((prev) =>
+                          prev.map((c, cIdx) =>
+                            cIdx === idx ? { ...c, componentVariantId: val } : c,
+                          ),
+                        )
+                      }
+                      options={[
+                        { value: '', label: 'Select component SKU...' },
+                        ...nonBundleVariants.map((nv) => ({ value: nv.id, label: nv.label })),
+                      ]}
+                    />
+                  </div>
+                  <Input
                     type="number"
                     min={1}
                     value={comp.quantity}
@@ -789,37 +778,31 @@ export function CatalogClient({ businessId }: { businessId: string }) {
                         ),
                       )
                     }
-                    className="col-span-3 rounded border border-teal-300 bg-white px-2 py-1.5 font-mono"
+                    className="col-span-3 font-mono"
                   />
-                  <button
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="icon-sm"
                     onClick={() =>
                       setBundleComponents((prev) => prev.filter((_, cIdx) => cIdx !== idx))
                     }
-                    className="col-span-1 flex items-center justify-center text-rose-600"
+                    className="col-span-1 text-rose-600 hover:bg-rose-50 hover:text-rose-700"
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                    <Trash2 className="h-4 w-4" />
+                  </Button>
                 </div>
               ))}
             </div>
           )}
 
           <div className="flex justify-end gap-2 pt-3">
-            <button
-              type="button"
-              onClick={() => setDrawerOpen(false)}
-              className="rounded-lg border border-slate-300 px-4 py-2 font-semibold"
-            >
+            <Button type="button" variant="outline" onClick={() => setDrawerOpen(false)}>
               Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={submitting}
-              className="rounded-lg bg-slate-900 px-5 py-2 font-semibold text-white hover:bg-slate-800"
-            >
+            </Button>
+            <Button type="submit" disabled={submitting}>
               {submitting ? 'Saving...' : editingProduct ? 'Update Product' : 'Save Product & SKU'}
-            </button>
+            </Button>
           </div>
         </form>
       </SlideOver>
@@ -838,94 +821,85 @@ export function CatalogClient({ businessId }: { businessId: string }) {
         }
         size="md"
       >
-        <form onSubmit={handleSaveVariant} className="space-y-3 text-xs">
+        <form onSubmit={handleSaveVariant} className="space-y-4 text-sm">
           {!editingVariant && (
-            <label className="block">
-              <span className="mb-1 block font-semibold text-slate-700">SKU *</span>
-              <input
+            <div>
+              <Label className="mb-1.5 block">SKU *</Label>
+              <Input
                 required
                 value={vSku}
                 onChange={(e) => setVSku(e.target.value.toUpperCase())}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono uppercase"
+                className="font-mono uppercase"
               />
-            </label>
+            </div>
           )}
           <div className="grid grid-cols-2 gap-3">
-            <label className="block">
-              <span className="mb-1 block font-semibold text-slate-700">Variant Label *</span>
-              <input
+            <div>
+              <Label className="mb-1.5 block">Variant Label *</Label>
+              <Input
                 required
                 value={vName}
                 onChange={(e) => setVName(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2"
               />
-            </label>
-            <label className="block">
-              <span className="mb-1 block font-semibold text-slate-700">Barcode</span>
-              <input
+            </div>
+            <div>
+              <Label className="mb-1.5 block">Barcode</Label>
+              <Input
                 value={vBarcode}
                 onChange={(e) => setVBarcode(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
+                className="font-mono"
               />
-            </label>
+            </div>
           </div>
-          <div className="grid grid-cols-4 gap-2">
-            <label className="block">
-              <span className="mb-1 block font-semibold text-slate-700">Online (৳)</span>
-              <input
+          <div className="grid grid-cols-4 gap-2.5">
+            <div>
+              <Label className="mb-1.5 block">Online (৳)</Label>
+              <Input
                 type="number"
                 min={0}
                 value={vRetail}
                 onChange={(e) => setVRetail(Number(e.target.value))}
-                className="w-full rounded-lg border border-slate-300 px-2 py-2 font-mono"
+                className="font-mono"
               />
-            </label>
-            <label className="block">
-              <span className="mb-1 block font-semibold text-slate-700">POS (৳)</span>
-              <input
+            </div>
+            <div>
+              <Label className="mb-1.5 block">POS (৳)</Label>
+              <Input
                 type="number"
                 min={0}
                 value={vPos}
                 onChange={(e) => setVPos(Number(e.target.value))}
-                className="w-full rounded-lg border border-slate-300 px-2 py-2 font-mono"
+                className="font-mono"
               />
-            </label>
-            <label className="block">
-              <span className="mb-1 block font-semibold text-slate-700">B2B (৳)</span>
-              <input
+            </div>
+            <div>
+              <Label className="mb-1.5 block">B2B (৳)</Label>
+              <Input
                 type="number"
                 min={0}
                 value={vWholesale}
                 onChange={(e) => setVWholesale(Number(e.target.value))}
-                className="w-full rounded-lg border border-slate-300 px-2 py-2 font-mono"
+                className="font-mono"
               />
-            </label>
-            <label className="block">
-              <span className="mb-1 block font-semibold text-slate-700">Est Cost (৳)</span>
-              <input
+            </div>
+            <div>
+              <Label className="mb-1.5 block">Est Cost (৳)</Label>
+              <Input
                 type="number"
                 min={0}
                 value={vCost}
                 onChange={(e) => setVCost(Number(e.target.value))}
-                className="w-full rounded-lg border border-slate-300 px-2 py-2 font-mono"
+                className="font-mono"
               />
-            </label>
+            </div>
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setVariantModalProduct(null)}
-              className="rounded-lg border border-slate-300 px-4 py-2 font-semibold"
-            >
+            <Button type="button" variant="outline" onClick={() => setVariantModalProduct(null)}>
               Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={submitting}
-              className="rounded-lg bg-teal-600 px-4 py-2 font-semibold text-white"
-            >
+            </Button>
+            <Button type="submit" variant="brand" disabled={submitting}>
               Save Variant
-            </button>
+            </Button>
           </div>
         </form>
       </Modal>
@@ -939,15 +913,15 @@ export function CatalogClient({ businessId }: { businessId: string }) {
           size="sm"
         >
           <div className="rounded-xl border-2 border-slate-900 bg-white p-5 text-center">
-            <p className="text-sm font-extrabold text-slate-900">
+            <p className="text-base font-extrabold text-slate-900">
               {labelTarget.productName}
             </p>
-            <p className="text-xs text-slate-500">{labelTarget.variant.variantName}</p>
+            <p className="text-sm text-slate-600">{labelTarget.variant.variantName}</p>
             <div className="my-3 border-y border-dashed border-slate-300 py-3">
               <p className="font-mono text-lg font-black tracking-widest text-slate-900">
                 * {labelTarget.variant.barcode || labelTarget.variant.sku} *
               </p>
-              <p className="mt-1 font-mono text-[11px] text-slate-500">
+              <p className="mt-1 font-mono text-xs text-slate-500">
                 SKU: {labelTarget.variant.sku}
               </p>
             </div>
@@ -956,13 +930,9 @@ export function CatalogClient({ businessId }: { businessId: string }) {
             </p>
           </div>
           <div className="mt-4 flex justify-end gap-2 no-print">
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white"
-            >
+            <Button type="button" onClick={() => window.print()}>
               <Printer className="h-4 w-4" /> Print Label
-            </button>
+            </Button>
           </div>
         </Modal>
       )}

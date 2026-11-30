@@ -15,11 +15,19 @@ import { toast } from 'sonner';
 import { formatBdt } from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
 import {
+  AppSelect,
+  Badge,
+  Button,
   EmptyState,
+  Input,
+  Label,
   Modal,
   PageHeader,
   SlideOver,
   StatusBadge,
+  Tabs,
+  TabsList,
+  TabsTrigger,
 } from '@/components/ui';
 import { apiRequest } from '@/lib/api';
 
@@ -225,36 +233,36 @@ export function MtoClient({ businessId }: { businessId: string }) {
     return (
       <div
         key={job.id}
-        className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-4 shadow-xs"
+        className="flex flex-col justify-between rounded-xl border border-border bg-card p-4 shadow-xs"
       >
         <div>
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <span className="font-mono text-[11px] font-bold text-teal-700">
+              <span className="font-mono text-xs font-bold text-teal-700 dark:text-teal-400">
                 {job.jobNumber}
               </span>
-              <h4 className="mt-0.5 text-xs font-bold text-slate-900">{job.title}</h4>
+              <h4 className="mt-0.5 text-sm font-bold text-foreground">{job.title}</h4>
             </div>
             <StatusBadge status={job.status} />
           </div>
 
           {job.order && (
-            <p className="mt-1 text-[11px] text-slate-500">
-              <strong>{job.order.orderNumber}</strong> · {job.order.customerName}
+            <p className="mt-1.5 text-sm text-muted-foreground">
+              <strong className="text-foreground">{job.order.orderNumber}</strong> · {job.order.customerName}
             </p>
           )}
           {job.assignedEmployee && (
-            <p className="mt-0.5 text-[11px] font-semibold text-indigo-700">
+            <p className="mt-1 text-sm font-semibold text-indigo-700 dark:text-indigo-400">
               Operator: {job.assignedEmployee.fullName}
             </p>
           )}
 
           {job.specsJson && (
-            <div className="mt-2.5 rounded-lg bg-slate-50 p-2 text-[11px] text-slate-700">
+            <div className="mt-2.5 rounded-lg bg-muted/50 p-2.5 text-sm text-foreground">
               {Object.entries(job.specsJson).map(([k, v]) => (
                 <div key={k} className="flex justify-between gap-2">
-                  <span className="text-slate-500">{k}:</span>
-                  <span className="font-mono font-semibold text-slate-900">{String(v)}</span>
+                  <span className="text-muted-foreground">{k}:</span>
+                  <span className="font-mono font-semibold text-foreground">{String(v)}</span>
                 </div>
               ))}
             </div>
@@ -265,21 +273,21 @@ export function MtoClient({ businessId }: { businessId: string }) {
               href={job.artworkUrl}
               target="_blank"
               rel="noreferrer"
-              className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-teal-700 hover:underline"
+              className="mt-2 inline-flex items-center gap-1.5 text-sm font-semibold text-teal-700 hover:underline dark:text-teal-400"
             >
-              <ExternalLink className="h-3 w-3" /> Artwork File
+              <ExternalLink className="h-3.5 w-3.5" /> Artwork File
             </a>
           )}
 
-          <div className="mt-2.5 border-t border-slate-100 pt-2 text-[11px] text-slate-600">
+          <div className="mt-2.5 border-t border-border pt-2.5 text-sm text-muted-foreground">
             <div className="flex justify-between">
               <span>Qty: {job.quantity}</span>
-              <strong className="font-mono text-slate-900">
+              <strong className="font-mono text-foreground">
                 {formatBdt(job.totalCostPoisha)}
               </strong>
             </div>
             {job.materialUsages.length > 0 && (
-              <p className="mt-1 text-[10px] text-slate-500">
+              <p className="mt-1 text-xs text-muted-foreground">
                 Issued:{' '}
                 {job.materialUsages.map((u) => `${u.variant.sku} ×${u.quantityUsed}`).join(', ')}
               </p>
@@ -287,32 +295,34 @@ export function MtoClient({ businessId }: { businessId: string }) {
           </div>
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-1.5 border-t border-slate-100 pt-2.5">
-          <div className="flex gap-1">
-            <button
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-1.5 border-t border-border pt-2.5">
+          <div className="flex gap-1.5">
+            <Button
               type="button"
+              variant="outline"
+              size="xs"
               onClick={() => setConsumeJob(job)}
-              className="rounded-lg border border-slate-200 px-2 py-1 text-[10px] font-semibold text-slate-700 hover:bg-slate-50"
             >
               + Sheet
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
+              variant="outline"
+              size="icon-sm"
               onClick={() => setPrintJob(job)}
-              className="rounded-lg border border-slate-200 p-1 text-slate-600 hover:bg-slate-50"
               title="Print Shop-Floor Job Ticket"
             >
-              <Printer className="h-3.5 w-3.5" />
-            </button>
+              <Printer className="h-4 w-4" />
+            </Button>
           </div>
           {nextStage && (
-            <button
+            <Button
               type="button"
+              size="xs"
               onClick={() => handleAdvanceStage(job, nextStage)}
-              className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-slate-800"
             >
-              {nextStage.replace(/_/g, ' ')} <ArrowRight className="h-3 w-3" />
-            </button>
+              {nextStage.replace(/_/g, ' ')} <ArrowRight className="h-3.5 w-3.5" />
+            </Button>
           )}
         </div>
       </div>
@@ -327,33 +337,21 @@ export function MtoClient({ businessId }: { businessId: string }) {
           subtitle="Laser-cut plates, custom acrylic & signage fabrication tickets with raw sheet WIP costing"
           actions={
             <>
-              <div className="flex rounded-lg border border-slate-200 bg-white p-1 text-xs font-bold">
-                <button
-                  type="button"
-                  onClick={() => setViewMode('KANBAN')}
-                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 ${
-                    viewMode === 'KANBAN' ? 'bg-slate-900 text-white' : 'text-slate-600'
-                  }`}
-                >
-                  <Columns3 className="h-3.5 w-3.5" /> Kanban
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setViewMode('GRID')}
-                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 ${
-                    viewMode === 'GRID' ? 'bg-slate-900 text-white' : 'text-slate-600'
-                  }`}
-                >
-                  <LayoutGrid className="h-3.5 w-3.5" /> Grid
-                </button>
-              </div>
-              <button
-                type="button"
-                onClick={() => setCreateOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-700"
-              >
+              <Tabs value={viewMode} onValueChange={(v) => setViewMode(v as 'KANBAN' | 'GRID')}>
+                <TabsList>
+                  <TabsTrigger value="KANBAN">
+                    <Columns3 className="h-4 w-4" />
+                    <span>Kanban</span>
+                  </TabsTrigger>
+                  <TabsTrigger value="GRID">
+                    <LayoutGrid className="h-4 w-4" />
+                    <span>Grid</span>
+                  </TabsTrigger>
+                </TabsList>
+              </Tabs>
+              <Button type="button" variant="brand" onClick={() => setCreateOpen(true)}>
                 <Plus className="h-4 w-4" /> Queue MTO Job
-              </button>
+              </Button>
             </>
           }
         />
@@ -365,19 +363,19 @@ export function MtoClient({ businessId }: { businessId: string }) {
               return (
                 <div
                   key={stage}
-                  className="flex min-w-[230px] flex-col rounded-xl border border-slate-200 bg-slate-100/70 p-3"
+                  className="flex min-w-[240px] flex-col rounded-xl border border-border bg-muted/40 p-3"
                 >
                   <div className="mb-3 flex items-center justify-between px-1">
-                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-700">
+                    <span className="text-xs font-extrabold uppercase tracking-wider text-foreground">
                       {stage.replace(/_/g, ' ')}
                     </span>
-                    <span className="rounded-full bg-white px-2 py-0.5 font-mono text-[10px] font-bold text-slate-700">
+                    <Badge variant="secondary" className="font-mono font-bold">
                       {colJobs.length}
-                    </span>
+                    </Badge>
                   </div>
                   <div className="space-y-3">
                     {colJobs.length === 0 ? (
-                      <p className="py-6 text-center text-[11px] text-slate-400">Empty</p>
+                      <p className="py-6 text-center text-sm text-muted-foreground">Empty</p>
                     ) : (
                       colJobs.map(renderJobCard)
                     )}
@@ -388,20 +386,17 @@ export function MtoClient({ businessId }: { businessId: string }) {
           </div>
         ) : (
           <div className="space-y-4">
-            <div className="flex flex-wrap gap-1.5 text-xs">
+            <div className="flex flex-wrap gap-1.5">
               {(['ALL', ...KANBAN_STAGES] as const).map((s) => (
-                <button
+                <Button
                   key={s}
                   type="button"
+                  size="sm"
+                  variant={statusFilter === s ? 'default' : 'outline'}
                   onClick={() => setStatusFilter(s)}
-                  className={`rounded-lg px-2.5 py-1.5 font-bold transition ${
-                    statusFilter === s
-                      ? 'bg-slate-900 text-white'
-                      : 'border border-slate-200 bg-white text-slate-600'
-                  }`}
                 >
                   {s}
-                </button>
+                </Button>
               ))}
             </div>
             {jobs.length === 0 ? (
@@ -426,83 +421,83 @@ export function MtoClient({ businessId }: { businessId: string }) {
         title="Create Custom Fabrication / MTO Ticket"
         subtitle="Track registration text, acrylic dimensions, artwork URL & operator"
       >
-        <form onSubmit={handleCreateJob} className="space-y-3 text-xs">
-          <input
-            required
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder="Job Title (e.g., Bike Laser Number Plate — Dhaka Metro) *"
-            className="w-full rounded-lg border border-slate-300 px-3 py-2"
-          />
-          <div className="grid grid-cols-2 gap-3">
-            <input
-              type="number"
-              min={1}
-              value={quantity}
-              onChange={(e) => setQuantity(Number(e.target.value))}
-              placeholder="Quantity"
-              className="rounded-lg border border-slate-300 px-3 py-2 font-mono"
-            />
-            <input
-              type="date"
-              value={dueDate}
-              onChange={(e) => setDueDate(e.target.value)}
-              className="rounded-lg border border-slate-300 px-3 py-2"
+        <form onSubmit={handleCreateJob} className="space-y-4 text-sm">
+          <div>
+            <Label className="mb-1.5 block">Job Title *</Label>
+            <Input
+              required
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="Job Title (e.g., Bike Laser Number Plate — Dhaka Metro) *"
             />
           </div>
-          <input
-            value={specPlateNo}
-            onChange={(e) => setSpecPlateNo(e.target.value)}
-            placeholder="Custom Text / Registration (Bangla OK)"
-            className="w-full rounded-lg border border-slate-300 px-3 py-2"
-          />
           <div className="grid grid-cols-2 gap-3">
-            <input
+            <div>
+              <Label className="mb-1.5 block">Quantity</Label>
+              <Input
+                type="number"
+                min={1}
+                value={quantity}
+                onChange={(e) => setQuantity(Number(e.target.value))}
+                placeholder="Quantity"
+                className="font-mono"
+              />
+            </div>
+            <div>
+              <Label className="mb-1.5 block">Due Date</Label>
+              <Input
+                type="date"
+                value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)}
+              />
+            </div>
+          </div>
+          <div>
+            <Label className="mb-1.5 block">Custom Text / Registration</Label>
+            <Input
+              value={specPlateNo}
+              onChange={(e) => setSpecPlateNo(e.target.value)}
+              placeholder="Custom Text / Registration (Bangla OK)"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <Input
               value={specSize}
               onChange={(e) => setSpecSize(e.target.value)}
               placeholder="Dimensions (e.g., 7×4 inch)"
-              className="rounded-lg border border-slate-300 px-3 py-2"
             />
-            <input
+            <Input
               value={specColor}
               onChange={(e) => setSpecColor(e.target.value)}
               placeholder="Material / Color (3mm Acrylic)"
-              className="rounded-lg border border-slate-300 px-3 py-2"
             />
           </div>
-          <input
+          <Input
             value={artworkUrl}
             onChange={(e) => setArtworkUrl(e.target.value)}
             placeholder="Artwork SVG/PDF/Drive URL"
-            className="w-full rounded-lg border border-slate-300 px-3 py-2"
           />
-          <select
-            value={assignedEmpId}
-            onChange={(e) => setAssignedEmpId(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 px-3 py-2"
-          >
-            <option value="">Assign Operator / Fabricator...</option>
-            {employees.map((e) => (
-              <option key={e.id} value={e.id}>
-                {e.fullName} ({e.employeeCode})
-              </option>
-            ))}
-          </select>
+          <div>
+            <Label className="mb-1.5 block">Assigned Operator / Fabricator</Label>
+            <AppSelect
+              value={assignedEmpId}
+              onValueChange={setAssignedEmpId}
+              options={[
+                { value: '', label: 'Assign Operator / Fabricator...' },
+                ...employees.map((e) => ({
+                  value: e.id,
+                  label: `${e.fullName} (${e.employeeCode})`,
+                })),
+              ]}
+            />
+          </div>
           <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setCreateOpen(false)}
-              className="rounded-lg border border-slate-300 px-4 py-2 font-semibold"
-            >
+            <Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>
               Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={submitting}
-              className="rounded-lg bg-teal-600 px-5 py-2 font-bold text-white"
-            >
+            </Button>
+            <Button type="submit" variant="brand" disabled={submitting}>
               Queue MTO Job Ticket
-            </button>
+            </Button>
           </div>
         </form>
       </SlideOver>
@@ -515,41 +510,35 @@ export function MtoClient({ businessId }: { businessId: string }) {
         subtitle="Deducts FEFO/FIFO sheet stock and posts Dr 1210 WIP / Cr 1200 Raw Materials"
         size="sm"
       >
-        <form onSubmit={handleConsumeMaterial} className="space-y-3 text-xs">
-          <select
-            required
-            value={consumeVariantId}
-            onChange={(e) => setConsumeVariantId(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 px-3 py-2"
-          >
-            {variants.map((v) => (
-              <option key={v.id} value={v.id}>
-                {v.productName} ({v.sku})
-              </option>
-            ))}
-          </select>
-          <input
-            type="number"
-            min={1}
-            value={consumeQty}
-            onChange={(e) => setConsumeQty(Number(e.target.value))}
-            className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
-          />
+        <form onSubmit={handleConsumeMaterial} className="space-y-4 text-sm">
+          <div>
+            <Label className="mb-1.5 block">Material SKU *</Label>
+            <AppSelect
+              value={consumeVariantId}
+              onValueChange={setConsumeVariantId}
+              options={variants.map((v) => ({
+                value: v.id,
+                label: `${v.productName} (${v.sku})`,
+              }))}
+            />
+          </div>
+          <div>
+            <Label className="mb-1.5 block">Quantity</Label>
+            <Input
+              type="number"
+              min={1}
+              value={consumeQty}
+              onChange={(e) => setConsumeQty(Number(e.target.value))}
+              className="font-mono"
+            />
+          </div>
           <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setConsumeJob(null)}
-              className="rounded-lg border border-slate-300 px-4 py-2 font-semibold"
-            >
+            <Button type="button" variant="outline" onClick={() => setConsumeJob(null)}>
               Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={submitting}
-              className="inline-flex items-center gap-1 rounded-lg bg-teal-700 px-4 py-2 font-bold text-white"
-            >
-              <Layers className="h-3.5 w-3.5" /> Deduct &amp; Charge Job
-            </button>
+            </Button>
+            <Button type="submit" variant="brand" disabled={submitting}>
+              <Layers className="h-4 w-4" /> Deduct &amp; Charge Job
+            </Button>
           </div>
         </form>
       </Modal>
@@ -562,11 +551,11 @@ export function MtoClient({ businessId }: { businessId: string }) {
           title={`Shop-Floor Job Ticket — ${printJob.jobNumber}`}
           size="md"
         >
-          <div className="space-y-3 rounded-xl border-2 border-slate-900 p-5 text-xs">
+          <div className="space-y-3 rounded-xl border-2 border-slate-900 bg-white p-5 text-sm text-slate-900">
             <div className="flex items-start justify-between border-b-2 border-slate-900 pb-3">
               <div>
                 <p className="font-mono text-lg font-extrabold">{printJob.jobNumber}</p>
-                <p className="text-sm font-bold text-slate-900">{printJob.title}</p>
+                <p className="text-base font-bold text-slate-900">{printJob.title}</p>
               </div>
               <StatusBadge status={printJob.status} />
             </div>
@@ -590,13 +579,9 @@ export function MtoClient({ businessId }: { businessId: string }) {
               </div>
             )}
             <div className="flex justify-end pt-2 no-print">
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 font-semibold text-white"
-              >
+              <Button type="button" onClick={() => window.print()}>
                 <Printer className="h-4 w-4" /> Print Job Card
-              </button>
+              </Button>
             </div>
           </div>
         </Modal>

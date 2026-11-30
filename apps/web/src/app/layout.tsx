@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { Hind_Siliguri, Inter } from 'next/font/google';
 import { Toaster } from 'sonner';
+import { ThemeProvider } from '@/components/ThemeProvider';
 import { LocaleProvider } from '@/i18n/LocaleProvider';
 import './globals.css';
 
@@ -30,12 +31,18 @@ export default function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" className={`${inter.variable} ${hindSiliguri.variable}`}>
-      <body className="min-h-screen antialiased">
-        <LocaleProvider>
-          {children}
-          <Toaster richColors position="top-right" />
-        </LocaleProvider>
+    <html
+      lang="en"
+      suppressHydrationWarning
+      className={`${inter.variable} ${hindSiliguri.variable}`}
+    >
+      <body className="min-h-screen bg-background text-foreground antialiased">
+        <ThemeProvider>
+          <LocaleProvider>
+            {children}
+            <Toaster richColors closeButton position="top-right" />
+          </LocaleProvider>
+        </ThemeProvider>
       </body>
     </html>
   );

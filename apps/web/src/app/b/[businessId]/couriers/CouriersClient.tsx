@@ -17,12 +17,22 @@ import { toast } from 'sonner';
 import { formatBdt, poishaToBdt } from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
 import {
+  AppSelect,
+  Badge,
+  Button,
+  Checkbox,
   EmptyState,
+  Input,
   KpiCard,
+  Label,
   Modal,
   PageHeader,
   SlideOver,
   StatusBadge,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  Textarea,
   exportToCsv,
 } from '@/components/ui';
 import { apiRequest } from '@/lib/api';
@@ -338,8 +348,9 @@ export function CouriersClient({ businessId }: { businessId: string }) {
           subtitle="Track Steadfast/Pathao/RedX consignments, inspect returned parcels before restocking & auto-match COD payout CSVs"
           actions={
             <>
-              <button
+              <Button
                 type="button"
+                variant="outline"
                 onClick={() =>
                   exportToCsv(
                     'courier-shipments.csv',
@@ -357,20 +368,19 @@ export function CouriersClient({ businessId }: { businessId: string }) {
                     ]),
                   )
                 }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                <Download className="h-3.5 w-3.5" /> CSV
-              </button>
-              <button
+                <Download className="h-4 w-4" /> CSV
+              </Button>
+              <Button
                 type="button"
+                variant="brand"
                 onClick={() => {
                   setTab('COD');
                   setCsvDrawerOpen(true);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-700"
               >
                 <FileSpreadsheet className="h-4 w-4" /> Import COD Payout CSV
-              </button>
+              </Button>
             </>
           }
         />
@@ -399,80 +409,53 @@ export function CouriersClient({ businessId }: { businessId: string }) {
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={() => setTab('SHIPMENTS')}
-            className={`rounded-lg px-3.5 py-2 text-xs font-bold ${
-              tab === 'SHIPMENTS'
-                ? 'bg-slate-900 text-white'
-                : 'border border-slate-200 bg-white text-slate-700'
-            }`}
-          >
-            Shipments ({shipments.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('RETURNS')}
-            className={`rounded-lg px-3.5 py-2 text-xs font-bold ${
-              tab === 'RETURNS'
-                ? 'bg-slate-900 text-white'
-                : 'border border-slate-200 bg-white text-slate-700'
-            }`}
-          >
-            Gated Return QC ({pendingReturnsCount} pending)
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('COD')}
-            className={`rounded-lg px-3.5 py-2 text-xs font-bold ${
-              tab === 'COD'
-                ? 'bg-slate-900 text-white'
-                : 'border border-slate-200 bg-white text-slate-700'
-            }`}
-          >
-            COD Reconciliation ({cod?.pendingCount ?? 0} pending)
-          </button>
-        </div>
+        <Tabs value={tab} onValueChange={(val) => setTab(val as 'SHIPMENTS' | 'RETURNS' | 'COD')}>
+          <TabsList>
+            <TabsTrigger value="SHIPMENTS">Shipments ({shipments.length})</TabsTrigger>
+            <TabsTrigger value="RETURNS">Gated Return QC ({pendingReturnsCount} pending)</TabsTrigger>
+            <TabsTrigger value="COD">COD Reconciliation ({cod?.pendingCount ?? 0} pending)</TabsTrigger>
+          </TabsList>
+        </Tabs>
 
         {/* Tab 1: Active Shipments */}
         {tab === 'SHIPMENTS' && (
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-3">
-              <div className="relative min-w-[220px] flex-1">
-                <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
-                <input
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card p-3.5 shadow-xs">
+              <div className="relative min-w-[240px] flex-1">
+                <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
+                <Input
                   value={shipSearch}
                   onChange={(e) => setShipSearch(e.target.value)}
                   placeholder="Search order #, tracking code, phone..."
-                  className="w-full rounded-lg border border-slate-300 py-1.5 pl-8 pr-3 text-xs"
+                  className="pl-9"
                 />
               </div>
-              <select
+              <AppSelect
                 value={providerFilter}
-                onChange={(e) => setProviderFilter(e.target.value)}
-                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium"
-              >
-                <option value="ALL">All Couriers</option>
-                <option value="STEADFAST">Steadfast</option>
-                <option value="PATHAO">Pathao</option>
-                <option value="REDX">RedX</option>
-                <option value="MANUAL">Manual Rider</option>
-              </select>
+                onValueChange={setProviderFilter}
+                options={[
+                  { value: 'ALL', label: 'All Couriers' },
+                  { value: 'STEADFAST', label: 'Steadfast' },
+                  { value: 'PATHAO', label: 'Pathao' },
+                  { value: 'REDX', label: 'RedX' },
+                  { value: 'MANUAL', label: 'Manual Rider' },
+                ]}
+                triggerClassName="w-48"
+              />
             </div>
 
-            <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
+            <div className="overflow-x-auto rounded-xl border border-border bg-card shadow-xs">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-border bg-muted/60 text-xs uppercase text-muted-foreground">
                   <tr>
-                    <th className="px-3 py-2.5">Order / Customer</th>
-                    <th className="px-3 py-2.5">Courier / Tracking</th>
-                    <th className="px-3 py-2.5">Status</th>
-                    <th className="px-3 py-2.5 text-right">COD / Fees</th>
-                    <th className="px-3 py-2.5 text-right">Action</th>
+                    <th className="px-4 py-3 font-semibold">Order / Customer</th>
+                    <th className="px-4 py-3 font-semibold">Courier / Tracking</th>
+                    <th className="px-4 py-3 font-semibold">Status</th>
+                    <th className="px-4 py-3 text-right font-semibold">COD / Fees</th>
+                    <th className="px-4 py-3 text-right font-semibold">Action</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-border/70">
                   {filteredShipments.length === 0 ? (
                     <tr>
                       <td colSpan={5} className="p-6">
@@ -485,52 +468,49 @@ export function CouriersClient({ businessId }: { businessId: string }) {
                     </tr>
                   ) : (
                     filteredShipments.map((s) => (
-                      <tr key={s.id} className="hover:bg-slate-50/70">
-                        <td className="px-3 py-2.5">
-                          <p className="font-mono font-bold text-slate-900">
+                      <tr key={s.id} className="transition-colors hover:bg-muted/40">
+                        <td className="px-4 py-3">
+                          <p className="font-mono font-bold text-foreground">
                             {s.order.orderNumber}
                           </p>
-                          <p className="text-[11px] text-slate-500">
+                          <p className="text-sm text-muted-foreground">
                             {s.order.customerName} · {s.order.customerPhone}
                           </p>
                         </td>
-                        <td className="px-3 py-2.5">
-                          <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-bold">
+                        <td className="px-4 py-3">
+                          <Badge variant="secondary" className="font-mono font-bold">
                             {s.provider}
-                          </span>
-                          <div className="mt-1 flex items-center gap-1 font-mono text-[11px] text-teal-700">
+                          </Badge>
+                          <div className="mt-1 flex items-center gap-1.5 font-mono text-sm text-teal-700 dark:text-teal-400">
                             <span>{s.trackingCode || '-'}</span>
                             {s.trackingUrl && (
                               <a href={s.trackingUrl} target="_blank" rel="noreferrer">
-                                <ExternalLink className="h-3 w-3" />
+                                <ExternalLink className="h-3.5 w-3.5" />
                               </a>
                             )}
                           </div>
                         </td>
-                        <td className="px-3 py-2.5">
-                          <div className="flex flex-wrap items-center gap-1">
+                        <td className="px-4 py-3">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <StatusBadge status={s.status} />
-                            {s.isCodSettled && (
-                              <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
-                                COD PAID
-                              </span>
-                            )}
+                            {s.isCodSettled && <Badge variant="success">COD PAID</Badge>}
                           </div>
                         </td>
-                        <td className="px-3 py-2.5 text-right font-mono">
-                          <p className="font-bold">{formatBdt(s.codAmountPoisha)}</p>
-                          <p className="text-[10px] text-slate-500">
+                        <td className="px-4 py-3 text-right font-mono">
+                          <p className="font-bold text-foreground">{formatBdt(s.codAmountPoisha)}</p>
+                          <p className="text-xs text-muted-foreground">
                             Fee: {formatBdt(BigInt(s.deliveryFeePoisha) + BigInt(s.codFeePoisha))}
                           </p>
                         </td>
-                        <td className="px-3 py-2.5 text-right">
-                          <button
+                        <td className="px-4 py-3 text-right">
+                          <Button
                             type="button"
+                            variant="outline"
+                            size="sm"
                             onClick={() => syncOne(s.id)}
-                            className="inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
                           >
-                            <RefreshCw className="h-3 w-3" /> Sync
-                          </button>
+                            <RefreshCw className="h-3.5 w-3.5" /> Sync
+                          </Button>
                         </td>
                       </tr>
                     ))
@@ -554,30 +534,26 @@ export function CouriersClient({ businessId }: { businessId: string }) {
               returns.map((ins) => (
                 <div
                   key={ins.id}
-                  className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white p-4 shadow-xs"
+                  className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-border bg-card p-4 shadow-xs"
                 >
                   <div>
                     <div className="flex items-center gap-2">
-                      <span className="font-mono text-sm font-bold text-slate-900">
+                      <span className="font-mono text-base font-bold text-foreground">
                         {ins.order.orderNumber}
                       </span>
                       <StatusBadge status={ins.status} />
                     </div>
-                    <p className="mt-1 text-xs text-slate-600">
+                    <p className="mt-1 text-sm text-muted-foreground">
                       {ins.order.customerName} · Items:{' '}
                       {ins.order.items.map((i) => `${i.title} ×${i.quantity}`).join(', ')}
                     </p>
                   </div>
                   {ins.status === 'PENDING_INSPECTION' ? (
-                    <button
-                      type="button"
-                      onClick={() => openReturnModal(ins)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-700"
-                    >
+                    <Button type="button" variant="brand" onClick={() => openReturnModal(ins)}>
                       <PackageCheck className="h-4 w-4" /> Inspect Items (Restock / Damage)
-                    </button>
+                    </Button>
                   ) : (
-                    <span className="text-xs text-slate-500">{ins.inspectionNote}</span>
+                    <span className="text-sm text-muted-foreground">{ins.inspectionNote}</span>
                   )}
                 </div>
               ))
@@ -589,48 +565,47 @@ export function CouriersClient({ businessId }: { businessId: string }) {
         {tab === 'COD' && cod && (
           <div className="grid gap-6 lg:grid-cols-12">
             <div className="space-y-4 lg:col-span-8">
-              <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
+              <div className="overflow-x-auto rounded-xl border border-border bg-card shadow-xs">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-border bg-muted/60 text-xs uppercase text-muted-foreground">
                     <tr>
-                      <th className="px-3 py-2">Select</th>
-                      <th className="px-3 py-2">Order / Tracking</th>
-                      <th className="px-3 py-2">Delivered</th>
-                      <th className="px-3 py-2 text-right">Expected Net</th>
+                      <th className="px-4 py-3">Select</th>
+                      <th className="px-4 py-3">Order / Tracking</th>
+                      <th className="px-4 py-3">Delivered</th>
+                      <th className="px-4 py-3 text-right">Expected Net</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-border/70">
                     {cod.pendingShipments.map((s) => (
-                      <tr key={s.id}>
-                        <td className="px-3 py-2">
-                          <input
-                            type="checkbox"
+                      <tr key={s.id} className="hover:bg-muted/40">
+                        <td className="px-4 py-3">
+                          <Checkbox
                             checked={selectedIds.includes(s.id)}
-                            onChange={() => toggleCodSelect(s.id)}
-                            className="h-4 w-4 accent-teal-600"
+                            onCheckedChange={() => toggleCodSelect(s.id)}
+                            aria-label={`Select ${s.order.orderNumber}`}
                           />
                         </td>
-                        <td className="px-3 py-2">
-                          <p className="font-mono font-bold">
+                        <td className="px-4 py-3">
+                          <p className="font-mono font-bold text-foreground">
                             {s.order.orderNumber} ({s.provider})
                           </p>
-                          <p className="font-mono text-[11px] text-slate-500">
+                          <p className="font-mono text-sm text-muted-foreground">
                             {s.trackingCode}
                           </p>
                         </td>
-                        <td className="px-3 py-2">
+                        <td className="px-4 py-3">
                           {s.isOverdue && (
-                            <span className="inline-flex items-center gap-1 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                            <Badge variant="destructive" className="mb-1 gap-1">
                               <AlertTriangle className="h-3 w-3" /> OVERDUE
-                            </span>
+                            </Badge>
                           )}
-                          <span className="block text-[11px] text-slate-500">
+                          <span className="block text-sm text-muted-foreground">
                             {s.deliveredAt
                               ? new Date(s.deliveredAt).toLocaleDateString()
                               : '-'}
                           </span>
                         </td>
-                        <td className="px-3 py-2 text-right font-mono font-bold">
+                        <td className="px-4 py-3 text-right font-mono font-bold text-foreground">
                           {formatBdt(s.netReceivablePoisha)}
                         </td>
                       </tr>
@@ -642,30 +617,29 @@ export function CouriersClient({ businessId }: { businessId: string }) {
 
             <form
               onSubmit={handleSettleCod}
-              className="h-fit rounded-xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-4"
+              className="h-fit rounded-xl border border-border bg-card p-5 shadow-xs lg:col-span-4"
             >
-              <h3 className="mb-3 text-sm font-bold text-slate-900">
+              <h3 className="mb-3 text-base font-bold text-foreground">
                 Settle Selected COD ({selectedIds.length})
               </h3>
-              <div className="space-y-3 text-xs">
-                <select
+              <div className="space-y-3 text-sm">
+                <AppSelect
                   value={settleProvider}
-                  onChange={(e) => setSettleProvider(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-semibold"
-                >
-                  <option value="STEADFAST">Steadfast</option>
-                  <option value="PATHAO">Pathao</option>
-                  <option value="REDX">RedX</option>
-                  <option value="MANUAL">Manual Rider</option>
-                </select>
-                <input
+                  onValueChange={setSettleProvider}
+                  options={[
+                    { value: 'STEADFAST', label: 'Steadfast' },
+                    { value: 'PATHAO', label: 'Pathao' },
+                    { value: 'REDX', label: 'RedX' },
+                    { value: 'MANUAL', label: 'Manual Rider' },
+                  ]}
+                />
+                <Input
                   required
                   value={settleRef}
                   onChange={(e) => setSettleRef(e.target.value)}
                   placeholder="Payout Statement / Bank Trx Ref *"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2"
                 />
-                <input
+                <Input
                   type="number"
                   min={0}
                   step="0.01"
@@ -673,23 +647,20 @@ export function CouriersClient({ businessId }: { businessId: string }) {
                   value={netReceivedBdt}
                   onChange={(e) => setNetReceivedBdt(Number(e.target.value))}
                   placeholder="Net BDT Received in Bank/Cash *"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
+                  className="font-mono"
                 />
-                <select
+                <AppSelect
                   value={settledAccount}
-                  onChange={(e) => setSettledAccount(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                >
-                  <option value="1010">1010 — Bank Accounts</option>
-                  <option value="1000">1000 — Cash in Hand</option>
-                  <option value="1020">1020 — bKash / Nagad MFS</option>
-                </select>
-                <button
-                  type="submit"
-                  className="w-full rounded-lg bg-teal-600 py-2.5 font-semibold text-white hover:bg-teal-700"
-                >
+                  onValueChange={setSettledAccount}
+                  options={[
+                    { value: '1010', label: '1010 — Bank Accounts' },
+                    { value: '1000', label: '1000 — Cash in Hand' },
+                    { value: '1020', label: '1020 — bKash / Nagad MFS' },
+                  ]}
+                />
+                <Button type="submit" variant="brand" className="w-full">
                   Settle Payout &amp; Post Ledger
-                </button>
+                </Button>
               </div>
             </form>
           </div>
@@ -704,17 +675,17 @@ export function CouriersClient({ businessId }: { businessId: string }) {
         subtitle="Split exact quantities into Restockable, Damaged Loss, or Wastage per item"
         size="lg"
       >
-        <form onSubmit={submitGranularReturn} className="space-y-4 text-xs">
-          <div className="space-y-2">
+        <form onSubmit={submitGranularReturn} className="space-y-4 text-sm">
+          <div className="space-y-2.5">
             {decisions.map((d, idx) => (
-              <div key={d.orderItemId} className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-                <p className="font-bold text-slate-900">
-                  {d.title} <span className="font-mono text-slate-500">(Returned Qty: {d.orderedQty})</span>
+              <div key={d.orderItemId} className="rounded-xl border border-border bg-muted/40 p-3.5">
+                <p className="font-bold text-foreground">
+                  {d.title} <span className="font-mono text-muted-foreground">(Returned Qty: {d.orderedQty})</span>
                 </p>
-                <div className="mt-2 grid grid-cols-3 gap-2">
-                  <label className="block">
-                    <span className="mb-1 block font-semibold text-teal-700">Restockable</span>
-                    <input
+                <div className="mt-2.5 grid grid-cols-3 gap-3">
+                  <div>
+                    <Label className="mb-1.5 block text-teal-700 dark:text-teal-400">Restockable</Label>
+                    <Input
                       type="number"
                       min={0}
                       max={d.orderedQty}
@@ -726,12 +697,12 @@ export function CouriersClient({ businessId }: { businessId: string }) {
                           ),
                         )
                       }
-                      className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-mono"
+                      className="font-mono"
                     />
-                  </label>
-                  <label className="block">
-                    <span className="mb-1 block font-semibold text-rose-700">Damaged</span>
-                    <input
+                  </div>
+                  <div>
+                    <Label className="mb-1.5 block text-rose-700 dark:text-rose-400">Damaged</Label>
+                    <Input
                       type="number"
                       min={0}
                       max={d.orderedQty}
@@ -743,12 +714,12 @@ export function CouriersClient({ businessId }: { businessId: string }) {
                           ),
                         )
                       }
-                      className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-mono"
+                      className="font-mono"
                     />
-                  </label>
-                  <label className="block">
-                    <span className="mb-1 block font-semibold text-amber-700">Wastage / Scrap</span>
-                    <input
+                  </div>
+                  <div>
+                    <Label className="mb-1.5 block text-amber-700 dark:text-amber-400">Wastage / Scrap</Label>
+                    <Input
                       type="number"
                       min={0}
                       max={d.orderedQty}
@@ -760,33 +731,25 @@ export function CouriersClient({ businessId }: { businessId: string }) {
                           ),
                         )
                       }
-                      className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-mono"
+                      className="font-mono"
                     />
-                  </label>
+                  </div>
                 </div>
               </div>
             ))}
           </div>
-          <input
+          <Input
             value={inspectNote}
             onChange={(e) => setInspectNote(e.target.value)}
             placeholder="Warehouse QC note (e.g., 1 box crushed in transit, 1 mint condition)"
-            className="w-full rounded-lg border border-slate-300 px-3 py-2"
           />
           <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setInspectModal(null)}
-              className="rounded-lg border border-slate-300 px-4 py-2 font-semibold"
-            >
+            <Button type="button" variant="outline" onClick={() => setInspectModal(null)}>
               Cancel
-            </button>
-            <button
-              type="submit"
-              className="rounded-lg bg-teal-600 px-5 py-2 font-semibold text-white"
-            >
+            </Button>
+            <Button type="submit" variant="brand">
               Complete Return QC &amp; Post Journal
-            </button>
+            </Button>
           </div>
         </form>
       </Modal>
@@ -799,41 +762,40 @@ export function CouriersClient({ businessId }: { businessId: string }) {
         subtitle="Upload or paste Steadfast / Pathao / RedX payout export to preview discrepancies and auto-settle"
         width="xl"
       >
-        <div className="space-y-4 text-xs">
+        <div className="space-y-4 text-sm">
           <div className="grid gap-3 sm:grid-cols-3">
-            <select
+            <AppSelect
               value={csvProvider}
-              onChange={(e) => setCsvProvider(e.target.value)}
-              className="rounded-lg border border-slate-300 px-3 py-2 font-semibold"
-            >
-              <option value="STEADFAST">Steadfast</option>
-              <option value="PATHAO">Pathao</option>
-              <option value="REDX">RedX</option>
-            </select>
-            <input
+              onValueChange={setCsvProvider}
+              options={[
+                { value: 'STEADFAST', label: 'Steadfast' },
+                { value: 'PATHAO', label: 'Pathao' },
+                { value: 'REDX', label: 'RedX' },
+              ]}
+            />
+            <Input
               value={csvRef}
               onChange={(e) => setCsvRef(e.target.value)}
               placeholder="Payout Ref (e.g. SF-NOV-30)"
-              className="rounded-lg border border-slate-300 px-3 py-2"
             />
-            <select
+            <AppSelect
               value={csvAccount}
-              onChange={(e) => setCsvAccount(e.target.value)}
-              className="rounded-lg border border-slate-300 px-3 py-2"
-            >
-              <option value="1010">1010 — Bank Accounts</option>
-              <option value="1000">1000 — Cash in Hand</option>
-              <option value="1020">1020 — bKash / Nagad MFS</option>
-            </select>
+              onValueChange={setCsvAccount}
+              options={[
+                { value: '1010', label: '1010 — Bank Accounts' },
+                { value: '1000', label: '1000 — Cash in Hand' },
+                { value: '1020', label: '1020 — bKash / Nagad MFS' },
+              ]}
+            />
           </div>
 
-          <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-4 font-semibold text-slate-700 hover:bg-slate-100">
+          <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-muted/40 px-4 py-4 font-semibold text-foreground transition hover:bg-muted/70">
             <Upload className="h-4 w-4 text-teal-600" />
             <span>Choose .csv file from computer</span>
-            <input type="file" accept=".csv,text/csv" onChange={handleCsvFileUpload} className="hidden" />
+            <Input type="file" accept=".csv,text/csv" onChange={handleCsvFileUpload} className="hidden" />
           </label>
 
-          <textarea
+          <Textarea
             rows={6}
             value={csvText}
             onChange={(e) => {
@@ -841,81 +803,80 @@ export function CouriersClient({ businessId }: { businessId: string }) {
               setCsvPreview(null);
             }}
             placeholder={'Consignment ID,COD Amount,Delivery Charge,Net Payable\nSF-90124,1500,110,1390'}
-            className="w-full rounded-lg border border-slate-300 p-3 font-mono text-[11px]"
+            className="font-mono text-sm"
           />
 
           <div className="flex gap-2">
-            <button
+            <Button
               type="button"
               disabled={csvBusy}
               onClick={() => runCsvImport(true)}
-              className="rounded-lg bg-slate-900 px-4 py-2 font-semibold text-white hover:bg-slate-800"
             >
               {csvBusy ? 'Parsing...' : 'Preview & Match CSV'}
-            </button>
+            </Button>
             {csvPreview && csvPreview.preview.matchedCount > 0 && (
-              <button
+              <Button
                 type="button"
+                variant="brand"
                 disabled={csvBusy}
                 onClick={() => runCsvImport(false)}
-                className="rounded-lg bg-teal-600 px-4 py-2 font-semibold text-white hover:bg-teal-700"
               >
                 Confirm &amp; Settle {csvPreview.preview.matchedCount} Parcel(s) (
                 {formatBdt(csvPreview.preview.totalCsvNetPoisha)})
-              </button>
+              </Button>
             )}
           </div>
 
           {csvPreview && (
-            <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
+            <div className="space-y-3 rounded-xl border border-border bg-muted/40 p-4">
               <div className="grid grid-cols-4 gap-2 text-center">
-                <div className="rounded-lg bg-white p-2">
-                  <p className="text-[10px] text-slate-500">Matched</p>
-                  <p className="font-mono text-base font-extrabold text-teal-700">
+                <div className="rounded-lg bg-card p-2.5">
+                  <p className="text-xs text-muted-foreground">Matched</p>
+                  <p className="font-mono text-lg font-extrabold text-teal-700 dark:text-teal-400">
                     {csvPreview.preview.matchedCount}
                   </p>
                 </div>
-                <div className="rounded-lg bg-white p-2">
-                  <p className="text-[10px] text-slate-500">Discrepancies</p>
-                  <p className="font-mono text-base font-extrabold text-amber-700">
+                <div className="rounded-lg bg-card p-2.5">
+                  <p className="text-xs text-muted-foreground">Discrepancies</p>
+                  <p className="font-mono text-lg font-extrabold text-amber-700 dark:text-amber-400">
                     {csvPreview.preview.discrepancyCount}
                   </p>
                 </div>
-                <div className="rounded-lg bg-white p-2">
-                  <p className="text-[10px] text-slate-500">Unmatched</p>
-                  <p className="font-mono text-base font-extrabold text-rose-600">
+                <div className="rounded-lg bg-card p-2.5">
+                  <p className="text-xs text-muted-foreground">Unmatched</p>
+                  <p className="font-mono text-lg font-extrabold text-rose-600 dark:text-rose-400">
                     {csvPreview.preview.unmatchedCount}
                   </p>
                 </div>
-                <div className="rounded-lg bg-white p-2">
-                  <p className="text-[10px] text-slate-500">CSV Net Total</p>
-                  <p className="font-mono text-sm font-extrabold text-slate-900">
+                <div className="rounded-lg bg-card p-2.5">
+                  <p className="text-xs text-muted-foreground">CSV Net Total</p>
+                  <p className="font-mono text-sm font-extrabold text-foreground">
                     {formatBdt(csvPreview.preview.totalCsvNetPoisha)}
                   </p>
                 </div>
               </div>
 
               {csvPreview.preview.matched.length > 0 && (
-                <div className="max-h-48 overflow-y-auto rounded-lg border border-slate-200 bg-white">
-                  <table className="w-full text-left text-[11px]">
-                    <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
+                <div className="max-h-52 overflow-y-auto rounded-lg border border-border bg-card">
+                  <table className="w-full text-left text-sm">
+                    <thead className="border-b border-border bg-muted/60 text-xs uppercase text-muted-foreground">
                       <tr>
-                        <th className="px-2.5 py-1.5">Order / ID</th>
-                        <th className="px-2.5 py-1.5 text-right">CSV Net</th>
-                        <th className="px-2.5 py-1.5 text-right">Expected</th>
-                        <th className="px-2.5 py-1.5 text-right">Variance</th>
+                        <th className="px-3 py-2">Order / ID</th>
+                        <th className="px-3 py-2 text-right">CSV Net</th>
+                        <th className="px-3 py-2 text-right">Expected</th>
+                        <th className="px-3 py-2 text-right">Variance</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100 font-mono">
+                    <tbody className="divide-y divide-border/70 font-mono">
                       {csvPreview.preview.matched.map((m) => (
                         <tr key={m.shipmentId}>
-                          <td className="px-2.5 py-1.5 font-semibold">
+                          <td className="px-3 py-2 font-semibold">
                             {m.orderNumber} ({m.identifier})
                           </td>
-                          <td className="px-2.5 py-1.5 text-right">{formatBdt(m.csvNetPoisha)}</td>
-                          <td className="px-2.5 py-1.5 text-right">{formatBdt(m.expectedNetPoisha)}</td>
+                          <td className="px-3 py-2 text-right">{formatBdt(m.csvNetPoisha)}</td>
+                          <td className="px-3 py-2 text-right">{formatBdt(m.expectedNetPoisha)}</td>
                           <td
-                            className={`px-2.5 py-1.5 text-right font-bold ${
+                            className={`px-3 py-2 text-right font-bold ${
                               BigInt(m.variancePoisha) !== 0n ? 'text-amber-700' : 'text-teal-700'
                             }`}
                           >

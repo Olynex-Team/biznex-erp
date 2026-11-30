@@ -20,7 +20,18 @@ import {
   poishaToBdt,
 } from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
-import { KpiCard, PageHeader, exportToCsv } from '@/components/ui';
+import {
+  AppSelect,
+  Button,
+  Input,
+  KpiCard,
+  Label,
+  PageHeader,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  exportToCsv,
+} from '@/components/ui';
 import { apiRequest } from '@/lib/api';
 
 interface LiveProfitabilityResponse {
@@ -195,8 +206,9 @@ export function ProfitabilityClient({ businessId }: { businessId: string }) {
             <>
               {mode === 'LIVE' && data && (
                 <>
-                  <button
+                  <Button
                     type="button"
+                    variant="outline"
                     onClick={() =>
                       exportToCsv(
                         'product-profitability.csv',
@@ -216,49 +228,35 @@ export function ProfitabilityClient({ businessId }: { businessId: string }) {
                         ]),
                       )
                     }
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700"
                   >
-                    <Download className="h-3.5 w-3.5" /> CSV
-                  </button>
-                  <select
-                    value={days}
-                    onChange={(e) => setDays(Number(e.target.value))}
-                    className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold"
-                  >
-                    <option value={7}>Last 7 Days</option>
-                    <option value={30}>Last 30 Days</option>
-                    <option value={90}>Last 90 Days</option>
-                    <option value={0}>All Time</option>
-                  </select>
+                    <Download className="h-4 w-4" /> CSV
+                  </Button>
+                  <AppSelect
+                    value={String(days)}
+                    onValueChange={(v) => setDays(Number(v))}
+                    options={[
+                      { value: '7', label: 'Last 7 Days' },
+                      { value: '30', label: 'Last 30 Days' },
+                      { value: '90', label: 'Last 90 Days' },
+                      { value: '0', label: 'All Time' },
+                    ]}
+                    triggerClassName="w-40"
+                  />
                 </>
               )}
-              <div className="flex rounded-lg border border-slate-200 bg-white p-1 text-xs font-bold">
-                <button
-                  type="button"
-                  onClick={() => setMode('LIVE')}
-                  className={`rounded-md px-3 py-1.5 ${
-                    mode === 'LIVE' ? 'bg-slate-900 text-white' : 'text-slate-600'
-                  }`}
-                >
-                  Live Actual Mode
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMode('SIMULATOR')}
-                  className={`rounded-md px-3 py-1.5 ${
-                    mode === 'SIMULATOR' ? 'bg-teal-600 text-white' : 'text-slate-600'
-                  }`}
-                >
-                  What-If Simulator
-                </button>
-              </div>
+              <Tabs value={mode} onValueChange={(v) => setMode(v as 'LIVE' | 'SIMULATOR')}>
+                <TabsList>
+                  <TabsTrigger value="LIVE">Live Actual Mode</TabsTrigger>
+                  <TabsTrigger value="SIMULATOR">What-If Simulator</TabsTrigger>
+                </TabsList>
+              </Tabs>
             </>
           }
         />
 
         {mode === 'LIVE' ? (
           !data ? (
-            <div className="h-40 animate-pulse rounded-xl border border-slate-200 bg-white" />
+            <div className="h-40 animate-pulse rounded-xl border border-border bg-card" />
           ) : (
             <div className="space-y-6">
               <div className="grid gap-4 md:grid-cols-3">
@@ -287,18 +285,21 @@ export function ProfitabilityClient({ businessId }: { businessId: string }) {
               </div>
 
               {liveProductChart.length > 0 && (
-                <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-                  <h3 className="mb-3 text-sm font-bold text-slate-900">
+                <div className="rounded-xl border border-border bg-card p-5 shadow-xs">
+                  <h3 className="mb-3 text-base font-bold text-foreground">
                     Per-Product Revenue vs. Real Net Profit (BDT)
                   </h3>
                   <div className="h-64 w-full">
                     <ResponsiveContainer width="100%" height="100%">
                       <BarChart data={liveProductChart}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                        <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#64748b' }} />
-                        <YAxis tick={{ fontSize: 11, fill: '#64748b' }} />
-                        <Tooltip formatter={(v: unknown) => `৳${Number(v || 0).toLocaleString('en-IN')}`} />
-                        <Legend wrapperStyle={{ fontSize: '11px' }} />
+                        <XAxis dataKey="name" tick={{ fontSize: 12, fill: '#64748b' }} />
+                        <YAxis tick={{ fontSize: 12, fill: '#64748b' }} />
+                        <Tooltip
+                          formatter={(v: unknown) => `৳${Number(v || 0).toLocaleString('en-IN')}`}
+                          contentStyle={{ fontSize: '13px', borderRadius: '10px' }}
+                        />
+                        <Legend wrapperStyle={{ fontSize: '12px' }} />
                         <Bar dataKey="revenue" name="Revenue (৳)" fill="#0f172a" radius={[4, 4, 0, 0]} />
                         <Bar dataKey="netProfit" name="Net Profit (৳)" fill="#0d9488" radius={[4, 4, 0, 0]} />
                       </BarChart>
@@ -307,31 +308,31 @@ export function ProfitabilityClient({ businessId }: { businessId: string }) {
                 </div>
               )}
 
-              <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+              <div className="rounded-xl border border-border bg-card p-5 shadow-xs">
                 <div className="mb-3 flex items-center gap-2">
-                  <TrendingUp className="h-4 w-4 text-teal-600" />
-                  <h3 className="text-sm font-bold text-slate-900">
+                  <TrendingUp className="h-5 w-5 text-teal-600" />
+                  <h3 className="text-base font-bold text-foreground">
                     Per-Product Real Net Profit &amp; Break-Even CPA Breakdown
                   </h3>
                 </div>
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="border-b border-slate-200 text-slate-500">
+                  <table className="w-full text-left text-sm">
+                    <thead className="border-b border-border text-xs uppercase text-muted-foreground">
                       <tr>
-                        <th className="py-2 pr-3">Product</th>
-                        <th className="py-2 pr-3 text-right">Deliv / POS / Ret</th>
-                        <th className="py-2 pr-3 text-right">Revenue</th>
-                        <th className="py-2 pr-3 text-right">Batch COGS</th>
-                        <th className="py-2 pr-3 text-right">Ad Spend</th>
-                        <th className="py-2 pr-3 text-right">Courier + Loss</th>
-                        <th className="py-2 pr-3 text-right">Net Profit</th>
-                        <th className="py-2 text-right">CPA / Break-Even</th>
+                        <th className="py-2.5 pr-3">Product</th>
+                        <th className="py-2.5 pr-3 text-right">Deliv / POS / Ret</th>
+                        <th className="py-2.5 pr-3 text-right">Revenue</th>
+                        <th className="py-2.5 pr-3 text-right">Batch COGS</th>
+                        <th className="py-2.5 pr-3 text-right">Ad Spend</th>
+                        <th className="py-2.5 pr-3 text-right">Courier + Loss</th>
+                        <th className="py-2.5 pr-3 text-right">Net Profit</th>
+                        <th className="py-2.5 text-right">CPA / Break-Even</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100">
+                    <tbody className="divide-y divide-border/70">
                       {data.products.length === 0 ? (
                         <tr>
-                          <td colSpan={8} className="py-8 text-center text-slate-400">
+                          <td colSpan={8} className="py-8 text-center text-muted-foreground">
                             No delivered orders, POS sales, or ad spend recorded in this window yet.
                           </td>
                         </tr>
@@ -340,38 +341,38 @@ export function ProfitabilityClient({ businessId }: { businessId: string }) {
                           const netBig = BigInt(p.netProfitPoisha);
                           return (
                             <tr key={p.productId}>
-                              <td className="py-2.5 pr-3">
-                                <p className="font-bold text-slate-900">{p.productName}</p>
-                                <p className="font-mono text-[10px] text-slate-500">
+                              <td className="py-3 pr-3">
+                                <p className="font-bold text-foreground">{p.productName}</p>
+                                <p className="font-mono text-xs text-muted-foreground">
                                   {p.sourcingMode} · Avg Cost{' '}
                                   {formatBdt(p.avgUnitCogsPoisha, { showDecimals: true })}
                                 </p>
                               </td>
-                              <td className="py-2.5 pr-3 text-right font-mono">
+                              <td className="py-3 pr-3 text-right font-mono">
                                 {p.onlineDeliveredUnits} / {p.posSoldUnits} /{' '}
-                                <span className="text-rose-600">{p.returnedUnits}</span>
+                                <span className="text-rose-600 dark:text-rose-400">{p.returnedUnits}</span>
                               </td>
-                              <td className="py-2.5 pr-3 text-right font-mono">{formatBdt(p.revenuePoisha)}</td>
-                              <td className="py-2.5 pr-3 text-right font-mono text-slate-600">
+                              <td className="py-3 pr-3 text-right font-mono">{formatBdt(p.revenuePoisha)}</td>
+                              <td className="py-3 pr-3 text-right font-mono text-muted-foreground">
                                 {formatBdt(p.cogsPoisha)}
                               </td>
-                              <td className="py-2.5 pr-3 text-right font-mono text-amber-700">
+                              <td className="py-3 pr-3 text-right font-mono text-amber-700 dark:text-amber-400">
                                 {formatBdt(p.adSpendPoisha)}
                               </td>
-                              <td className="py-2.5 pr-3 text-right font-mono text-rose-600">
+                              <td className="py-3 pr-3 text-right font-mono text-rose-600 dark:text-rose-400">
                                 {formatBdt(BigInt(p.logisticsFeesPoisha) + BigInt(p.damageLossPoisha))}
                               </td>
                               <td
-                                className={`py-2.5 pr-3 text-right font-mono font-extrabold ${
-                                  netBig >= 0n ? 'text-emerald-700' : 'text-rose-700'
+                                className={`py-3 pr-3 text-right font-mono font-extrabold ${
+                                  netBig >= 0n ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'
                                 }`}
                               >
                                 {formatBdt(p.netProfitPoisha)}{' '}
-                                <span className="text-[10px] font-semibold">({p.marginPct.toFixed(1)}%)</span>
+                                <span className="text-xs font-semibold">({p.marginPct.toFixed(1)}%)</span>
                               </td>
-                              <td className="py-2.5 text-right font-mono text-[11px]">
+                              <td className="py-3 text-right font-mono text-sm">
                                 <div>{formatBdt(p.deliveredCpaPoisha)}</div>
-                                <div className="text-slate-400">Max {formatBdt(p.breakEvenCpaPoisha)}</div>
+                                <div className="text-xs text-muted-foreground">Max {formatBdt(p.breakEvenCpaPoisha)}</div>
                               </td>
                             </tr>
                           );
@@ -385,23 +386,24 @@ export function ProfitabilityClient({ businessId }: { businessId: string }) {
           )
         ) : (
           <div className="grid gap-6 lg:grid-cols-12">
-            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-6">
+            <div className="rounded-xl border border-border bg-card p-5 shadow-xs lg:col-span-6">
               <div className="mb-4 flex items-center justify-between">
-                <h3 className="text-sm font-bold text-slate-900">
+                <h3 className="text-base font-bold text-foreground">
                   What-If Scenario Inputs (Pre-Loaded from Business Real Data)
                 </h3>
                 {data && (
-                  <button
+                  <Button
                     type="button"
+                    variant="outline"
+                    size="sm"
                     onClick={() => setSim(data.simulatorDefaults)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-700"
                   >
-                    <RefreshCw className="h-3 w-3" /> Reset 30d
-                  </button>
+                    <RefreshCw className="h-3.5 w-3.5" /> Reset 30d
+                  </Button>
                 )}
               </div>
 
-              <div className="grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-3">
+              <div className="grid gap-3.5 text-sm sm:grid-cols-2 lg:grid-cols-3">
                 {(
                   [
                     ['sellingPriceBdt', 'Selling Price (৳)'],
@@ -419,17 +421,17 @@ export function ProfitabilityClient({ businessId }: { businessId: string }) {
                     ['batchDamageLossBdt', 'Damage / Expiry Loss (৳)'],
                   ] as Array<[keyof typeof sim, string]>
                 ).map(([key, label]) => (
-                  <label key={key} className="block">
-                    <span className="mb-1 block font-semibold text-slate-600">{label}</span>
-                    <input
+                  <div key={key}>
+                    <Label className="mb-1.5 block text-sm">{label}</Label>
+                    <Input
                       type="number"
                       value={sim[key]}
                       onChange={(e) =>
                         setSim((prev) => ({ ...prev, [key]: Number(e.target.value) }))
                       }
-                      className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono"
+                      className="font-mono"
                     />
-                  </label>
+                  </div>
                 ))}
               </div>
             </div>
@@ -438,40 +440,43 @@ export function ProfitabilityClient({ businessId }: { businessId: string }) {
               <div
                 className={`rounded-xl border p-5 shadow-xs ${
                   simResult.netProfitPoisha >= 0n
-                    ? 'border-teal-300 bg-teal-50/70'
-                    : 'border-rose-300 bg-rose-50/70'
+                    ? 'border-teal-300 bg-teal-50/70 dark:border-teal-800 dark:bg-teal-950/30'
+                    : 'border-rose-300 bg-rose-50/70 dark:border-rose-800 dark:bg-rose-950/30'
                 }`}
               >
-                <p className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
                   Projected Net Profit
                 </p>
                 <p
                   className={`mt-1 text-3xl font-extrabold ${
-                    simResult.netProfitPoisha >= 0n ? 'text-teal-900' : 'text-rose-900'
+                    simResult.netProfitPoisha >= 0n ? 'text-teal-900 dark:text-teal-300' : 'text-rose-900 dark:text-rose-300'
                   }`}
                 >
                   {formatBdt(simResult.netProfitPoisha)}
                 </p>
-                <p className="mt-1 text-xs font-semibold text-slate-700">
+                <p className="mt-1.5 text-sm font-semibold text-foreground">
                   Margin: {simResult.netProfitMarginPct.toFixed(2)}% · Profit / Delivered:{' '}
                   {formatBdt(simResult.profitPerDeliveredOrderPoisha)} · Break-Even Raw CPA:{' '}
-                  <strong className="font-mono text-teal-800">
+                  <strong className="font-mono text-teal-800 dark:text-teal-300">
                     {formatBdt(simResult.breakEvenRawOrderCpaPoisha)}
                   </strong>
                 </p>
               </div>
 
-              <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-                <h4 className="mb-2 text-xs font-bold text-slate-900">
+              <div className="rounded-xl border border-border bg-card p-5 shadow-xs">
+                <h4 className="mb-2 text-sm font-bold text-foreground">
                   Projected Revenue &amp; Cost Waterfall (BDT)
                 </h4>
                 <div className="h-56 w-full">
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={simWaterfallChart}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                      <XAxis dataKey="stage" tick={{ fontSize: 10, fill: '#64748b' }} />
-                      <YAxis tick={{ fontSize: 10, fill: '#64748b' }} />
-                      <Tooltip formatter={(v: unknown) => `৳${Number(v || 0).toLocaleString('en-IN')}`} />
+                      <XAxis dataKey="stage" tick={{ fontSize: 12, fill: '#64748b' }} />
+                      <YAxis tick={{ fontSize: 12, fill: '#64748b' }} />
+                      <Tooltip
+                        formatter={(v: unknown) => `৳${Number(v || 0).toLocaleString('en-IN')}`}
+                        contentStyle={{ fontSize: '13px', borderRadius: '10px' }}
+                      />
                       <Bar dataKey="amount" name="Amount (৳)" fill="#0d9488" radius={[4, 4, 0, 0]} />
                     </BarChart>
                   </ResponsiveContainer>

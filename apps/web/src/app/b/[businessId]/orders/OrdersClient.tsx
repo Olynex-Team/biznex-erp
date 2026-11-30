@@ -17,19 +17,37 @@ import {
   Search,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Truck,
   UserCheck,
+  MoreHorizontal,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { formatBdt, poishaToBdt } from '@biznex/shared';
+import { formatBdt, parseSmartOrderText, poishaToBdt } from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
 import {
+  AppSelect,
+  Badge,
+  Button,
+  Checkbox,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
   EmptyState,
+  Input,
+  Label,
   Modal,
   PageHeader,
   SlideOver,
   StatusBadge,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  Textarea,
   exportToCsv,
 } from '@/components/ui';
 import { useLocale } from '@/i18n/LocaleProvider';
@@ -219,8 +237,11 @@ export function OrdersClient({ businessId }: { businessId: string }) {
   const [dProvider, setDProvider] = useState('STEADFAST');
   const [dFeeBdt, setDFeeBdt] = useState(100);
 
-  // Manual Order SlideOver (Multi-item + Customer preview)
-  const [showManual, setShowManual] = useState(false);
+  // Manual Order SlideOver (Multi-item + Smart WhatsApp Paste Parser + Customer preview)
+  const [showManual, setShowManual] = useState(
+    () => urlSearchParams.get('new') === '1',
+  );
+  const [smartPasteText, setSmartPasteText] = useState('');
   const [mSource, setMSource] = useState('WHATSAPP');
   const [mName, setMName] = useState('');
   const [mPhone, setMPhone] = useState('');
@@ -636,28 +657,17 @@ export function OrdersClient({ businessId }: { businessId: string }) {
           subtitle={t.orders.subtitle}
           actions={
             <>
-              <div className="flex rounded-lg border border-slate-200 bg-white p-1 text-xs font-bold">
-                <button
-                  type="button"
-                  onClick={() => setTab('ORDERS')}
-                  className={`rounded-md px-3 py-1.5 ${
-                    tab === 'ORDERS' ? 'bg-slate-900 text-white' : 'text-slate-600'
-                  }`}
-                >
-                  Orders ({totalOrders})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTab('ABANDONED')}
-                  className={`rounded-md px-3 py-1.5 ${
-                    tab === 'ABANDONED' ? 'bg-slate-900 text-white' : 'text-slate-600'
-                  }`}
-                >
-                  Abandoned ({abandoned.filter((a) => a.status === 'NEW').length})
-                </button>
-              </div>
-              <button
+              <Tabs value={tab} onValueChange={(v) => setTab(v as 'ORDERS' | 'ABANDONED')}>
+                <TabsList>
+                  <TabsTrigger value="ORDERS">Orders ({totalOrders})</TabsTrigger>
+                  <TabsTrigger value="ABANDONED">
+                    Abandoned ({abandoned.filter((a) => a.status === 'NEW').length})
+                  </TabsTrigger>
+                </TabsList>
+              </Tabs>
+              <Button
                 type="button"
+                variant="outline"
                 onClick={() =>
                   exportToCsv(
                     'orders-export.csv',
@@ -677,18 +687,13 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                     ]),
                   )
                 }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                <Download className="h-3.5 w-3.5" /> CSV
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowManual(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-700"
-              >
+                <Download className="h-4 w-4" /> CSV
+              </Button>
+              <Button type="button" variant="brand" onClick={() => setShowManual(true)}>
                 <PlusCircle className="h-4 w-4" />
                 {t.orders.manualOrder}
-              </button>
+              </Button>
             </>
           }
         />
@@ -698,29 +703,26 @@ export function OrdersClient({ businessId }: { businessId: string }) {
             {/* Status Funnel Tabs */}
             <div className="flex flex-wrap gap-1.5">
               {STATUS_TABS.map((s) => (
-                <button
+                <Button
                   key={s}
                   type="button"
+                  size="sm"
+                  variant={statusFilter === s ? 'brand' : 'outline'}
                   onClick={() => {
                     setPage(1);
                     setStatusFilter(s);
                   }}
-                  className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition ${
-                    statusFilter === s
-                      ? 'bg-teal-600 text-white'
-                      : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                  }`}
                 >
                   {s} {s !== 'ALL' && funnelCounts[s] ? `(${funnelCounts[s]})` : ''}
-                </button>
+                </Button>
               ))}
             </div>
 
             {/* Search & Multi-Facet Filters */}
-            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-3">
-              <div className="relative min-w-[210px] flex-1">
-                <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
-                <input
+            <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card p-3.5 shadow-xs">
+              <div className="relative min-w-[230px] flex-1">
+                <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
+                <Input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   onKeyDown={(e) => {
@@ -730,145 +732,153 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                     }
                   }}
                   placeholder="Search Order #, Phone, Customer, Tracking..."
-                  className="w-full rounded-lg border border-slate-300 py-1.5 pl-8 pr-3 text-xs"
+                  className="pl-9"
                 />
               </div>
-              <select
+              <AppSelect
                 value={sourceFilter}
-                onChange={(e) => {
+                onValueChange={(v) => {
                   setPage(1);
-                  setSourceFilter(e.target.value);
+                  setSourceFilter(v);
                 }}
-                className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium"
-              >
-                <option value="ALL">All Sources</option>
-                <option value="WEBSITE">Website</option>
-                <option value="LANDING_PAGE">Landing Page</option>
-                <option value="WHATSAPP">WhatsApp</option>
-                <option value="FACEBOOK">Facebook</option>
-                <option value="PHONE">Phone Call</option>
-                <option value="SHOWROOM_POS">Showroom POS</option>
-              </select>
-              <select
+                options={[
+                  { value: 'ALL', label: 'All Sources' },
+                  { value: 'WEBSITE', label: 'Website' },
+                  { value: 'LANDING_PAGE', label: 'Landing Page' },
+                  { value: 'WHATSAPP', label: 'WhatsApp' },
+                  { value: 'FACEBOOK', label: 'Facebook' },
+                  { value: 'PHONE', label: 'Phone Call' },
+                  { value: 'SHOWROOM_POS', label: 'Showroom POS' },
+                ]}
+                triggerClassName="w-40"
+              />
+              <AppSelect
                 value={fraudFilter}
-                onChange={(e) => {
+                onValueChange={(v) => {
                   setPage(1);
-                  setFraudFilter(e.target.value);
+                  setFraudFilter(v);
                 }}
-                className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium"
-              >
-                <option value="ALL">All Risk Levels</option>
-                <option value="SAFE">SAFE</option>
-                <option value="WARNING">WARNING</option>
-                <option value="RISK">RISK</option>
-                <option value="BLOCKED">BLOCKED</option>
-              </select>
-              <select
+                options={[
+                  { value: 'ALL', label: 'All Risk Levels' },
+                  { value: 'SAFE', label: 'SAFE' },
+                  { value: 'WARNING', label: 'WARNING' },
+                  { value: 'RISK', label: 'RISK' },
+                  { value: 'BLOCKED', label: 'BLOCKED' },
+                ]}
+                triggerClassName="w-40"
+              />
+              <AppSelect
                 value={dateFilter}
-                onChange={(e) => {
+                onValueChange={(v) => {
                   setPage(1);
-                  setDateFilter(e.target.value);
+                  setDateFilter(v);
                 }}
-                className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium"
-              >
-                <option value="ALL">All Dates</option>
-                <option value="TODAY">Today (Dhaka)</option>
-                <option value="YESTERDAY">Yesterday</option>
-                <option value="LAST7DAYS">Last 7 Days</option>
-                <option value="THIS_MONTH">This Month</option>
-              </select>
-              <button
+                options={[
+                  { value: 'ALL', label: 'All Dates' },
+                  { value: 'TODAY', label: 'Today (Dhaka)' },
+                  { value: 'YESTERDAY', label: 'Yesterday' },
+                  { value: 'LAST7DAYS', label: 'Last 7 Days' },
+                  { value: 'THIS_MONTH', label: 'This Month' },
+                ]}
+                triggerClassName="w-44"
+              />
+              <Button
                 type="button"
                 onClick={() => {
                   setPage(1);
                   load(1);
                 }}
-                className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white"
               >
                 {t.common.filter}
-              </button>
+              </Button>
             </div>
 
             {/* High-Velocity Bulk Action Bar */}
             {selectedIds.length > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-teal-300 bg-teal-950 px-4 py-2.5 text-xs text-white shadow-md">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-teal-400 bg-teal-950 px-4 py-3 text-sm text-white shadow-md">
                 <span className="flex items-center gap-2 font-bold">
                   <CheckSquare className="h-4 w-4 text-teal-400" />
                   {selectedIds.length} order(s) selected
                 </span>
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
+                  <Button
                     type="button"
+                    size="sm"
                     disabled={bulkBusy}
                     onClick={() => handleBulkStatus('CONFIRMED')}
-                    className="rounded-lg bg-blue-600 px-3 py-1.5 font-semibold hover:bg-blue-500"
+                    className="bg-blue-600 text-white hover:bg-blue-500"
                   >
                     {t.orders.bulkConfirm}
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
+                    size="sm"
                     disabled={bulkBusy}
                     onClick={() => handleBulkStatus('PACKING')}
-                    className="rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold hover:bg-indigo-500"
+                    className="bg-indigo-600 text-white hover:bg-indigo-500"
                   >
                     Mark Packing
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
+                    size="sm"
+                    variant="brand"
                     disabled={bulkBusy}
                     onClick={() => setBulkDispatchOpen(true)}
-                    className="inline-flex items-center gap-1 rounded-lg bg-teal-600 px-3 py-1.5 font-semibold hover:bg-teal-500"
                   >
-                    <Truck className="h-3.5 w-3.5" /> {t.orders.bulkDispatch}
-                  </button>
-                  <button
+                    <Truck className="h-4 w-4" /> {t.orders.bulkDispatch}
+                  </Button>
+                  <Button
                     type="button"
+                    size="sm"
+                    variant="secondary"
                     onClick={() => openPicklistOrStickers(selectedIds, 'PICKLIST')}
-                    className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-3 py-1.5 font-semibold hover:bg-slate-700"
                   >
-                    <ClipboardList className="h-3.5 w-3.5" /> {t.orders.warehousePicklist}
-                  </button>
-                  <button
+                    <ClipboardList className="h-4 w-4" /> {t.orders.warehousePicklist}
+                  </Button>
+                  <Button
                     type="button"
+                    size="sm"
+                    variant="secondary"
                     onClick={() => openPicklistOrStickers(selectedIds, 'STICKERS')}
-                    className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-3 py-1.5 font-semibold hover:bg-slate-700"
                   >
-                    <Printer className="h-3.5 w-3.5" /> {t.orders.bulkPrintStickers}
-                  </button>
-                  <button
+                    <Printer className="h-4 w-4" /> {t.orders.bulkPrintStickers}
+                  </Button>
+                  <Button
                     type="button"
+                    size="sm"
+                    variant="ghost"
                     onClick={() => setSelectedIds([])}
-                    className="px-2 py-1 text-slate-300 hover:text-white"
+                    className="text-slate-300 hover:bg-white/10 hover:text-white"
                   >
                     Clear
-                  </button>
+                  </Button>
                 </div>
               </div>
             )}
 
             {/* Orders Table */}
-            <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
+            <div className="overflow-x-auto rounded-xl border border-border bg-card shadow-xs">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-border bg-muted/60 text-xs uppercase text-muted-foreground">
                   <tr>
-                    <th className="w-8 px-3 py-2.5">
-                      <input
-                        type="checkbox"
+                    <th className="w-10 px-3 py-3">
+                      <Checkbox
                         checked={orders.length > 0 && selectedIds.length === orders.length}
-                        onChange={toggleAllVisible}
-                        className="h-4 w-4 accent-teal-600"
+                        onCheckedChange={() => toggleAllVisible()}
+                        aria-label="Select all visible orders"
                       />
                     </th>
-                    <th className="px-3 py-2.5 font-semibold">Order / Source</th>
-                    <th className="px-3 py-2.5 font-semibold">Customer &amp; Address</th>
-                    <th className="px-3 py-2.5 font-semibold">Fraud Guard</th>
-                    <th className="px-3 py-2.5 font-semibold">Items</th>
-                    <th className="px-3 py-2.5 text-right font-semibold">Total / COD</th>
-                    <th className="px-3 py-2.5 font-semibold">Status / Courier</th>
-                    <th className="px-3 py-2.5 text-right font-semibold">Actions</th>
+                    <th className="px-3 py-3 font-semibold">Order / Source</th>
+                    <th className="px-3 py-3 font-semibold">Customer &amp; Address</th>
+                    <th className="px-3 py-3 font-semibold">Fraud Guard</th>
+                    <th className="px-3 py-3 font-semibold">Items</th>
+                    <th className="px-3 py-3 text-right font-semibold">Total / COD</th>
+                    <th className="px-3 py-3 font-semibold">Status / Courier</th>
+                    <th className="px-3 py-3 text-right font-semibold">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-border/70">
                   {orders.length === 0 ? (
                     <tr>
                       <td colSpan={8} className="p-6">
@@ -882,144 +892,172 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                     orders.map((o) => (
                       <tr
                         key={o.id}
-                        className={`transition hover:bg-slate-50/80 ${
-                          selectedIds.includes(o.id) ? 'bg-teal-50/40' : ''
+                        className={`transition-colors hover:bg-muted/40 ${
+                          selectedIds.includes(o.id) ? 'bg-teal-50/40 dark:bg-teal-950/20' : ''
                         }`}
                       >
-                        <td className="px-3 py-3">
-                          <input
-                            type="checkbox"
+                        <td className="px-3 py-3.5">
+                          <Checkbox
                             checked={selectedIds.includes(o.id)}
-                            onChange={() => toggleRow(o.id)}
-                            className="h-4 w-4 accent-teal-600"
+                            onCheckedChange={() => toggleRow(o.id)}
+                            aria-label={`Select order ${o.orderNumber}`}
                           />
                         </td>
                         <td
-                          className="cursor-pointer px-3 py-3"
+                          className="cursor-pointer px-3 py-3.5"
                           onClick={() => openOrderDetail(o, 'OVERVIEW')}
                         >
-                          <p className="font-mono font-bold text-teal-800 hover:underline">
+                          <p className="font-mono font-bold text-teal-800 hover:underline dark:text-teal-400">
                             {o.orderNumber}
                           </p>
-                          <span className="inline-block rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
-                            {o.source}
-                          </span>
-                          {o.isDuplicateFlagged && (
-                            <span className="ml-1 inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
-                              DUP 24h
-                            </span>
-                          )}
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            <Badge variant="secondary">{o.source}</Badge>
+                            {o.isDuplicateFlagged && (
+                              <Badge variant="warning">DUP 24h</Badge>
+                            )}
+                          </div>
                           {o.assignedTo && (
-                            <span className="mt-1 block text-[10px] text-slate-500">
+                            <span className="mt-1 block text-xs text-muted-foreground">
                               Mod: {o.assignedTo.fullName}
                             </span>
                           )}
                         </td>
                         <td
-                          className="max-w-[220px] cursor-pointer px-3 py-3"
+                          className="max-w-[230px] cursor-pointer px-3 py-3.5"
                           onClick={() => openOrderDetail(o, 'CUSTOMER')}
                         >
-                          <p className="font-bold text-slate-900">{o.customerName}</p>
-                          <p className="font-mono text-slate-700">{o.normalizedPhone}</p>
-                          <p className="truncate text-[11px] text-slate-500">
+                          <p className="font-bold text-foreground">{o.customerName}</p>
+                          <p className="font-mono text-foreground">{o.normalizedPhone}</p>
+                          <p className="truncate text-sm text-muted-foreground">
                             {o.customerAddress}
                           </p>
                         </td>
-                        <td className="px-3 py-3">
-                          <div className="flex flex-col items-start gap-1">
+                        <td className="px-3 py-3.5">
+                          <div className="flex flex-col items-start gap-1.5">
                             <StatusBadge
                               status={o.fraudStatus}
                               label={`${o.fraudStatus}${
                                 o.fraudSuccessRatePct != null ? ` ${o.fraudSuccessRatePct}%` : ''
                               }`}
                             />
-                            <button
+                            <Button
                               type="button"
+                              variant="link"
+                              size="xs"
                               onClick={() => runFraudCheck(o.normalizedPhone)}
-                              className="inline-flex items-center gap-1 text-[10px] font-semibold text-teal-700 hover:underline"
+                              className="h-auto px-0 text-xs text-teal-700 dark:text-teal-400"
                             >
-                              <ShieldCheck className="h-3 w-3" /> Check BDCourier
-                            </button>
+                              <ShieldCheck className="h-3.5 w-3.5" /> Check BDCourier
+                            </Button>
                           </div>
                         </td>
-                        <td className="px-3 py-3">
+                        <td className="px-3 py-3.5">
                           {o.items.map((it) => (
-                            <p key={it.id} className="text-[11px] text-slate-700">
+                            <p key={it.id} className="text-sm text-foreground">
                               {it.title} × <strong>{it.quantity}</strong>
                             </p>
                           ))}
                         </td>
-                        <td className="px-3 py-3 text-right font-mono tabular-nums">
-                          <p className="font-bold text-slate-900">
+                        <td className="px-3 py-3.5 text-right font-mono tabular-nums">
+                          <p className="font-bold text-foreground">
                             {formatBdt(o.totalPoisha)}
                           </p>
-                          <p className="text-[11px] text-slate-500">
+                          <p className="text-sm text-muted-foreground">
                             COD: {formatBdt(o.codAmountPoisha)}
                           </p>
                         </td>
-                        <td className="px-3 py-3">
+                        <td className="px-3 py-3.5">
                           <StatusBadge status={o.status} />
                           {o.shipment?.trackingCode && (
-                            <p className="mt-1 font-mono text-[10px] text-teal-700">
+                            <p className="mt-1 font-mono text-xs text-teal-700 dark:text-teal-400">
                               {o.shipment.provider}: {o.shipment.trackingCode}
                             </p>
                           )}
                         </td>
-                        <td className="px-3 py-3 text-right">
-                          <div className="flex flex-wrap justify-end gap-1">
+                        <td className="px-3 py-3.5 text-right">
+                          <div className="flex flex-wrap justify-end gap-1.5">
                             {o.status === 'PENDING' && (
-                              <button
+                              <Button
                                 type="button"
+                                size="xs"
                                 onClick={() => changeStatus(o.id, 'CONFIRMED')}
-                                className="rounded bg-blue-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-blue-700"
+                                className="bg-blue-600 text-white hover:bg-blue-700"
                               >
                                 Confirm
-                              </button>
+                              </Button>
                             )}
                             {(o.status === 'CONFIRMED' || o.status === 'PACKING') &&
                               !o.shipment?.trackingCode && (
-                                <button
+                                <Button
                                   type="button"
+                                  size="xs"
+                                  variant="brand"
                                   onClick={() => setDispatchOrder(o)}
-                                  className="inline-flex items-center gap-1 rounded bg-teal-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-teal-700"
                                 >
-                                  <Truck className="h-3 w-3" /> Dispatch
-                                </button>
+                                  <Truck className="h-3.5 w-3.5" /> Dispatch
+                                </Button>
                               )}
                             {o.status === 'DISPATCHED' && (
                               <>
-                                <button
+                                <Button
                                   type="button"
+                                  size="xs"
                                   onClick={() => changeStatus(o.id, 'DELIVERED')}
-                                  className="rounded bg-emerald-600 px-2 py-1 text-[10px] font-semibold text-white"
+                                  className="bg-emerald-600 text-white hover:bg-emerald-700"
                                 >
                                   Delivered
-                                </button>
-                                <button
+                                </Button>
+                                <Button
                                   type="button"
+                                  size="xs"
+                                  variant="destructive"
                                   onClick={() => changeStatus(o.id, 'RETURNED')}
-                                  className="rounded bg-rose-600 px-2 py-1 text-[10px] font-semibold text-white"
                                 >
                                   Returned
-                                </button>
+                                </Button>
                               </>
                             )}
-                            <button
-                              type="button"
-                              onClick={() => openOrderDetail(o, 'EDIT')}
-                              className="rounded border border-slate-200 p-1 text-slate-600 hover:bg-slate-100"
-                              title="View / Edit Order"
-                            >
-                              <Edit3 className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => openPicklistOrStickers([o.id], 'STICKERS')}
-                              className="rounded border border-slate-200 p-1 text-slate-600 hover:bg-slate-100"
-                              title="Print 4×6 Thermal Sticker"
-                            >
-                              <Printer className="h-3.5 w-3.5" />
-                            </button>
+                            <DropdownMenu>
+                              <DropdownMenuTrigger asChild>
+                                <Button type="button" variant="outline" size="icon-sm">
+                                  <MoreHorizontal className="h-4 w-4" />
+                                </Button>
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="end" className="w-52">
+                                <DropdownMenuLabel>{o.orderNumber}</DropdownMenuLabel>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem onClick={() => openOrderDetail(o, 'OVERVIEW')}>
+                                  <MessageSquarePlus className="h-4 w-4" />
+                                  <span>Timeline &amp; Notes</span>
+                                </DropdownMenuItem>
+                                <DropdownMenuItem onClick={() => openOrderDetail(o, 'EDIT')}>
+                                  <Edit3 className="h-4 w-4" />
+                                  <span>Edit / Upsell / Assign</span>
+                                </DropdownMenuItem>
+                                <DropdownMenuItem onClick={() => openOrderDetail(o, 'CUSTOMER')}>
+                                  <UserCheck className="h-4 w-4" />
+                                  <span>Customer 360° Profile</span>
+                                </DropdownMenuItem>
+                                <DropdownMenuItem onClick={() => openPicklistOrStickers([o.id], 'STICKERS')}>
+                                  <Printer className="h-4 w-4" />
+                                  <span>Print 4×6 Thermal Sticker</span>
+                                </DropdownMenuItem>
+                                <DropdownMenuItem onClick={() => runFraudCheck(o.normalizedPhone)}>
+                                  <ShieldCheck className="h-4 w-4 text-teal-600" />
+                                  <span>Run BDCourier Check</span>
+                                </DropdownMenuItem>
+                                <DropdownMenuSeparator />
+                                {o.status !== 'CANCELLED' && o.status !== 'DELIVERED' && (
+                                  <DropdownMenuItem
+                                    onClick={() => changeStatus(o.id, 'CANCELLED')}
+                                    className="text-rose-600 focus:text-rose-600"
+                                  >
+                                    <Ban className="h-4 w-4" />
+                                    <span>Cancel Order</span>
+                                  </DropdownMenuItem>
+                                )}
+                              </DropdownMenuContent>
+                            </DropdownMenu>
                           </div>
                         </td>
                       </tr>
@@ -1029,61 +1067,65 @@ export function OrdersClient({ businessId }: { businessId: string }) {
               </table>
 
               {/* Pagination Footer */}
-              <div className="flex items-center justify-between border-t border-slate-200 bg-slate-50 px-4 py-2.5 text-xs text-slate-600">
+              <div className="flex items-center justify-between border-t border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
                 <span>
-                  Showing page <strong>{page}</strong> of <strong>{totalPages}</strong> ({totalOrders} orders)
+                  Showing page <strong className="text-foreground">{page}</strong> of{' '}
+                  <strong className="text-foreground">{totalPages}</strong> ({totalOrders} orders)
                 </span>
-                <div className="flex gap-1.5">
-                  <button
+                <div className="flex gap-2">
+                  <Button
                     type="button"
+                    variant="outline"
+                    size="sm"
                     disabled={page <= 1}
                     onClick={() => setPage((p) => Math.max(1, p - 1))}
-                    className="rounded border border-slate-300 bg-white px-2.5 py-1 font-semibold disabled:opacity-40"
                   >
                     Prev
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
+                    variant="outline"
+                    size="sm"
                     disabled={page >= totalPages}
                     onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                    className="rounded border border-slate-300 bg-white px-2.5 py-1 font-semibold disabled:opacity-40"
                   >
                     Next
-                  </button>
+                  </Button>
                 </div>
               </div>
             </div>
           </>
         ) : (
-          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-200 text-slate-500">
+          <div className="overflow-x-auto rounded-xl border border-border bg-card p-4 shadow-xs">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-border text-xs uppercase text-muted-foreground">
                 <tr>
-                  <th className="py-2 pr-3">Phone</th>
-                  <th className="py-2 pr-3">Customer</th>
-                  <th className="py-2 pr-3">Status</th>
-                  <th className="py-2 text-right">Action</th>
+                  <th className="py-2.5 pr-3">Phone</th>
+                  <th className="py-2.5 pr-3">Customer</th>
+                  <th className="py-2.5 pr-3">Status</th>
+                  <th className="py-2.5 text-right">Action</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-border/70">
                 {abandoned.map((ab) => (
-                  <tr key={ab.id}>
-                    <td className="py-2.5 pr-3 font-mono font-bold">{ab.phone}</td>
-                    <td className="py-2.5 pr-3">
+                  <tr key={ab.id} className="hover:bg-muted/40">
+                    <td className="py-3 pr-3 font-mono font-bold text-foreground">{ab.phone}</td>
+                    <td className="py-3 pr-3 text-foreground">
                       {ab.customerName || 'Unknown'} · {ab.address || '-'}
                     </td>
-                    <td className="py-2.5 pr-3">
+                    <td className="py-3 pr-3">
                       <StatusBadge status={ab.status} />
                     </td>
-                    <td className="py-2.5 text-right">
+                    <td className="py-3 text-right">
                       {ab.status !== 'CONVERTED' && (
-                        <button
+                        <Button
                           type="button"
+                          variant="brand"
+                          size="sm"
                           onClick={() => convertAbandoned(ab.id)}
-                          className="rounded bg-teal-600 px-2.5 py-1 text-[11px] font-semibold text-white"
                         >
                           Convert to Order
-                        </button>
+                        </Button>
                       )}
                     </td>
                   </tr>
@@ -1102,47 +1144,108 @@ export function OrdersClient({ businessId }: { businessId: string }) {
         subtitle="WhatsApp, Facebook, Messenger & Hotline order entry with live customer risk preview"
         width="xl"
       >
-        <form onSubmit={handleCreateManual} className="space-y-4 text-xs">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <label className="block">
-              <span className="mb-1 block font-semibold text-slate-700">Order Source</span>
-              <select
-                value={mSource}
-                onChange={(e) => setMSource(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2"
+        <form onSubmit={handleCreateManual} className="space-y-4 text-sm">
+          {/* Smart WhatsApp / Messenger Paste-to-Order Parser */}
+          <div className="rounded-xl border border-teal-200 bg-teal-50/50 p-3.5 dark:border-teal-900 dark:bg-teal-950/30">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-sm font-bold text-teal-900 dark:text-teal-200">
+                <Sparkles className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+                Smart Paste-to-Order (Bangla / English WhatsApp)
+              </span>
+              <Badge variant="outline">Auto-detects Phone, Dhaka ৳70/৳120 &amp; SKU</Badge>
+            </div>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <Textarea
+                rows={2}
+                value={smartPasteText}
+                onChange={(e) => setSmartPasteText(e.target.value)}
+                placeholder={'Paste raw customer chat: e.g.\nনাম: রাশেদ করিম\nফোন: ০১৭১১-২২৩৩৪৪\nঠিকানা: উত্তরা সেক্টর ৭, ঢাকা'}
+                className="min-h-[60px] flex-1 bg-background text-sm"
+              />
+              <Button
+                type="button"
+                variant="brand"
+                className="shrink-0 self-end sm:self-stretch"
+                onClick={() => {
+                  const parsed = parseSmartOrderText(
+                    smartPasteText,
+                    variants.map((v) => ({
+                      id: v.id,
+                      sku: v.sku,
+                      name: v.product.name,
+                      variantName: v.variantName,
+                    })),
+                  );
+                  if (parsed.customerName) setMName(parsed.customerName);
+                  if (parsed.customerPhone) setMPhone(parsed.customerPhone);
+                  if (parsed.customerAddress) setMAddress(parsed.customerAddress);
+                  setMDeliveryBdt(parsed.deliveryChargeBdt);
+                  if (parsed.matchedVariantId) {
+                    const matched = variants.find((v) => v.id === parsed.matchedVariantId);
+                    if (matched) {
+                      setMItems([
+                        {
+                          variantId: matched.id,
+                          sku: matched.sku,
+                          title: matched.product.name,
+                          variantLabel: matched.variantName,
+                          quantity: parsed.quantity,
+                          unitPriceBdt: poishaToBdt(matched.retailPricePoisha),
+                        },
+                      ]);
+                    }
+                  }
+                  toast.success(
+                    `Extracted (${parsed.confidence}): ${parsed.deliveryZone === 'DHAKA' ? 'Dhaka ৳70' : 'Outside Dhaka ৳120'}${
+                      parsed.matchedLabel ? ` · Matched ${parsed.matchedLabel}` : ''
+                    }`,
+                  );
+                }}
               >
-                <option value="WHATSAPP">WhatsApp</option>
-                <option value="MESSENGER">Messenger</option>
-                <option value="FACEBOOK">Facebook Comment</option>
-                <option value="PHONE">Phone Call</option>
-                <option value="WHOLESALE_B2B">Wholesale / Dealer</option>
-              </select>
-            </label>
-            <label className="block">
-              <span className="mb-1 block font-semibold text-slate-700">Phone Number *</span>
-              <input
+                <Sparkles className="h-4 w-4" />
+                Smart Extract
+              </Button>
+            </div>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <Label className="mb-1.5 block">Order Source</Label>
+              <AppSelect
+                value={mSource}
+                onValueChange={setMSource}
+                options={[
+                  { value: 'WHATSAPP', label: 'WhatsApp' },
+                  { value: 'MESSENGER', label: 'Messenger' },
+                  { value: 'FACEBOOK', label: 'Facebook Comment' },
+                  { value: 'PHONE', label: 'Phone Call' },
+                  { value: 'WHOLESALE_B2B', label: 'Wholesale / Dealer' },
+                ]}
+              />
+            </div>
+            <div>
+              <Label className="mb-1.5 block">Phone Number *</Label>
+              <Input
                 required
                 value={mPhone}
                 onChange={(e) => setMPhone(e.target.value)}
                 placeholder="017XXXXXXXX"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
+                className="font-mono"
               />
-            </label>
+            </div>
           </div>
 
           {mPhonePreview && (
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+            <div className="rounded-xl border border-border bg-muted/40 p-3.5">
               <div className="flex items-center justify-between">
-                <span className="font-bold text-slate-800">
+                <span className="font-bold text-foreground">
                   Existing Customer History ({mPhonePreview.normalizedPhone})
                 </span>
                 {mPhonePreview.blacklistMatches.length > 0 && (
-                  <span className="rounded bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white">
-                    BLACKLISTED
-                  </span>
+                  <Badge variant="destructive">BLACKLISTED</Badge>
                 )}
               </div>
-              <p className="mt-1 text-[11px] text-slate-600">
+              <p className="mt-1 text-sm text-muted-foreground">
                 Past Orders: <strong>{mPhonePreview.stats.totalOrders}</strong> · Delivered:{' '}
                 <strong>{mPhonePreview.stats.deliveredCount}</strong> · Returned:{' '}
                 <strong className="text-rose-600">{mPhonePreview.stats.returnedCount}</strong>
@@ -1153,29 +1256,28 @@ export function OrdersClient({ businessId }: { businessId: string }) {
           )}
 
           <div className="grid gap-3">
-            <input
+            <Input
               required
               value={mName}
               onChange={(e) => setMName(e.target.value)}
               placeholder="Customer Full Name *"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2"
             />
-            <textarea
+            <Textarea
               required
               rows={2}
               value={mAddress}
               onChange={(e) => setMAddress(e.target.value)}
               placeholder="Full Delivery Address (Bangla or English) *"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2"
             />
           </div>
 
           {/* Multi-Item Builder */}
-          <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+          <div className="space-y-2.5 rounded-xl border border-border bg-muted/40 p-3.5">
             <div className="flex items-center justify-between">
-              <span className="font-bold text-slate-900">Order Items</span>
-              <button
+              <span className="font-bold text-foreground">Order Items</span>
+              <Button
                 type="button"
+                size="sm"
                 onClick={() => {
                   const first = variants[0];
                   setMItems((prev) => [
@@ -1190,42 +1292,42 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                     },
                   ]);
                 }}
-                className="inline-flex items-center gap-1 rounded bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white"
               >
-                <Plus className="h-3 w-3" /> Add Item
-              </button>
+                <Plus className="h-3.5 w-3.5" /> Add Item
+              </Button>
             </div>
             {mItems.map((it, idx) => (
               <div key={idx} className="grid grid-cols-12 items-center gap-2">
-                <select
-                  value={it.variantId || ''}
-                  onChange={(e) => {
-                    const found = variants.find((v) => v.id === e.target.value);
-                    setMItems((prev) =>
-                      prev.map((row, rIdx) =>
-                        rIdx === idx && found
-                          ? {
-                              variantId: found.id,
-                              sku: found.sku,
-                              title: found.product.name,
-                              variantLabel: found.variantName,
-                              quantity: row.quantity,
-                              unitPriceBdt: poishaToBdt(found.retailPricePoisha),
-                            }
-                          : row,
-                      ),
-                    );
-                  }}
-                  className="col-span-6 rounded-lg border border-slate-300 bg-white px-2 py-1.5"
-                >
-                  <option value="">Custom SKU...</option>
-                  {variants.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.product.name} ({v.sku}) · Avail: {v.quantityAvailable}
-                    </option>
-                  ))}
-                </select>
-                <input
+                <div className="col-span-6">
+                  <AppSelect
+                    value={it.variantId || ''}
+                    onValueChange={(val) => {
+                      const found = variants.find((v) => v.id === val);
+                      setMItems((prev) =>
+                        prev.map((row, rIdx) =>
+                          rIdx === idx && found
+                            ? {
+                                variantId: found.id,
+                                sku: found.sku,
+                                title: found.product.name,
+                                variantLabel: found.variantName,
+                                quantity: row.quantity,
+                                unitPriceBdt: poishaToBdt(found.retailPricePoisha),
+                              }
+                            : row,
+                        ),
+                      );
+                    }}
+                    options={[
+                      { value: '', label: 'Custom SKU...' },
+                      ...variants.map((v) => ({
+                        value: v.id,
+                        label: `${v.product.name} (${v.sku}) · Avail: ${v.quantityAvailable}`,
+                      })),
+                    ]}
+                  />
+                </div>
+                <Input
                   type="number"
                   min={1}
                   value={it.quantity}
@@ -1236,9 +1338,9 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                       ),
                     )
                   }
-                  className="col-span-2 rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-mono"
+                  className="col-span-2 font-mono"
                 />
-                <input
+                <Input
                   type="number"
                   min={0}
                   value={it.unitPriceBdt}
@@ -1249,86 +1351,80 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                       ),
                     )
                   }
-                  className="col-span-3 rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-mono"
+                  className="col-span-3 font-mono"
                 />
-                <button
+                <Button
                   type="button"
+                  variant="ghost"
+                  size="icon-sm"
                   onClick={() => setMItems((prev) => prev.filter((_, rIdx) => rIdx !== idx))}
-                  className="col-span-1 flex justify-center text-rose-500"
+                  className="col-span-1 text-rose-500 hover:bg-rose-50 hover:text-rose-700"
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+                  <Trash2 className="h-4 w-4" />
+                </Button>
               </div>
             ))}
           </div>
 
-          <div className="grid grid-cols-3 gap-2">
-            <label className="block">
-              <span className="mb-1 block font-semibold text-slate-600">Delivery Charge (৳)</span>
-              <input
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <Label className="mb-1.5 block">Delivery Charge (৳)</Label>
+              <Input
                 type="number"
                 min={0}
                 value={mDeliveryBdt}
                 onChange={(e) => setMDeliveryBdt(Number(e.target.value))}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
+                className="font-mono"
               />
-            </label>
-            <label className="block">
-              <span className="mb-1 block font-semibold text-slate-600">Discount (৳)</span>
-              <input
+            </div>
+            <div>
+              <Label className="mb-1.5 block">Discount (৳)</Label>
+              <Input
                 type="number"
                 min={0}
                 value={mDiscountBdt}
                 onChange={(e) => setMDiscountBdt(Number(e.target.value))}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
+                className="font-mono"
               />
-            </label>
-            <label className="block">
-              <span className="mb-1 block font-semibold text-slate-600">Advance Paid (৳)</span>
-              <input
+            </div>
+            <div>
+              <Label className="mb-1.5 block">Advance Paid (৳)</Label>
+              <Input
                 type="number"
                 min={0}
                 value={mAdvanceBdt}
                 onChange={(e) => setMAdvanceBdt(Number(e.target.value))}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
+                className="font-mono"
               />
-            </label>
+            </div>
           </div>
 
-          <input
+          <Input
             value={mNote}
             onChange={(e) => setMNote(e.target.value)}
             placeholder="Courier / Packing Note (optional)"
-            className="w-full rounded-lg border border-slate-300 px-3 py-2"
           />
 
           <div className="flex items-center justify-between rounded-xl bg-slate-900 p-4 text-white">
             <div>
-              <p className="text-[11px] text-slate-400">Grand Total</p>
-              <p className="font-mono text-lg font-extrabold">৳{manualTotalBdt.toLocaleString('en-IN')}</p>
+              <p className="text-xs text-slate-400">Grand Total</p>
+              <p className="font-mono text-xl font-extrabold">৳{manualTotalBdt.toLocaleString('en-IN')}</p>
             </div>
             <div className="text-right">
-              <p className="text-[11px] text-teal-300">Collectible COD</p>
-              <p className="font-mono text-lg font-extrabold text-teal-400">
+              <p className="text-xs text-teal-300">Collectible COD</p>
+              <p className="font-mono text-xl font-extrabold text-teal-400">
                 ৳{manualCodBdt.toLocaleString('en-IN')}
               </p>
             </div>
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setShowManual(false)}
-              className="rounded-lg border border-slate-300 px-4 py-2 font-semibold"
-            >
+            <Button type="button" variant="outline" onClick={() => setShowManual(false)}>
               Cancel
-            </button>
-            <button
-              type="submit"
-              className="rounded-lg bg-teal-600 px-5 py-2 font-semibold text-white hover:bg-teal-700"
-            >
+            </Button>
+            <Button type="submit" variant="brand">
               Create Order
-            </button>
+            </Button>
           </div>
         </form>
       </SlideOver>
@@ -1346,66 +1442,55 @@ export function OrdersClient({ businessId }: { businessId: string }) {
         width="2xl"
       >
         {detailOrder && (
-          <div className="space-y-4 text-xs">
+          <div className="space-y-4 text-sm">
             {/* Drawer Sub-Tabs */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
-              <div className="flex gap-1.5">
-                {(
-                  [
-                    ['OVERVIEW', 'Overview & Call Log'],
-                    ['CUSTOMER', t.orders.customer360],
-                    ['EDIT', t.orders.editOrder],
-                  ] as const
-                ).map(([key, label]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => setDetailTab(key)}
-                    className={`rounded-lg px-3 py-1.5 font-bold ${
-                      detailTab === key
-                        ? 'bg-slate-900 text-white'
-                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-              <button
-                type="button"
-                onClick={() => copyWhatsAppSummary(detailOrder)}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
+              <Tabs
+                value={detailTab}
+                onValueChange={(v) => setDetailTab(v as 'OVERVIEW' | 'CUSTOMER' | 'EDIT')}
               >
-                <Copy className="h-3.5 w-3.5" /> WhatsApp Copy
-              </button>
+                <TabsList>
+                  <TabsTrigger value="OVERVIEW">Overview &amp; Call Log</TabsTrigger>
+                  <TabsTrigger value="CUSTOMER">{t.orders.customer360}</TabsTrigger>
+                  <TabsTrigger value="EDIT">{t.orders.editOrder}</TabsTrigger>
+                </TabsList>
+              </Tabs>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => copyWhatsAppSummary(detailOrder)}
+              >
+                <Copy className="h-4 w-4" /> WhatsApp Copy
+              </Button>
             </div>
 
             {detailTab === 'OVERVIEW' && (
               <div className="space-y-4">
-                <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-2">
+                <div className="grid gap-3 rounded-xl border border-border bg-muted/40 p-4 sm:grid-cols-2">
                   <div>
-                    <p className="text-[11px] font-semibold text-slate-500">Status &amp; Courier</p>
-                    <div className="mt-1 flex items-center gap-2">
+                    <p className="text-xs font-semibold uppercase text-muted-foreground">Status &amp; Courier</p>
+                    <div className="mt-1.5 flex items-center gap-2">
                       <StatusBadge status={detailOrder.status} />
                       <StatusBadge status={detailOrder.fraudStatus} />
                     </div>
-                    <p className="mt-2 text-slate-700">{detailOrder.customerAddress}</p>
+                    <p className="mt-2 text-foreground">{detailOrder.customerAddress}</p>
                     {detailOrder.shipment?.trackingCode && (
-                      <p className="mt-1 font-mono font-bold text-teal-700">
+                      <p className="mt-1 font-mono font-bold text-teal-700 dark:text-teal-400">
                         {detailOrder.shipment.provider}: {detailOrder.shipment.trackingCode}
                       </p>
                     )}
                   </div>
                   <div className="text-right font-mono">
-                    <p className="text-[11px] text-slate-500">Order Financials</p>
-                    <p className="mt-1 text-lg font-extrabold text-slate-900">
+                    <p className="text-xs uppercase text-muted-foreground">Order Financials</p>
+                    <p className="mt-1 text-lg font-extrabold text-foreground">
                       Total: {formatBdt(detailOrder.totalPoisha)}
                     </p>
-                    <p className="text-slate-600">
+                    <p className="text-muted-foreground">
                       Advance: {formatBdt(detailOrder.advancePaidPoisha)} · Delivery:{' '}
                       {formatBdt(detailOrder.deliveryChargePoisha)}
                     </p>
-                    <p className="font-bold text-teal-700">
+                    <p className="font-bold text-teal-700 dark:text-teal-400">
                       COD Payable: {formatBdt(detailOrder.codAmountPoisha)}
                     </p>
                   </div>
@@ -1414,43 +1499,45 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                 {/* Quick Status Transitions */}
                 <div className="flex flex-wrap gap-2">
                   {(['CONFIRMED', 'PACKING', 'FOLLOW_UP', 'CANCELLED'] as const).map((st) => (
-                    <button
+                    <Button
                       key={st}
                       type="button"
+                      variant="outline"
+                      size="sm"
                       onClick={() => changeStatus(detailOrder.id, st)}
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-100"
                     >
                       Mark {st}
-                    </button>
+                    </Button>
                   ))}
                   {!detailOrder.shipment?.trackingCode && (
-                    <button
+                    <Button
                       type="button"
+                      variant="brand"
+                      size="sm"
                       onClick={() => setDispatchOrder(detailOrder)}
-                      className="inline-flex items-center gap-1 rounded-lg bg-teal-600 px-3 py-1.5 font-semibold text-white hover:bg-teal-700"
                     >
-                      <Truck className="h-3.5 w-3.5" /> Dispatch Courier
-                    </button>
+                      <Truck className="h-4 w-4" /> Dispatch Courier
+                    </Button>
                   )}
                 </div>
 
                 {/* Items List */}
-                <div className="rounded-xl border border-slate-200 p-3">
-                  <p className="mb-2 font-bold text-slate-900">Line Items</p>
-                  <div className="divide-y divide-slate-100">
+                <div className="rounded-xl border border-border p-3.5">
+                  <p className="mb-2 font-bold text-foreground">Line Items</p>
+                  <div className="divide-y divide-border/70">
                     {detailOrder.items.map((it) => (
-                      <div key={it.id} className="flex items-center justify-between py-2">
+                      <div key={it.id} className="flex items-center justify-between py-2.5">
                         <div>
-                          <p className="font-semibold text-slate-900">{it.title}</p>
-                          <p className="font-mono text-[11px] text-slate-500">
+                          <p className="font-semibold text-foreground">{it.title}</p>
+                          <p className="font-mono text-xs text-muted-foreground">
                             {it.sku} {it.variantLabel ? `· ${it.variantLabel}` : ''}
                           </p>
                         </div>
                         <div className="text-right font-mono">
-                          <span className="text-slate-500">
+                          <span className="text-muted-foreground">
                             {formatBdt(it.unitPricePoisha)} × {it.quantity} ={' '}
                           </span>
-                          <strong className="text-slate-900">{formatBdt(it.lineTotalPoisha)}</strong>
+                          <strong className="text-foreground">{formatBdt(it.lineTotalPoisha)}</strong>
                         </div>
                       </div>
                     ))}
@@ -1458,59 +1545,54 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                 </div>
 
                 {/* Moderator Call Tag & Note Logger */}
-                <form onSubmit={handleAddNote} className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
-                  <p className="flex items-center gap-1.5 font-bold text-slate-900">
+                <form onSubmit={handleAddNote} className="space-y-3 rounded-xl border border-border bg-muted/40 p-4">
+                  <p className="flex items-center gap-1.5 font-bold text-foreground">
                     <MessageSquarePlus className="h-4 w-4 text-teal-600" />
                     Log Moderator Call Note
                   </p>
                   <div className="flex flex-wrap gap-1.5">
                     {CALL_TAGS.map((tag) => (
-                      <button
+                      <Button
                         key={tag}
                         type="button"
+                        size="xs"
+                        variant={callTag === tag ? 'default' : 'outline'}
                         onClick={() => setCallTag(tag)}
-                        className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${
-                          callTag === tag
-                            ? 'bg-slate-900 text-white'
-                            : 'border border-slate-300 bg-white text-slate-600'
-                        }`}
+                        className="rounded-full"
                       >
                         {tag}
-                      </button>
+                      </Button>
                     ))}
                   </div>
                   <div className="flex gap-2">
-                    <input
+                    <Input
                       required
                       value={noteContent}
                       onChange={(e) => setNoteContent(e.target.value)}
                       placeholder="Write call feedback (e.g., Customer asked for afternoon delivery)..."
-                      className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2"
+                      className="flex-1"
                     />
-                    <button
-                      type="submit"
-                      className="rounded-lg bg-teal-600 px-4 py-2 font-semibold text-white hover:bg-teal-700"
-                    >
+                    <Button type="submit" variant="brand">
                       Save Note
-                    </button>
+                    </Button>
                   </div>
                 </form>
 
                 {/* Notes Timeline */}
                 {detailOrder.notes && detailOrder.notes.length > 0 && (
                   <div className="space-y-2">
-                    <p className="font-bold text-slate-900">Moderator Call Timeline</p>
+                    <p className="font-bold text-foreground">Moderator Call Timeline</p>
                     {detailOrder.notes.map((n) => (
-                      <div key={n.id} className="rounded-lg border border-slate-100 bg-white p-3">
+                      <div key={n.id} className="rounded-lg border border-border bg-card p-3">
                         <div className="flex items-center justify-between">
-                          <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[10px] font-bold text-slate-700">
+                          <Badge variant="secondary" className="font-mono">
                             {n.callTag || 'NOTE'}
-                          </span>
-                          <span className="text-[10px] text-slate-400">
+                          </Badge>
+                          <span className="text-xs text-muted-foreground">
                             {n.author?.fullName || 'System'} · {new Date(n.createdAt).toLocaleString()}
                           </span>
                         </div>
-                        <p className="mt-1.5 text-slate-700">{n.content}</p>
+                        <p className="mt-1.5 text-foreground">{n.content}</p>
                       </div>
                     ))}
                   </div>
@@ -1521,27 +1603,27 @@ export function OrdersClient({ businessId }: { businessId: string }) {
             {detailTab === 'CUSTOMER' && customerProfile && (
               <div className="space-y-4">
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                  <div className="rounded-xl border border-slate-200 p-3">
-                    <p className="text-[11px] text-slate-500">Repeat Orders</p>
-                    <p className="mt-1 font-mono text-lg font-extrabold text-slate-900">
+                  <div className="rounded-xl border border-border p-3.5">
+                    <p className="text-xs text-muted-foreground">Repeat Orders</p>
+                    <p className="mt-1 font-mono text-lg font-extrabold text-foreground">
                       {customerProfile.stats.totalOrders}
                     </p>
                   </div>
-                  <div className="rounded-xl border border-slate-200 p-3">
-                    <p className="text-[11px] text-slate-500">Lifetime Spend</p>
-                    <p className="mt-1 font-mono text-lg font-extrabold text-teal-700">
+                  <div className="rounded-xl border border-border p-3.5">
+                    <p className="text-xs text-muted-foreground">Lifetime Spend</p>
+                    <p className="mt-1 font-mono text-lg font-extrabold text-teal-700 dark:text-teal-400">
                       {formatBdt(customerProfile.stats.lifetimeSpendPoisha)}
                     </p>
                   </div>
-                  <div className="rounded-xl border border-slate-200 p-3">
-                    <p className="text-[11px] text-slate-500">Local Delivery %</p>
-                    <p className="mt-1 font-mono text-lg font-extrabold text-slate-900">
+                  <div className="rounded-xl border border-border p-3.5">
+                    <p className="text-xs text-muted-foreground">Local Delivery %</p>
+                    <p className="mt-1 font-mono text-lg font-extrabold text-foreground">
                       {customerProfile.stats.businessDeliveryRatePct ?? 'N/A'}%
                     </p>
                   </div>
-                  <div className="rounded-xl border border-slate-200 p-3">
-                    <p className="text-[11px] text-slate-500">BDCourier Rate</p>
-                    <p className="mt-1 font-mono text-lg font-extrabold text-indigo-700">
+                  <div className="rounded-xl border border-border p-3.5">
+                    <p className="text-xs text-muted-foreground">BDCourier Rate</p>
+                    <p className="mt-1 font-mono text-lg font-extrabold text-indigo-700 dark:text-indigo-400">
                       {customerProfile.fraudCache?.successRatePct ?? 'N/A'}%
                     </p>
                   </div>
@@ -1549,18 +1631,20 @@ export function OrdersClient({ businessId }: { businessId: string }) {
 
                 {/* BDCourier Courier-by-Courier Breakdown */}
                 {customerProfile.fraudCache?.rawCourierData && (
-                  <div className="rounded-xl border border-slate-200 p-4">
-                    <div className="mb-2 flex items-center justify-between">
-                      <span className="font-bold text-slate-900">BDCourier Cross-Courier Ratio</span>
-                      <button
+                  <div className="rounded-xl border border-border p-4">
+                    <div className="mb-2.5 flex items-center justify-between">
+                      <span className="font-bold text-foreground">BDCourier Cross-Courier Ratio</span>
+                      <Button
                         type="button"
+                        variant="link"
+                        size="sm"
                         onClick={() => runFraudCheck(detailOrder.normalizedPhone)}
-                        className="text-[11px] font-semibold text-teal-700 hover:underline"
+                        className="h-auto px-0 text-teal-700 dark:text-teal-400"
                       >
                         Refresh Live Score
-                      </button>
+                      </Button>
                     </div>
-                    <div className="grid gap-2 sm:grid-cols-2">
+                    <div className="grid gap-2.5 sm:grid-cols-2">
                       {Object.entries(customerProfile.fraudCache.rawCourierData)
                         .filter(([k, v]) => k !== 'summary' && v && typeof v === 'object')
                         .map(([courier, stats]) => {
@@ -1569,14 +1653,14 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                           if (total === 0) return null;
                           const pct = Math.round((ok / total) * 100);
                           return (
-                            <div key={courier} className="rounded-lg bg-slate-50 p-2.5">
-                              <div className="flex justify-between font-mono text-[11px]">
-                                <span className="font-bold uppercase text-slate-800">{courier}</span>
+                            <div key={courier} className="rounded-lg bg-muted/50 p-3">
+                              <div className="flex justify-between font-mono text-sm">
+                                <span className="font-bold uppercase text-foreground">{courier}</span>
                                 <span>
                                   {ok}/{total} ({pct}%)
                                 </span>
                               </div>
-                              <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-slate-200">
+                              <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-muted">
                                 <div
                                   className={pct >= 75 ? 'h-full bg-teal-600' : 'h-full bg-rose-500'}
                                   style={{ width: `${pct}%` }}
@@ -1589,36 +1673,37 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                   </div>
                 )}
 
-                <div className="flex items-center justify-between rounded-xl border border-rose-200 bg-rose-50/70 p-3">
+                <div className="flex items-center justify-between rounded-xl border border-rose-200 bg-rose-50/70 p-3.5 dark:border-rose-900 dark:bg-rose-950/30">
                   <div>
-                    <p className="font-bold text-rose-900">
+                    <p className="font-bold text-rose-900 dark:text-rose-200">
                       {customerProfile.blacklistMatches.length > 0
                         ? `Blacklisted (${customerProfile.blacklistMatches.length} entry)`
                         : 'Not on Fraud Blacklist'}
                     </p>
-                    <p className="text-[11px] text-rose-700">
+                    <p className="text-sm text-rose-700 dark:text-rose-300">
                       Also has {customerProfile.stats.otherBusinessesOrderCount} order(s) in sister businesses.
                     </p>
                   </div>
-                  <button
+                  <Button
                     type="button"
+                    variant="destructive"
+                    size="sm"
                     onClick={() =>
                       handleBlacklistCustomer(detailOrder.normalizedPhone, detailOrder.customerName)
                     }
-                    className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-3 py-1.5 font-semibold text-white hover:bg-rose-700"
                   >
-                    <Ban className="h-3.5 w-3.5" /> Blacklist Phone
-                  </button>
+                    <Ban className="h-4 w-4" /> Blacklist Phone
+                  </Button>
                 </div>
 
                 <div>
-                  <p className="mb-2 font-bold text-slate-900">Order History in This Business</p>
-                  <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+                  <p className="mb-2 font-bold text-foreground">Order History in This Business</p>
+                  <div className="divide-y divide-border/70 rounded-xl border border-border">
                     {customerProfile.orders.map((ord) => (
-                      <div key={ord.id} className="flex items-center justify-between px-3 py-2">
+                      <div key={ord.id} className="flex items-center justify-between px-3.5 py-2.5">
                         <div>
-                          <span className="font-mono font-bold text-slate-800">{ord.orderNumber}</span>
-                          <span className="ml-2 text-slate-500">
+                          <span className="font-mono font-bold text-foreground">{ord.orderNumber}</span>
+                          <span className="ml-2 text-muted-foreground">
                             {ord.items.map((i) => `${i.title} ×${i.quantity}`).join(', ')}
                           </span>
                         </div>
@@ -1634,61 +1719,59 @@ export function OrdersClient({ businessId }: { businessId: string }) {
             )}
 
             {detailTab === 'EDIT' && (
-              <form onSubmit={handleSaveOrderEdit} className="space-y-3">
+              <form onSubmit={handleSaveOrderEdit} className="space-y-4">
                 <div className="grid gap-3 sm:grid-cols-2">
-                  <label className="block">
-                    <span className="mb-1 block font-semibold text-slate-700">Customer Name</span>
-                    <input
+                  <div>
+                    <Label className="mb-1.5 block">Customer Name</Label>
+                    <Input
                       required
                       value={editName}
                       onChange={(e) => setEditName(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2"
                     />
-                  </label>
-                  <label className="block">
-                    <span className="mb-1 block font-semibold text-slate-700">Customer Phone</span>
-                    <input
+                  </div>
+                  <div>
+                    <Label className="mb-1.5 block">Customer Phone</Label>
+                    <Input
                       required
                       value={editPhone}
                       onChange={(e) => setEditPhone(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
+                      className="font-mono"
                     />
-                  </label>
+                  </div>
                 </div>
-                <label className="block">
-                  <span className="mb-1 block font-semibold text-slate-700">Delivery Address</span>
-                  <textarea
+                <div>
+                  <Label className="mb-1.5 block">Delivery Address</Label>
+                  <Textarea
                     required
                     rows={2}
                     value={editAddress}
                     onChange={(e) => setEditAddress(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
                   />
-                </label>
-                <label className="block">
-                  <span className="mb-1 flex items-center gap-1 font-semibold text-slate-700">
-                    <UserCheck className="h-3.5 w-3.5" /> Assigned Sales Moderator
-                  </span>
-                  <select
+                </div>
+                <div>
+                  <Label className="mb-1.5 flex items-center gap-1.5">
+                    <UserCheck className="h-4 w-4" /> Assigned Sales Moderator
+                  </Label>
+                  <AppSelect
                     value={editAssignedTo}
-                    onChange={(e) => setEditAssignedTo(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                  >
-                    <option value="">Unassigned</option>
-                    {staff.map((st) => (
-                      <option key={st.id} value={st.id}>
-                        {st.fullName} ({st.role})
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    onValueChange={setEditAssignedTo}
+                    options={[
+                      { value: '', label: 'Unassigned' },
+                      ...staff.map((st) => ({
+                        value: st.id,
+                        label: `${st.fullName} (${st.role})`,
+                      })),
+                    ]}
+                  />
+                </div>
 
                 {!detailOrder.stockDeducted ? (
-                  <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <div className="space-y-2.5 rounded-xl border border-border bg-muted/40 p-3.5">
                     <div className="flex items-center justify-between">
-                      <span className="font-bold text-slate-900">Upsell / Edit Order Items</span>
-                      <button
+                      <span className="font-bold text-foreground">Upsell / Edit Order Items</span>
+                      <Button
                         type="button"
+                        size="sm"
                         onClick={() => {
                           const first = variants[0];
                           if (!first) return;
@@ -1704,14 +1787,13 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                             },
                           ]);
                         }}
-                        className="rounded bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white"
                       >
                         + Add Upsell SKU
-                      </button>
+                      </Button>
                     </div>
                     {editItems.map((it, idx) => (
                       <div key={idx} className="grid grid-cols-12 items-center gap-2">
-                        <input
+                        <Input
                           value={it.title}
                           onChange={(e) =>
                             setEditItems((prev) =>
@@ -1720,9 +1802,9 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                               ),
                             )
                           }
-                          className="col-span-6 rounded border border-slate-300 bg-white px-2 py-1.5"
+                          className="col-span-6"
                         />
-                        <input
+                        <Input
                           type="number"
                           min={1}
                           value={it.quantity}
@@ -1733,9 +1815,9 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                               ),
                             )
                           }
-                          className="col-span-2 rounded border border-slate-300 bg-white px-2 py-1.5 font-mono"
+                          className="col-span-2 font-mono"
                         />
-                        <input
+                        <Input
                           type="number"
                           min={0}
                           value={it.unitPriceBdt}
@@ -1746,66 +1828,65 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                               ),
                             )
                           }
-                          className="col-span-3 rounded border border-slate-300 bg-white px-2 py-1.5 font-mono"
+                          className="col-span-3 font-mono"
                         />
-                        <button
+                        <Button
                           type="button"
+                          variant="ghost"
+                          size="icon-sm"
                           onClick={() =>
                             setEditItems((prev) => prev.filter((_, rIdx) => rIdx !== idx))
                           }
-                          className="col-span-1 flex justify-center text-rose-500"
+                          className="col-span-1 text-rose-500 hover:bg-rose-50 hover:text-rose-700"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
                       </div>
                     ))}
                   </div>
                 ) : (
-                  <p className="rounded-lg bg-amber-50 p-2.5 text-[11px] text-amber-800">
+                  <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
                     Stock has already been physically deducted for courier dispatch — line items are locked.
                   </p>
                 )}
 
-                <div className="grid grid-cols-3 gap-2">
-                  <label className="block">
-                    <span className="mb-1 block font-semibold text-slate-600">Delivery (৳)</span>
-                    <input
+                <div className="grid grid-cols-3 gap-3">
+                  <div>
+                    <Label className="mb-1.5 block">Delivery (৳)</Label>
+                    <Input
                       type="number"
                       min={0}
                       value={editDeliveryBdt}
                       onChange={(e) => setEditDeliveryBdt(Number(e.target.value))}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
+                      className="font-mono"
                     />
-                  </label>
-                  <label className="block">
-                    <span className="mb-1 block font-semibold text-slate-600">Discount (৳)</span>
-                    <input
+                  </div>
+                  <div>
+                    <Label className="mb-1.5 block">Discount (৳)</Label>
+                    <Input
                       type="number"
                       min={0}
                       value={editDiscountBdt}
                       onChange={(e) => setEditDiscountBdt(Number(e.target.value))}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
+                      className="font-mono"
                     />
-                  </label>
-                  <label className="block">
-                    <span className="mb-1 block font-semibold text-slate-600">Advance Paid (৳)</span>
-                    <input
+                  </div>
+                  <div>
+                    <Label className="mb-1.5 block">Advance Paid (৳)</Label>
+                    <Input
                       type="number"
                       min={0}
                       value={editAdvanceBdt}
                       onChange={(e) => setEditAdvanceBdt(Number(e.target.value))}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
+                      className="font-mono"
                     />
-                  </label>
+                  </div>
                 </div>
 
                 <div className="flex justify-end pt-2">
-                  <button
-                    type="submit"
-                    className="rounded-lg bg-teal-600 px-5 py-2 font-semibold text-white hover:bg-teal-700"
-                  >
+                  <Button type="submit" variant="brand">
                     Save Order Changes
-                  </button>
+                  </Button>
                 </div>
               </form>
             )}
@@ -1825,43 +1906,37 @@ export function OrdersClient({ businessId }: { businessId: string }) {
         }
         size="sm"
       >
-        <form onSubmit={handleSingleDispatch} className="space-y-3 text-xs">
-          <select
-            value={dProvider}
-            onChange={(e) => setDProvider(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 px-3 py-2 font-semibold"
-          >
-            <option value="STEADFAST">Steadfast Courier</option>
-            <option value="PATHAO">Pathao Courier</option>
-            <option value="REDX">RedX Courier</option>
-            <option value="MANUAL">Manual / Own Rider</option>
-          </select>
-          <label className="block">
-            <span className="mb-1 block font-semibold text-slate-700">
-              Estimated Courier Delivery Fee (৳)
-            </span>
-            <input
+        <form onSubmit={handleSingleDispatch} className="space-y-4 text-sm">
+          <div>
+            <Label className="mb-1.5 block">Courier Partner</Label>
+            <AppSelect
+              value={dProvider}
+              onValueChange={setDProvider}
+              options={[
+                { value: 'STEADFAST', label: 'Steadfast Courier' },
+                { value: 'PATHAO', label: 'Pathao Courier' },
+                { value: 'REDX', label: 'RedX Courier' },
+                { value: 'MANUAL', label: 'Manual / Own Rider' },
+              ]}
+            />
+          </div>
+          <div>
+            <Label className="mb-1.5 block">Estimated Courier Delivery Fee (৳)</Label>
+            <Input
               type="number"
               min={0}
               value={dFeeBdt}
               onChange={(e) => setDFeeBdt(Number(e.target.value))}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
+              className="font-mono"
             />
-          </label>
+          </div>
           <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setDispatchOrder(null)}
-              className="rounded-lg border border-slate-300 px-4 py-2 font-semibold"
-            >
+            <Button type="button" variant="outline" onClick={() => setDispatchOrder(null)}>
               Cancel
-            </button>
-            <button
-              type="submit"
-              className="rounded-lg bg-teal-600 px-4 py-2 font-semibold text-white"
-            >
+            </Button>
+            <Button type="submit" variant="brand">
               Book &amp; Deduct Stock
-            </button>
+            </Button>
           </div>
         </form>
       </Modal>
@@ -1874,44 +1949,37 @@ export function OrdersClient({ businessId }: { businessId: string }) {
         subtitle="Books parcels and executes atomic FEFO/FIFO physical stock deduction"
         size="sm"
       >
-        <form onSubmit={handleBulkDispatch} className="space-y-3 text-xs">
-          <select
-            value={bulkProvider}
-            onChange={(e) => setBulkProvider(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 px-3 py-2 font-semibold"
-          >
-            <option value="STEADFAST">Steadfast Courier</option>
-            <option value="PATHAO">Pathao Courier</option>
-            <option value="REDX">RedX Courier</option>
-            <option value="MANUAL">Manual / Own Rider</option>
-          </select>
-          <label className="block">
-            <span className="mb-1 block font-semibold text-slate-700">
-              Default Delivery Fee Per Parcel (৳)
-            </span>
-            <input
+        <form onSubmit={handleBulkDispatch} className="space-y-4 text-sm">
+          <div>
+            <Label className="mb-1.5 block">Courier Partner</Label>
+            <AppSelect
+              value={bulkProvider}
+              onValueChange={setBulkProvider}
+              options={[
+                { value: 'STEADFAST', label: 'Steadfast Courier' },
+                { value: 'PATHAO', label: 'Pathao Courier' },
+                { value: 'REDX', label: 'RedX Courier' },
+                { value: 'MANUAL', label: 'Manual / Own Rider' },
+              ]}
+            />
+          </div>
+          <div>
+            <Label className="mb-1.5 block">Default Delivery Fee Per Parcel (৳)</Label>
+            <Input
               type="number"
               min={0}
               value={bulkFeeBdt}
               onChange={(e) => setBulkFeeBdt(Number(e.target.value))}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
+              className="font-mono"
             />
-          </label>
+          </div>
           <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setBulkDispatchOpen(false)}
-              className="rounded-lg border border-slate-300 px-4 py-2 font-semibold"
-            >
+            <Button type="button" variant="outline" onClick={() => setBulkDispatchOpen(false)}>
               Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={bulkBusy}
-              className="rounded-lg bg-teal-600 px-4 py-2 font-semibold text-white disabled:opacity-60"
-            >
+            </Button>
+            <Button type="submit" variant="brand" disabled={bulkBusy}>
               {bulkBusy ? 'Dispatching...' : `Dispatch ${selectedIds.length} Orders`}
-            </button>
+            </Button>
           </div>
         </form>
       </Modal>
@@ -1921,41 +1989,23 @@ export function OrdersClient({ businessId }: { businessId: string }) {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 print:static print:block print:bg-white print:p-0">
           <div className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl print:max-h-none print:rounded-none print:shadow-none">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-6 py-4 no-print">
-              <div className="flex gap-2 text-xs font-bold">
-                <button
-                  type="button"
-                  onClick={() => setPrintMode('STICKERS')}
-                  className={`rounded-lg px-3 py-1.5 ${
-                    printMode === 'STICKERS' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'
-                  }`}
-                >
-                  4×6 Thermal Stickers ({printPayload.orders.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPrintMode('PICKLIST')}
-                  className={`rounded-lg px-3 py-1.5 ${
-                    printMode === 'PICKLIST' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'
-                  }`}
-                >
-                  Warehouse Picklist ({printPayload.pickItems.length} SKUs)
-                </button>
-              </div>
+              <Tabs value={printMode} onValueChange={(v) => setPrintMode(v as 'STICKERS' | 'PICKLIST')}>
+                <TabsList>
+                  <TabsTrigger value="STICKERS">
+                    4×6 Thermal Stickers ({printPayload.orders.length})
+                  </TabsTrigger>
+                  <TabsTrigger value="PICKLIST">
+                    Warehouse Picklist ({printPayload.pickItems.length} SKUs)
+                  </TabsTrigger>
+                </TabsList>
+              </Tabs>
               <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setPrintPayload(null)}
-                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold"
-                >
+                <Button type="button" variant="outline" size="sm" onClick={() => setPrintPayload(null)}>
                   Close
-                </button>
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-4 py-1.5 text-xs font-semibold text-white"
-                >
+                </Button>
+                <Button type="button" variant="brand" size="sm" onClick={() => window.print()}>
                   <Printer className="h-4 w-4" /> Print Now
-                </button>
+                </Button>
               </div>
             </div>
 

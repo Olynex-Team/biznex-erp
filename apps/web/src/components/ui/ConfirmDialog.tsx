@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { AlertTriangle } from 'lucide-react';
+import { Button } from './button';
 import { Modal } from './Modal';
 
 interface ConfirmDialogProps {
@@ -27,13 +28,6 @@ export function ConfirmDialog({
   tone = 'danger',
   loading = false,
 }: ConfirmDialogProps) {
-  const btnCls =
-    tone === 'danger'
-      ? 'bg-rose-600 hover:bg-rose-700 text-white'
-      : tone === 'warning'
-        ? 'bg-amber-600 hover:bg-amber-700 text-white'
-        : 'bg-slate-900 hover:bg-slate-800 text-white';
-
   return (
     <Modal
       open={open}
@@ -42,7 +36,7 @@ export function ConfirmDialog({
       title={
         <span className="flex items-center gap-2">
           <AlertTriangle
-            className={`h-4 w-4 ${
+            className={`h-5 w-5 ${
               tone === 'danger' ? 'text-rose-600' : 'text-amber-600'
             }`}
           />
@@ -51,26 +45,33 @@ export function ConfirmDialog({
       }
       footer={
         <>
-          <button
+          <Button
             type="button"
+            variant="outline"
             onClick={onClose}
             disabled={loading}
-            className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
           >
             {cancelLabel}
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
+            variant={tone === 'danger' ? 'destructive' : 'default'}
+            className={
+              tone === 'warning'
+                ? 'bg-amber-600 text-white hover:bg-amber-700'
+                : undefined
+            }
             onClick={onConfirm}
             disabled={loading}
-            className={`rounded-lg px-4 py-2 text-xs font-semibold transition disabled:opacity-60 ${btnCls}`}
           >
             {loading ? 'Processing...' : confirmLabel}
-          </button>
+          </Button>
         </>
       }
     >
-      <p className="text-xs leading-relaxed text-slate-600">{description}</p>
+      <p className="text-sm leading-relaxed text-muted-foreground">
+        {description}
+      </p>
     </Modal>
   );
 }

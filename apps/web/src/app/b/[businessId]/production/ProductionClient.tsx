@@ -14,7 +14,21 @@ import {
 import { toast } from 'sonner';
 import { formatBdt, poishaToBdt } from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
-import { PageHeader, exportToCsv } from '@/components/ui';
+import {
+  AppSelect,
+  Badge,
+  Button,
+  Checkbox,
+  Input,
+  Label,
+  PageHeader,
+  SlideOver,
+  StatusBadge,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  exportToCsv,
+} from '@/components/ui';
 import { apiRequest } from '@/lib/api';
 
 interface VariantOption {
@@ -152,6 +166,8 @@ export function ProductionClient({ businessId }: { businessId: string }) {
     },
   ]);
   const [submitting, setSubmitting] = useState(false);
+  const [orderDrawerOpen, setOrderDrawerOpen] = useState(false);
+  const [bomDrawerOpen, setBomDrawerOpen] = useState(false);
 
   async function load() {
     try {
@@ -215,6 +231,7 @@ export function ProductionClient({ businessId }: { businessId: string }) {
       });
       toast.success('Production work order created');
       setRunNote('');
+      setOrderDrawerOpen(false);
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to create run');
@@ -312,6 +329,7 @@ export function ProductionClient({ businessId }: { businessId: string }) {
       });
       toast.success('Versioned BOM recipe saved');
       setBomTitle('');
+      setBomDrawerOpen(false);
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to create BOM');
@@ -339,8 +357,10 @@ export function ProductionClient({ businessId }: { businessId: string }) {
           subtitle="Versioned recipes, scrap %, piece-rate labour, factory overhead & dynamic batch unit costing with FEFO lot stamping."
           actions={
             <>
-              <button
+              <Button
                 type="button"
+                variant="outline"
+                size="sm"
                 onClick={() =>
                   exportToCsv(
                     'production-runs.csv',
@@ -358,300 +378,168 @@ export function ProductionClient({ businessId }: { businessId: string }) {
                     ]),
                   )
                 }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                <Download className="h-3.5 w-3.5" /> CSV
-              </button>
-              <div className="flex rounded-lg border border-slate-200 bg-white p-1 text-xs font-semibold">
-                <button
-                  type="button"
-                  onClick={() => setTab('ORDERS')}
-                  className={`rounded-md px-3 py-1.5 ${
-                    tab === 'ORDERS' ? 'bg-slate-900 text-white' : 'text-slate-600'
-                  }`}
-                >
-                  Production Runs ({orders.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTab('BOMS')}
-                  className={`rounded-md px-3 py-1.5 ${
-                    tab === 'BOMS' ? 'bg-slate-900 text-white' : 'text-slate-600'
-                  }`}
-                >
-                  BOM Recipes ({boms.length})
-                </button>
-              </div>
+                <Download className="h-3.5 w-3.5" />
+                <span>CSV</span>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setTab('BOMS');
+                  setBomDrawerOpen(true);
+                }}
+              >
+                <Layers className="h-3.5 w-3.5" />
+                <span>New BOM</span>
+              </Button>
+              <Button
+                type="button"
+                variant="brand"
+                size="sm"
+                onClick={() => {
+                  setTab('ORDERS');
+                  setOrderDrawerOpen(true);
+                }}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>New Production Run</span>
+              </Button>
+              <Tabs value={tab} onValueChange={(v) => setTab(v as 'ORDERS' | 'BOMS')}>
+                <TabsList>
+                  <TabsTrigger value="ORDERS">Production Runs ({orders.length})</TabsTrigger>
+                  <TabsTrigger value="BOMS">BOM Recipes ({boms.length})</TabsTrigger>
+                </TabsList>
+              </Tabs>
             </>
           }
         />
 
         {tab === 'ORDERS' ? (
           <div className="space-y-6">
-            {/* Create Production Order */}
-            <form
-              onSubmit={handleCreateOrder}
-              className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
-            >
-              <div className="mb-3 flex items-center gap-2">
-                <Factory className="h-4 w-4 text-teal-600" />
-                <h3 className="text-sm font-bold text-slate-900">
-                  Plan New Batch Production Run (MTS)
-                </h3>
-              </div>
-              <div className="grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-6">
-                <label className="block lg:col-span-2">
-                  <span className="mb-1 block font-semibold text-slate-700">
-                    BOM Recipe (auto-calculates raw materials)
-                  </span>
-                  <select
-                    value={selBomId}
-                    onChange={(e) => {
-                      setSelBomId(e.target.value);
-                      const found = boms.find((b) => b.id === e.target.value);
-                      if (found) setSelOutputVariantId(found.outputVariant.id);
-                    }}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                  >
-                    <option value="">— No BOM (Manual Output) —</option>
-                    {boms
-                      .filter((b) => b.isActive)
-                      .map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.title} ({b.versionCode}) → {b.outputVariant.sku}
-                        </option>
-                      ))}
-                  </select>
-                </label>
-
-                <label className="block">
-                  <span className="mb-1 block font-semibold text-slate-700">
-                    Output SKU *
-                  </span>
-                  <select
-                    required
-                    value={selOutputVariantId}
-                    onChange={(e) => setSelOutputVariantId(e.target.value)}
-                    disabled={Boolean(selBomId)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 disabled:bg-slate-100"
-                  >
-                    <option value="">Select SKU...</option>
-                    {variants.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.productName} ({v.sku})
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label className="block">
-                  <span className="mb-1 block font-semibold text-slate-700">
-                    Planned Qty *
-                  </span>
-                  <input
-                    type="number"
-                    min={1}
-                    required
-                    value={plannedQty}
-                    onChange={(e) => setPlannedQty(Number(e.target.value))}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                  />
-                </label>
-
-                <label className="block">
-                  <span className="mb-1 block font-semibold text-slate-700">
-                    Assigned Worker (Piece-Rate)
-                  </span>
-                  <select
-                    value={assignedEmpId}
-                    onChange={(e) => setAssignedEmpId(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                  >
-                    <option value="">Unassigned</option>
-                    {employees.map((emp) => (
-                      <option key={emp.id} value={emp.id}>
-                        {emp.fullName} ({emp.employeeCode})
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label className="block">
-                  <span className="mb-1 block font-semibold text-slate-700">
-                    Piece Rate (৳/unit)
-                  </span>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min={0}
-                    value={pieceRateBdt}
-                    onChange={(e) => setPieceRateBdt(e.target.value)}
-                    placeholder="Auto from staff/BOM"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                  />
-                </label>
-
-                <div className="flex items-end gap-2 lg:col-span-6">
-                  <input
-                    value={runNote}
-                    onChange={(e) => setRunNote(e.target.value)}
-                    placeholder="Batch notes (e.g., Shift A, Line 2)"
-                    className="flex-1 rounded-lg border border-slate-300 px-3 py-2"
-                  />
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="rounded-lg bg-teal-600 px-5 py-2 font-semibold text-white hover:bg-teal-700 disabled:opacity-60"
-                  >
-                    Create Production Order
-                  </button>
-                </div>
-              </div>
-            </form>
-
             {/* Complete Run Drawer */}
             {completingId && (
               <form
                 onSubmit={handleCompleteRun}
-                className="rounded-xl border-2 border-teal-500 bg-teal-50/60 p-5 shadow-sm"
+                className="rounded-xl border-2 border-teal-500 bg-teal-50/60 p-5 shadow-sm dark:bg-teal-950/30"
               >
-                <div className="mb-3 flex items-center justify-between">
-                  <h3 className="text-sm font-bold text-teal-950">
+                <div className="mb-4 flex items-center justify-between">
+                  <h3 className="text-base font-bold text-teal-950 dark:text-teal-200">
                     Complete Production Batch &amp; Compute Dynamic Actual Unit Cost
                   </h3>
-                  <button
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="sm"
                     onClick={() => setCompletingId(null)}
-                    className="text-xs font-semibold text-slate-600 hover:text-slate-900"
                   >
                     Close
-                  </button>
+                  </Button>
                 </div>
-                <div className="grid gap-3 text-xs sm:grid-cols-3 lg:grid-cols-6">
-                  <label className="block">
-                    <span className="mb-1 block font-semibold text-slate-700">
-                      Good Yield Qty *
-                    </span>
-                    <input
+                <div className="grid gap-3 text-sm sm:grid-cols-3 lg:grid-cols-6">
+                  <div>
+                    <Label className="mb-1.5 block">Good Yield Qty *</Label>
+                    <Input
                       type="number"
                       min={1}
                       required
                       value={goodYieldQty}
                       onChange={(e) => setGoodYieldQty(Number(e.target.value))}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
                     />
-                  </label>
-                  <label className="block">
-                    <span className="mb-1 block font-semibold text-slate-700">
-                      Rejected / Scrap Qty
-                    </span>
-                    <input
+                  </div>
+                  <div>
+                    <Label className="mb-1.5 block">Rejected / Scrap Qty</Label>
+                    <Input
                       type="number"
                       min={0}
                       value={scrapQty}
                       onChange={(e) => setScrapQty(Number(e.target.value))}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
                     />
-                  </label>
-                  <label className="block">
-                    <span className="mb-1 block font-semibold text-slate-700">
-                      Direct Labour (৳ total)
-                    </span>
-                    <input
+                  </div>
+                  <div>
+                    <Label className="mb-1.5 block">Direct Labour (৳ total)</Label>
+                    <Input
                       type="number"
                       step="0.01"
                       min={0}
                       value={directLabourBdt}
                       onChange={(e) => setDirectLabourBdt(e.target.value)}
                       placeholder="Auto from BOM/piece"
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
                     />
-                  </label>
-                  <label className="block">
-                    <span className="mb-1 block font-semibold text-slate-700">
-                      Electricity / Overhead (৳)
-                    </span>
-                    <input
+                  </div>
+                  <div>
+                    <Label className="mb-1.5 block">Electricity / Overhead (৳)</Label>
+                    <Input
                       type="number"
                       step="0.01"
                       min={0}
                       value={overheadBdt}
                       onChange={(e) => setOverheadBdt(e.target.value)}
                       placeholder="Auto from BOM"
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
                     />
-                  </label>
-                  <label className="block">
-                    <span className="mb-1 block font-semibold text-slate-700">
-                      Scrap Write-Off (৳ to 5200)
-                    </span>
-                    <input
+                  </div>
+                  <div>
+                    <Label className="mb-1.5 block">Scrap Write-Off (৳ to 5200)</Label>
+                    <Input
                       type="number"
                       step="0.01"
                       min={0}
                       value={abnormalScrapBdt}
                       onChange={(e) => setAbnormalScrapBdt(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
                     />
-                  </label>
-                  <label className="block">
-                    <span className="mb-1 block font-semibold text-slate-700">
-                      FEFO Expiry Date (Optional)
-                    </span>
-                    <input
+                  </div>
+                  <div>
+                    <Label className="mb-1.5 block">FEFO Expiry Date (Optional)</Label>
+                    <Input
                       type="date"
                       value={expiresAt}
                       onChange={(e) => setExpiresAt(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
                     />
-                  </label>
+                  </div>
                 </div>
-                <div className="mt-3 flex justify-end">
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-bold text-white hover:bg-teal-800"
-                  >
+                <div className="mt-4 flex justify-end">
+                  <Button type="submit" variant="brand" disabled={submitting}>
                     <CheckCircle2 className="h-4 w-4" />
                     Finalize Yield, Stamp Batch Cost &amp; Post Ledger
-                  </button>
+                  </Button>
                 </div>
               </form>
             )}
 
             {/* Production Orders Table */}
-            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-              <h3 className="mb-3 text-sm font-bold text-slate-900">
+            <div className="rounded-xl border border-border bg-card p-5 shadow-xs">
+              <h3 className="mb-3 text-base font-bold text-foreground">
                 Shop-Floor Production Orders
               </h3>
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-200 text-slate-500">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-border text-xs uppercase text-muted-foreground">
                     <tr>
-                      <th className="py-2 pr-3">Order # / BOM</th>
-                      <th className="py-2 pr-3">Output SKU</th>
-                      <th className="py-2 pr-3">Status</th>
-                      <th className="py-2 pr-3 text-right">Plan / Yield / Scrap</th>
-                      <th className="py-2 pr-3 text-right">Raw + Pack + Lab + OH</th>
-                      <th className="py-2 pr-3 text-right">Actual Unit Cost</th>
-                      <th className="py-2 text-right">Action</th>
+                      <th className="py-2.5 pr-3">Order # / BOM</th>
+                      <th className="py-2.5 pr-3">Output SKU</th>
+                      <th className="py-2.5 pr-3">Status</th>
+                      <th className="py-2.5 pr-3 text-right">Plan / Yield / Scrap</th>
+                      <th className="py-2.5 pr-3 text-right">Raw + Pack + Lab + OH</th>
+                      <th className="py-2.5 pr-3 text-right">Actual Unit Cost</th>
+                      <th className="py-2.5 text-right">Action</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-border/70">
                     {orders.length === 0 ? (
                       <tr>
-                        <td colSpan={7} className="py-8 text-center text-slate-400">
+                        <td colSpan={7} className="py-8 text-center text-muted-foreground">
                           No production orders yet. Create a BOM recipe or plan your first run above.
                         </td>
                       </tr>
                     ) : (
                       orders.map((o) => (
-                        <tr key={o.id}>
+                        <tr key={o.id} className="hover:bg-muted/40">
                           <td className="py-3 pr-3">
-                            <p className="font-mono font-bold text-slate-900">
+                            <p className="font-mono font-bold text-foreground">
                               {o.orderNumber}
                             </p>
-                            <p className="text-[11px] text-slate-500">
+                            <p className="text-sm text-muted-foreground">
                               {o.bomVersion
                                 ? `${o.bomVersion.title} (${o.bomVersion.versionCode})`
                                 : 'Custom run'}
@@ -661,37 +549,25 @@ export function ProductionClient({ businessId }: { businessId: string }) {
                             </p>
                           </td>
                           <td className="py-3 pr-3">
-                            <p className="font-semibold text-slate-900">
+                            <p className="font-semibold text-foreground">
                               {o.outputVariant.product.name}
                             </p>
-                            <p className="font-mono text-[11px] text-slate-500">
+                            <p className="font-mono text-sm text-muted-foreground">
                               {o.outputVariant.sku}
                               {o.outputBatch ? ` · Lot ${o.outputBatch.batchCode}` : ''}
                             </p>
                           </td>
                           <td className="py-3 pr-3">
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                                o.status === 'COMPLETED'
-                                  ? 'bg-emerald-100 text-emerald-800'
-                                  : o.status === 'IN_PROGRESS'
-                                    ? 'bg-amber-100 text-amber-800'
-                                    : o.status === 'CANCELLED'
-                                      ? 'bg-slate-200 text-slate-600'
-                                      : 'bg-sky-100 text-sky-800'
-                              }`}
-                            >
-                              {o.status}
-                            </span>
+                            <StatusBadge status={o.status} />
                           </td>
                           <td className="py-3 pr-3 text-right font-mono">
                             {o.plannedQuantity} /{' '}
-                            <strong className="text-emerald-700">
+                            <strong className="text-emerald-700 dark:text-emerald-400">
                               {o.goodYieldQuantity}
                             </strong>{' '}
-                            / <span className="text-rose-600">{o.scrapQuantity}</span>
+                            / <span className="text-rose-600 dark:text-rose-400">{o.scrapQuantity}</span>
                           </td>
-                          <td className="py-3 pr-3 text-right font-mono text-[11px] text-slate-600">
+                          <td className="py-3 pr-3 text-right font-mono text-sm text-muted-foreground">
                             <div>
                               Raw {formatBdt(o.rawMaterialCostPoisha)} + Pack{' '}
                               {formatBdt(o.packagingCostPoisha)}
@@ -701,7 +577,7 @@ export function ProductionClient({ businessId }: { businessId: string }) {
                               {formatBdt(o.overheadPoisha)}
                             </div>
                           </td>
-                          <td className="py-3 pr-3 text-right font-mono font-bold text-slate-900">
+                          <td className="py-3 pr-3 text-right font-mono font-bold text-foreground">
                             {o.status === 'COMPLETED'
                               ? formatBdt(o.actualUnitCostPoisha, { showDecimals: true })
                               : '—'}
@@ -709,26 +585,30 @@ export function ProductionClient({ businessId }: { businessId: string }) {
                           <td className="py-3 text-right">
                             {o.status === 'PLANNED' && (
                               <div className="inline-flex gap-1.5">
-                                <button
+                                <Button
                                   type="button"
+                                  size="xs"
                                   disabled={submitting}
                                   onClick={() => handleStartRun(o.id)}
-                                  className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-slate-800"
                                 >
-                                  <Play className="h-3 w-3" /> Start &amp; Issue
-                                </button>
-                                <button
+                                  <Play className="h-3.5 w-3.5" /> Start &amp; Issue
+                                </Button>
+                                <Button
                                   type="button"
+                                  variant="outline"
+                                  size="icon-sm"
                                   onClick={() => handleCancelRun(o.id)}
-                                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-100"
+                                  title="Cancel Run"
                                 >
-                                  <XCircle className="h-3 w-3" />
-                                </button>
+                                  <XCircle className="h-4 w-4 text-rose-600" />
+                                </Button>
                               </div>
                             )}
                             {o.status === 'IN_PROGRESS' && (
-                              <button
+                              <Button
                                 type="button"
+                                variant="brand"
+                                size="xs"
                                 onClick={() => {
                                   setCompletingId(o.id);
                                   setGoodYieldQty(o.plannedQuantity);
@@ -738,10 +618,9 @@ export function ProductionClient({ businessId }: { businessId: string }) {
                                   setAbnormalScrapBdt('0');
                                   setExpiresAt('');
                                 }}
-                                className="inline-flex items-center gap-1 rounded-md bg-teal-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-teal-700"
                               >
-                                <CheckCircle2 className="h-3 w-3" /> Log Yield
-                              </button>
+                                <CheckCircle2 className="h-3.5 w-3.5" /> Log Yield
+                              </Button>
                             )}
                           </td>
                         </tr>
@@ -754,289 +633,57 @@ export function ProductionClient({ businessId }: { businessId: string }) {
           </div>
         ) : (
           <div className="space-y-6">
-            {/* Create Versioned BOM */}
-            <form
-              onSubmit={handleCreateBom}
-              className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
-            >
-              <div className="mb-3 flex items-center gap-2">
-                <Layers className="h-4 w-4 text-teal-600" />
-                <h3 className="text-sm font-bold text-slate-900">
-                  Create Versioned Bill of Materials (BOM Recipe)
-                </h3>
-              </div>
-              <div className="grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
-                <label className="block">
-                  <span className="mb-1 block font-semibold text-slate-700">
-                    Finished Output SKU *
-                  </span>
-                  <select
-                    required
-                    value={bomOutputVariantId}
-                    onChange={(e) => setBomOutputVariantId(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                  >
-                    <option value="">Select Output SKU...</option>
-                    {variants.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.productName} ({v.sku})
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="block">
-                  <span className="mb-1 block font-semibold text-slate-700">
-                    Version Code *
-                  </span>
-                  <input
-                    required
-                    value={bomVersionCode}
-                    onChange={(e) => setBomVersionCode(e.target.value)}
-                    placeholder="v1.0"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                  />
-                </label>
-                <label className="block lg:col-span-2">
-                  <span className="mb-1 block font-semibold text-slate-700">
-                    Recipe Title *
-                  </span>
-                  <input
-                    required
-                    value={bomTitle}
-                    onChange={(e) => setBomTitle(e.target.value)}
-                    placeholder="e.g., Standard 500g Mango Pickle Jar Batch"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                  />
-                </label>
-                <label className="block">
-                  <span className="mb-1 block font-semibold text-slate-700">
-                    Base Batch Size (units)
-                  </span>
-                  <input
-                    type="number"
-                    min={1}
-                    value={bomBatchSize}
-                    onChange={(e) => setBomBatchSize(Number(e.target.value))}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                  />
-                </label>
-                <label className="block">
-                  <span className="mb-1 block font-semibold text-slate-700">
-                    Default Labour (৳/unit)
-                  </span>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min={0}
-                    value={bomLabourBdt}
-                    onChange={(e) => setBomLabourBdt(Number(e.target.value))}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                  />
-                </label>
-                <label className="block">
-                  <span className="mb-1 block font-semibold text-slate-700">
-                    Default Overhead (৳/unit)
-                  </span>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min={0}
-                    value={bomOverheadBdt}
-                    onChange={(e) => setBomOverheadBdt(Number(e.target.value))}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                  />
-                </label>
-                <label className="block">
-                  <span className="mb-1 block font-semibold text-slate-700">
-                    FEFO Shelf Life (days)
-                  </span>
-                  <input
-                    type="number"
-                    min={1}
-                    value={bomShelfLifeDays}
-                    onChange={(e) => setBomShelfLifeDays(e.target.value)}
-                    placeholder="e.g., 180"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                  />
-                </label>
-              </div>
-
-              <div className="mt-4 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-slate-800">
-                    Raw Material &amp; Packaging Components (per {bomBatchSize} output units)
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setBomComponents([
-                        ...bomComponents,
-                        {
-                          componentVariantId: '',
-                          quantityPerBatch: 1,
-                          unitLabel: 'pcs',
-                          scrapPct: 0,
-                          isPackaging: false,
-                        },
-                      ])
-                    }
-                    className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                  >
-                    <Plus className="h-3.5 w-3.5" /> Add Ingredient / Part
-                  </button>
-                </div>
-
-                {bomComponents.map((row, idx) => (
-                  <div
-                    key={idx}
-                    className="grid gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-xs sm:grid-cols-12"
-                  >
-                    <select
-                      required
-                      value={row.componentVariantId}
-                      onChange={(e) => {
-                        const next = [...bomComponents];
-                        next[idx] = { ...row, componentVariantId: e.target.value };
-                        setBomComponents(next);
-                      }}
-                      className="rounded border border-slate-300 bg-white px-2 py-1.5 sm:col-span-5"
-                    >
-                      <option value="">Select Raw Material / Packaging SKU...</option>
-                      {variants.map((v) => (
-                        <option key={v.id} value={v.id}>
-                          {v.productName} ({v.sku})
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min={0.01}
-                      value={row.quantityPerBatch}
-                      onChange={(e) => {
-                        const next = [...bomComponents];
-                        next[idx] = {
-                          ...row,
-                          quantityPerBatch: Number(e.target.value),
-                        };
-                        setBomComponents(next);
-                      }}
-                      placeholder="Qty"
-                      className="rounded border border-slate-300 bg-white px-2 py-1.5 sm:col-span-2"
-                    />
-                    <input
-                      value={row.unitLabel}
-                      onChange={(e) => {
-                        const next = [...bomComponents];
-                        next[idx] = { ...row, unitLabel: e.target.value };
-                        setBomComponents(next);
-                      }}
-                      placeholder="Unit"
-                      className="rounded border border-slate-300 bg-white px-2 py-1.5 sm:col-span-1"
-                    />
-                    <input
-                      type="number"
-                      step="0.5"
-                      min={0}
-                      value={row.scrapPct}
-                      onChange={(e) => {
-                        const next = [...bomComponents];
-                        next[idx] = { ...row, scrapPct: Number(e.target.value) };
-                        setBomComponents(next);
-                      }}
-                      title="Scrap %"
-                      placeholder="Scrap %"
-                      className="rounded border border-slate-300 bg-white px-2 py-1.5 sm:col-span-1"
-                    />
-                    <label className="flex items-center gap-1.5 sm:col-span-2">
-                      <input
-                        type="checkbox"
-                        checked={row.isPackaging}
-                        onChange={(e) => {
-                          const next = [...bomComponents];
-                          next[idx] = { ...row, isPackaging: e.target.checked };
-                          setBomComponents(next);
-                        }}
-                      />
-                      <span>Packaging</span>
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setBomComponents(bomComponents.filter((_, i) => i !== idx))
-                      }
-                      className="flex items-center justify-center text-rose-600 hover:text-rose-800 sm:col-span-1"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-
-              <div className="mt-4 flex justify-end">
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="rounded-lg bg-slate-900 px-5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
-                >
-                  Save BOM Version
-                </button>
-              </div>
-            </form>
-
             {/* BOM List */}
             <div className="grid gap-4 lg:grid-cols-2">
               {boms.map((b) => (
                 <div
                   key={b.id}
-                  className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
+                  className="rounded-xl border border-border bg-card p-5 shadow-xs"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-700">
+                      <Badge variant="secondary" className="font-mono font-bold">
                         {b.versionCode}
-                      </span>
-                      <h4 className="mt-1 text-sm font-bold text-slate-900">
+                      </Badge>
+                      <h4 className="mt-1.5 text-base font-bold text-foreground">
                         {b.title}
                       </h4>
-                      <p className="text-xs text-slate-500">
-                        Output: <strong>{b.outputVariant.product.name}</strong> ({b.outputVariant.sku}) · Batch Size: {b.outputBatchSize}
+                      <p className="text-sm text-muted-foreground">
+                        Output: <strong className="text-foreground">{b.outputVariant.product.name}</strong> ({b.outputVariant.sku}) · Batch Size: {b.outputBatchSize}
                         {b.defaultShelfLifeDays ? ` · Shelf Life: ${b.defaultShelfLifeDays}d` : ''}
                       </p>
                     </div>
-                    <button
+                    <Button
                       type="button"
+                      size="xs"
+                      variant={b.isActive ? 'secondary' : 'outline'}
                       onClick={() => handleToggleBom(b.id)}
-                      className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                      className={
                         b.isActive
-                          ? 'bg-emerald-100 text-emerald-800'
-                          : 'bg-slate-200 text-slate-600'
-                      }`}
+                          ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300'
+                          : ''
+                      }
                     >
                       {b.isActive ? 'ACTIVE' : 'ARCHIVED'}
-                    </button>
+                    </Button>
                   </div>
-                  <div className="mt-3 space-y-1 border-t border-slate-100 pt-2.5 text-xs">
+                  <div className="mt-3 space-y-1.5 border-t border-border pt-3 text-sm">
                     {b.components.map((c) => (
                       <div
                         key={c.id}
-                        className="flex items-center justify-between text-slate-700"
+                        className="flex items-center justify-between text-foreground"
                       >
-                        <span>
+                        <span className="flex items-center gap-1.5">
                           {c.componentVariant.product.name} ({c.componentVariant.sku})
-                          {c.isPackaging && (
-                            <span className="ml-1.5 rounded bg-amber-100 px-1 text-[10px] text-amber-800">
-                              PACK
-                            </span>
-                          )}
+                          {c.isPackaging && <Badge variant="warning">PACK</Badge>}
                         </span>
-                        <span className="font-mono">
+                        <span className="font-mono text-muted-foreground">
                           {c.quantityPerBatch} {c.unitLabel} (+{c.scrapPct}% scrap)
                         </span>
                       </div>
                     ))}
                   </div>
-                  <div className="mt-3 flex flex-wrap gap-3 border-t border-slate-100 pt-2 text-[11px] text-slate-500">
+                  <div className="mt-3 flex flex-wrap gap-4 border-t border-border pt-2.5 text-sm text-muted-foreground">
                     <span>
                       Labour: {formatBdt(b.defaultLabourPerUnitPoisha)}/u
                     </span>
@@ -1051,6 +698,318 @@ export function ProductionClient({ businessId }: { businessId: string }) {
           </div>
         )}
       </div>
+
+      {/* SlideOver 1: Plan New Batch Production Run */}
+      <SlideOver
+        open={orderDrawerOpen}
+        onClose={() => setOrderDrawerOpen(false)}
+        title="Plan New Batch Production Run (MTS)"
+        subtitle="Select a versioned BOM recipe or output SKU with piece-rate assignment."
+        width="lg"
+      >
+        <form onSubmit={handleCreateOrder} className="space-y-4 text-sm">
+          <div>
+            <Label className="mb-1.5 flex items-center gap-1.5">
+              <Factory className="h-4 w-4 text-teal-600" />
+              BOM Recipe (auto-calculates raw materials)
+            </Label>
+            <AppSelect
+              value={selBomId}
+              onValueChange={(val) => {
+                setSelBomId(val);
+                const found = boms.find((b) => b.id === val);
+                if (found) setSelOutputVariantId(found.outputVariant.id);
+              }}
+              options={[
+                { value: '', label: '— No BOM (Manual Output) —' },
+                ...boms
+                  .filter((b) => b.isActive)
+                  .map((b) => ({
+                    value: b.id,
+                    label: `${b.title} (${b.versionCode}) → ${b.outputVariant.sku}`,
+                  })),
+              ]}
+            />
+          </div>
+
+          <div>
+            <Label className="mb-1.5 block">Output SKU *</Label>
+            <AppSelect
+              value={selOutputVariantId}
+              onValueChange={setSelOutputVariantId}
+              disabled={Boolean(selBomId)}
+              options={[
+                { value: '', label: 'Select SKU...' },
+                ...variants.map((v) => ({
+                  value: v.id,
+                  label: `${v.productName} (${v.sku})`,
+                })),
+              ]}
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label className="mb-1.5 block">Planned Qty *</Label>
+              <Input
+                type="number"
+                min={1}
+                required
+                value={plannedQty}
+                onChange={(e) => setPlannedQty(Number(e.target.value))}
+              />
+            </div>
+            <div>
+              <Label className="mb-1.5 block">Piece Rate (৳/unit)</Label>
+              <Input
+                type="number"
+                step="0.01"
+                min={0}
+                value={pieceRateBdt}
+                onChange={(e) => setPieceRateBdt(e.target.value)}
+                placeholder="Auto from staff/BOM"
+              />
+            </div>
+          </div>
+
+          <div>
+            <Label className="mb-1.5 block">Assigned Worker (Piece-Rate)</Label>
+            <AppSelect
+              value={assignedEmpId}
+              onValueChange={setAssignedEmpId}
+              options={[
+                { value: '', label: 'Unassigned' },
+                ...employees.map((emp) => ({
+                  value: emp.id,
+                  label: `${emp.fullName} (${emp.employeeCode})`,
+                })),
+              ]}
+            />
+          </div>
+
+          <div>
+            <Label className="mb-1.5 block">Batch Notes</Label>
+            <Input
+              value={runNote}
+              onChange={(e) => setRunNote(e.target.value)}
+              placeholder="Shift A, Line 2..."
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setOrderDrawerOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="brand" disabled={submitting}>
+              {submitting ? 'Planning...' : 'Create Production Order'}
+            </Button>
+          </div>
+        </form>
+      </SlideOver>
+
+      {/* SlideOver 2: Create Versioned BOM */}
+      <SlideOver
+        open={bomDrawerOpen}
+        onClose={() => setBomDrawerOpen(false)}
+        title="Create Versioned Bill of Materials (BOM Recipe)"
+        subtitle="Define raw materials, packaging, scrap %, labour & overhead per batch."
+        width="2xl"
+      >
+        <form onSubmit={handleCreateBom} className="space-y-4 text-sm">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <Label className="mb-1.5 block">Finished Output SKU *</Label>
+              <AppSelect
+                value={bomOutputVariantId}
+                onValueChange={setBomOutputVariantId}
+                options={[
+                  { value: '', label: 'Select Output SKU...' },
+                  ...variants.map((v) => ({
+                    value: v.id,
+                    label: `${v.productName} (${v.sku})`,
+                  })),
+                ]}
+              />
+            </div>
+            <div>
+              <Label className="mb-1.5 block">Version Code *</Label>
+              <Input
+                required
+                value={bomVersionCode}
+                onChange={(e) => setBomVersionCode(e.target.value)}
+                placeholder="v1.0"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <Label className="mb-1.5 block">Recipe Title *</Label>
+              <Input
+                required
+                value={bomTitle}
+                onChange={(e) => setBomTitle(e.target.value)}
+                placeholder="e.g., Standard 500g Mango Pickle Jar Batch"
+              />
+            </div>
+            <div>
+              <Label className="mb-1.5 block">Base Batch Size (units)</Label>
+              <Input
+                type="number"
+                min={1}
+                value={bomBatchSize}
+                onChange={(e) => setBomBatchSize(Number(e.target.value))}
+              />
+            </div>
+            <div>
+              <Label className="mb-1.5 block">FEFO Shelf Life (days)</Label>
+              <Input
+                type="number"
+                min={1}
+                value={bomShelfLifeDays}
+                onChange={(e) => setBomShelfLifeDays(e.target.value)}
+                placeholder="e.g., 180"
+              />
+            </div>
+            <div>
+              <Label className="mb-1.5 block">Default Labour (৳/unit)</Label>
+              <Input
+                type="number"
+                step="0.01"
+                min={0}
+                value={bomLabourBdt}
+                onChange={(e) => setBomLabourBdt(Number(e.target.value))}
+              />
+            </div>
+            <div>
+              <Label className="mb-1.5 block">Default Overhead (৳/unit)</Label>
+              <Input
+                type="number"
+                step="0.01"
+                min={0}
+                value={bomOverheadBdt}
+                onChange={(e) => setBomOverheadBdt(Number(e.target.value))}
+              />
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-foreground">
+                Raw Material &amp; Packaging Components (per {bomBatchSize} units)
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  setBomComponents([
+                    ...bomComponents,
+                    {
+                      componentVariantId: '',
+                      quantityPerBatch: 1,
+                      unitLabel: 'pcs',
+                      scrapPct: 0,
+                      isPackaging: false,
+                    },
+                  ])
+                }
+              >
+                <Plus className="h-3.5 w-3.5" /> Add Ingredient / Part
+              </Button>
+            </div>
+
+            {bomComponents.map((row, idx) => (
+              <div
+                key={idx}
+                className="grid items-center gap-2 rounded-lg border border-border bg-muted/40 p-2.5 sm:grid-cols-12"
+              >
+                <div className="sm:col-span-5">
+                  <AppSelect
+                    value={row.componentVariantId}
+                    onValueChange={(val) => {
+                      const next = [...bomComponents];
+                      next[idx] = { ...row, componentVariantId: val };
+                      setBomComponents(next);
+                    }}
+                    options={[
+                      { value: '', label: 'Select Raw Material / Packaging...' },
+                      ...variants.map((v) => ({
+                        value: v.id,
+                        label: `${v.productName} (${v.sku})`,
+                      })),
+                    ]}
+                  />
+                </div>
+                <Input
+                  type="number"
+                  step="0.01"
+                  min={0.01}
+                  value={row.quantityPerBatch}
+                  onChange={(e) => {
+                    const next = [...bomComponents];
+                    next[idx] = { ...row, quantityPerBatch: Number(e.target.value) };
+                    setBomComponents(next);
+                  }}
+                  placeholder="Qty"
+                  className="px-2 sm:col-span-2"
+                />
+                <Input
+                  value={row.unitLabel}
+                  onChange={(e) => {
+                    const next = [...bomComponents];
+                    next[idx] = { ...row, unitLabel: e.target.value };
+                    setBomComponents(next);
+                  }}
+                  placeholder="Unit"
+                  className="px-2 sm:col-span-1"
+                />
+                <Input
+                  type="number"
+                  step="0.5"
+                  min={0}
+                  value={row.scrapPct}
+                  onChange={(e) => {
+                    const next = [...bomComponents];
+                    next[idx] = { ...row, scrapPct: Number(e.target.value) };
+                    setBomComponents(next);
+                  }}
+                  placeholder="Scrap %"
+                  className="px-2 sm:col-span-1"
+                />
+                <label className="flex cursor-pointer items-center gap-2 sm:col-span-2">
+                  <Checkbox
+                    checked={row.isPackaging}
+                    onCheckedChange={(checked) => {
+                      const next = [...bomComponents];
+                      next[idx] = { ...row, isPackaging: checked === true };
+                      setBomComponents(next);
+                    }}
+                  />
+                  <span>Packaging</span>
+                </label>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={() =>
+                    setBomComponents(bomComponents.filter((_, i) => i !== idx))
+                  }
+                  className="text-rose-600 hover:bg-rose-50 hover:text-rose-800 sm:col-span-1"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </Button>
+              </div>
+            ))}
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setBomDrawerOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="brand" disabled={submitting}>
+              {submitting ? 'Saving...' : 'Save BOM Version'}
+            </Button>
+          </div>
+        </form>
+      </SlideOver>
     </AppShell>
   );
 }

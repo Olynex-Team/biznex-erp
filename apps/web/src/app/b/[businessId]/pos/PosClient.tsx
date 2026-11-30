@@ -14,7 +14,7 @@ import {
 import { toast } from 'sonner';
 import { bdtToPoisha, formatBdt } from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
-import { PageHeader } from '@/components/ui';
+import { AppSelect, Badge, Button, Input, PageHeader } from '@/components/ui';
 import { useLocale } from '@/i18n/LocaleProvider';
 import { apiRequest } from '@/lib/api';
 
@@ -286,20 +286,22 @@ export function PosClient({ businessId }: { businessId: string }) {
           subtitle="Keyboard shortcuts: F2 Scan/Search · F4 Hold Cart · F9 Complete Sale"
           actions={
             parkedCarts.length > 0 ? (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-bold text-slate-500">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-bold text-muted-foreground">
                   {t.pos.heldCarts}:
                 </span>
                 {parkedCarts.map((p) => (
-                  <button
+                  <Button
                     key={p.id}
                     type="button"
+                    size="sm"
+                    variant="outline"
                     onClick={() => resumeParked(p)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                    className="border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
                   >
-                    <PlayCircle className="h-3.5 w-3.5" />
+                    <PlayCircle className="h-4 w-4" />
                     {p.label} ({p.items.length})
-                  </button>
+                  </Button>
                 ))}
               </div>
             ) : undefined
@@ -310,8 +312,8 @@ export function PosClient({ businessId }: { businessId: string }) {
           {/* Left: Product Picker */}
           <div className="space-y-4 lg:col-span-7">
             <div className="relative">
-              <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-slate-400" />
-              <input
+              <Search className="pointer-events-none absolute left-3 top-3.5 h-4 w-4 text-muted-foreground" />
+              <Input
                 ref={searchRef}
                 value={query}
                 onKeyDown={handleSearchKeyDown}
@@ -320,59 +322,51 @@ export function PosClient({ businessId }: { businessId: string }) {
                   searchCatalog(e.target.value);
                 }}
                 placeholder={t.pos.scanPlaceholder}
-                className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-9 pr-4 text-sm shadow-xs focus:border-teal-600 focus:outline-none"
+                className="h-11 rounded-xl pl-9 shadow-xs"
               />
             </div>
 
             {categories.length > 1 && (
               <div className="flex flex-wrap gap-1.5">
                 {categories.map((cat) => (
-                  <button
+                  <Button
                     key={cat}
                     type="button"
+                    size="sm"
+                    variant={categoryFilter === cat ? 'default' : 'outline'}
                     onClick={() => setCategoryFilter(cat)}
-                    className={`rounded-lg px-3 py-1 text-xs font-semibold transition ${
-                      categoryFilter === cat
-                        ? 'bg-slate-900 text-white'
-                        : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                    }`}
                   >
                     {cat}
-                  </button>
+                  </Button>
                 ))}
               </div>
             )}
 
             <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
               {visibleVariants.map((v) => (
-                <button
+                <Button
                   key={v.id}
                   type="button"
+                  variant="outline"
                   onClick={() => addToCart(v)}
-                  className="rounded-xl border border-slate-200 bg-white p-3.5 text-left shadow-xs transition hover:border-teal-500 hover:bg-teal-50/30"
+                  className="h-auto flex-col items-stretch justify-between rounded-xl border-border bg-card p-3.5 text-left shadow-xs hover:border-teal-500 hover:bg-teal-50/30 dark:hover:bg-teal-950/20"
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono text-[10px] font-bold text-slate-500">
+                  <div className="flex w-full items-center justify-between gap-2">
+                    <span className="font-mono text-xs font-bold text-muted-foreground">
                       {v.sku}
                     </span>
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                        v.quantityAvailable > 0
-                          ? 'bg-teal-50 text-teal-800'
-                          : 'bg-rose-50 text-rose-700'
-                      }`}
-                    >
+                    <Badge variant={v.quantityAvailable > 0 ? 'success' : 'destructive'}>
                       Stock: {v.quantityAvailable}
-                    </span>
+                    </Badge>
                   </div>
-                  <p className="mt-1.5 line-clamp-2 text-xs font-bold text-slate-900">
+                  <p className="mt-2 line-clamp-2 whitespace-normal text-sm font-bold text-foreground">
                     {v.product.name}
                   </p>
-                  <p className="text-[11px] text-slate-500">{v.variantName}</p>
-                  <p className="mt-2 font-mono text-sm font-extrabold text-teal-700 tabular-nums">
+                  <p className="text-sm text-muted-foreground">{v.variantName}</p>
+                  <p className="mt-2 font-mono text-base font-extrabold text-teal-700 tabular-nums dark:text-teal-400">
                     {formatBdt(v.posPricePoisha || v.retailPricePoisha)}
                   </p>
-                </button>
+                </Button>
               ))}
             </div>
           </div>
@@ -383,192 +377,224 @@ export function PosClient({ businessId }: { businessId: string }) {
               e.preventDefault();
               void executeCheckout();
             }}
-            className="h-fit rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-5"
+            className="h-fit rounded-2xl border border-border bg-card p-5 shadow-xs lg:col-span-5"
           >
             <div className="mb-3 flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <ShoppingBag className="h-4 w-4 text-teal-600" />
-                <h2 className="text-sm font-bold text-slate-900">
+                <ShoppingBag className="h-5 w-5 text-teal-600" />
+                <h2 className="text-base font-bold text-foreground">
                   Counter Cart ({cart.length})
                 </h2>
               </div>
-              <button
+              <Button
                 type="button"
+                variant="outline"
+                size="sm"
                 onClick={holdCurrentCart}
                 disabled={cart.length === 0}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-40"
               >
-                <PauseCircle className="h-3.5 w-3.5" /> {t.pos.holdCart}
-              </button>
+                <PauseCircle className="h-4 w-4" /> {t.pos.holdCart}
+              </Button>
             </div>
 
-            <div className="mb-3 grid grid-cols-2 gap-2 text-xs">
-              <input
+            <div className="mb-3 grid grid-cols-2 gap-2.5">
+              <Input
                 value={customerName}
                 onChange={(e) => setCustomerName(e.target.value)}
                 placeholder="Customer Name"
-                className="rounded-lg border border-slate-300 px-2.5 py-1.5"
               />
-              <input
+              <Input
                 value={customerPhone}
                 onChange={(e) => setCustomerPhone(e.target.value)}
                 placeholder="Phone (optional)"
-                className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono"
+                className="font-mono"
               />
             </div>
 
-            <div className="max-h-60 space-y-2 overflow-y-auto border-y border-slate-100 py-3">
+            <div className="max-h-64 space-y-2.5 overflow-y-auto border-y border-border py-3">
               {cart.length === 0 ? (
-                <p className="py-8 text-center text-xs text-slate-400">
+                <p className="py-8 text-center text-sm text-muted-foreground">
                   Tap products or scan barcode (F2) to start sale
                 </p>
               ) : (
                 cart.map((c) => (
                   <div
                     key={c.variant.id}
-                    className="flex items-center justify-between gap-2 text-xs"
+                    className="flex items-center justify-between gap-2 text-sm"
                   >
                     <div className="min-w-0 flex-1">
-                      <p className="truncate font-bold text-slate-900">
+                      <p className="truncate font-bold text-foreground">
                         {c.variant.product.name}
                       </p>
-                      <div className="mt-0.5 flex items-center gap-1 font-mono text-[11px] text-slate-500">
+                      <div className="mt-1 flex items-center gap-1.5 font-mono text-sm text-muted-foreground">
                         <span>৳</span>
-                        <input
+                        <Input
                           type="number"
                           min={0}
                           value={c.unitPriceBdt}
                           onChange={(e) =>
                             updateItemPrice(c.variant.id, Number(e.target.value))
                           }
-                          className="w-16 rounded border border-slate-200 px-1 py-0.5 text-right font-mono text-xs text-slate-800"
+                          className="h-8 w-20 px-2 py-1 text-right font-mono text-sm"
                         />
                         <span>× {c.quantity}</span>
                       </div>
                     </div>
-                    <div className="flex items-center gap-1">
-                      <button
+                    <div className="flex items-center gap-1.5">
+                      <Button
                         type="button"
+                        variant="outline"
+                        size="icon-sm"
                         onClick={() => updateQty(c.variant.id, -1)}
-                        className="rounded border border-slate-200 p-1"
                       >
-                        <Minus className="h-3 w-3" />
-                      </button>
-                      <span className="w-6 text-center font-mono font-bold">
+                        <Minus className="h-3.5 w-3.5" />
+                      </Button>
+                      <span className="w-7 text-center font-mono font-bold text-foreground">
                         {c.quantity}
                       </span>
-                      <button
+                      <Button
                         type="button"
+                        variant="outline"
+                        size="icon-sm"
                         onClick={() => updateQty(c.variant.id, 1)}
-                        className="rounded border border-slate-200 p-1"
                       >
-                        <Plus className="h-3 w-3" />
-                      </button>
-                      <button
+                        <Plus className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
                         type="button"
+                        variant="ghost"
+                        size="icon-sm"
                         onClick={() => updateQty(c.variant.id, -c.quantity)}
-                        className="ml-1 text-rose-500"
+                        className="text-rose-500 hover:bg-rose-50 hover:text-rose-700"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
                     </div>
                   </div>
                 ))
               )}
             </div>
 
-            <div className="mt-3 space-y-2 text-xs">
+            <div className="mt-3 space-y-3 text-sm">
               <div className="flex items-center justify-between">
-                <span className="text-slate-600">Discount (৳)</span>
-                <input
+                <span className="font-medium text-muted-foreground">Discount (৳)</span>
+                <Input
                   type="number"
                   min={0}
                   value={discountBdt}
                   onChange={(e) => setDiscountBdt(Number(e.target.value))}
-                  className="w-24 rounded border border-slate-300 px-2 py-1 text-right font-mono"
+                  className="h-9 w-28 text-right font-mono"
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-2 pt-1">
-                <select
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <AppSelect
                   value={payMethod}
-                  onChange={(e) => setPayMethod(e.target.value)}
-                  className="rounded-lg border border-slate-300 px-2.5 py-2 font-semibold"
-                >
-                  <option value="CASH">Cash (1000)</option>
-                  <option value="BKASH">bKash (1020)</option>
-                  <option value="NAGAD">Nagad (1020)</option>
-                  <option value="BANK">Bank / Card (1010)</option>
-                  <option value="DUE">Customer Due (1110)</option>
-                </select>
-                <div className="rounded-lg bg-slate-50 px-3 py-2 text-right font-mono font-bold text-slate-900">
+                  onValueChange={setPayMethod}
+                  options={[
+                    { value: 'CASH', label: 'Cash (1000)' },
+                    { value: 'BKASH', label: 'bKash (1020)' },
+                    { value: 'NAGAD', label: 'Nagad (1020)' },
+                    { value: 'BANK', label: 'Bank / Card (1010)' },
+                    { value: 'DUE', label: 'Customer Due (1110)' },
+                  ]}
+                />
+                <div className="flex items-center justify-end rounded-lg bg-muted/60 px-3 py-2 font-mono font-bold text-foreground">
                   ৳{primaryAmountBdt.toFixed(0)}
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
-                <select
+              <div className="grid grid-cols-2 gap-2.5">
+                <AppSelect
                   value={secondMethod}
-                  onChange={(e) => setSecondMethod(e.target.value)}
-                  className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-slate-600"
-                >
-                  <option value="">+ Split Payment (Optional)</option>
-                  <option value="CASH">Cash</option>
-                  <option value="BKASH">bKash</option>
-                  <option value="NAGAD">Nagad</option>
-                  <option value="BANK">Bank</option>
-                  <option value="DUE">Remaining Due</option>
-                </select>
+                  onValueChange={setSecondMethod}
+                  options={[
+                    { value: '', label: '+ Split Payment (Optional)' },
+                    { value: 'CASH', label: 'Cash' },
+                    { value: 'BKASH', label: 'bKash' },
+                    { value: 'NAGAD', label: 'Nagad' },
+                    { value: 'BANK', label: 'Bank' },
+                    { value: 'DUE', label: 'Remaining Due' },
+                  ]}
+                />
                 {secondMethod && (
-                  <input
+                  <Input
                     type="number"
                     min={0}
                     max={totalBdt}
                     value={secondAmountBdt}
                     onChange={(e) => setSecondAmountBdt(Number(e.target.value))}
                     placeholder="Split ৳"
-                    className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-right font-mono"
+                    className="text-right font-mono"
                   />
                 )}
               </div>
 
               {payMethod === 'CASH' && (
-                <div className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2">
-                  <span className="font-semibold text-slate-600">{t.pos.cashReceived}</span>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="number"
-                      min={0}
-                      value={cashTenderedBdt}
-                      onChange={(e) =>
-                        setCashTenderedBdt(e.target.value ? Number(e.target.value) : '')
-                      }
-                      placeholder="৳"
-                      className="w-24 rounded border border-slate-300 bg-white px-2 py-1 text-right font-mono"
-                    />
-                    {changeDueBdt > 0 && (
-                      <span className="font-mono font-bold text-teal-700">
-                        {t.pos.changeDue}: ৳{changeDueBdt.toFixed(0)}
-                      </span>
-                    )}
+                <div className="space-y-2 rounded-xl bg-muted/60 px-3.5 py-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-muted-foreground">{t.pos.cashReceived}</span>
+                    <div className="flex items-center gap-2">
+                      <Input
+                        type="number"
+                        min={0}
+                        value={cashTenderedBdt}
+                        onChange={(e) =>
+                          setCashTenderedBdt(e.target.value ? Number(e.target.value) : '')
+                        }
+                        placeholder="৳"
+                        className="h-9 w-28 text-right font-mono"
+                      />
+                      {changeDueBdt > 0 && (
+                        <span className="font-mono font-bold text-teal-700 dark:text-teal-400">
+                          {t.pos.changeDue}: ৳{changeDueBdt.toFixed(0)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={() => setCashTenderedBdt(Math.ceil(primaryAmountBdt))}
+                    >
+                      Exact (৳{Math.ceil(primaryAmountBdt)})
+                    </Button>
+                    {[100, 500, 1000, 2000].map((amt) => (
+                      <Button
+                        key={amt}
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={() =>
+                          setCashTenderedBdt((prev) => Number(prev || 0) + amt)
+                        }
+                        className="font-mono"
+                      >
+                        +৳{amt}
+                      </Button>
+                    ))}
                   </div>
                 </div>
               )}
 
-              <div className="flex items-center justify-between border-t border-slate-200 pt-3 text-base font-extrabold text-slate-900">
+              <div className="flex items-center justify-between border-t border-border pt-3 text-base font-extrabold text-foreground">
                 <span>Payable Total</span>
-                <span className="font-mono text-teal-700 tabular-nums">
+                <span className="font-mono text-lg text-teal-700 tabular-nums dark:text-teal-400">
                   {formatBdt(bdtToPoisha(totalBdt))}
                 </span>
               </div>
 
-              <button
+              <Button
                 type="submit"
+                variant="brand"
+                size="lg"
                 disabled={submitting || cart.length === 0}
-                className="w-full rounded-xl bg-teal-600 py-3 text-sm font-bold text-white transition hover:bg-teal-700 disabled:opacity-50"
+                className="w-full"
               >
                 {submitting ? 'Completing Sale...' : t.pos.completeSale}
-              </button>
+              </Button>
             </div>
           </form>
         </div>
@@ -577,7 +603,7 @@ export function PosClient({ businessId }: { businessId: string }) {
       {/* Printable 80mm Thermal / A4 POS Receipt Modal */}
       {receipt && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 print:static print:block print:bg-white print:p-0">
-          <div className="print-receipt-80mm w-full max-w-sm rounded-2xl bg-white p-6 shadow-2xl">
+          <div className="print-receipt-80mm w-full max-w-sm rounded-2xl bg-white p-6 text-slate-900 shadow-2xl">
             <div className="border-b border-dashed border-slate-400 pb-3 text-center">
               <h3 className="font-mono text-base font-extrabold">
                 {receipt.orderNumber}
@@ -614,20 +640,12 @@ export function PosClient({ businessId }: { businessId: string }) {
               )}
             </div>
             <div className="mt-5 flex justify-end gap-2 no-print">
-              <button
-                type="button"
-                onClick={() => setReceipt(null)}
-                className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold"
-              >
+              <Button type="button" variant="outline" size="sm" onClick={() => setReceipt(null)}>
                 Close
-              </button>
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white"
-              >
+              </Button>
+              <Button type="button" size="sm" onClick={() => window.print()}>
                 <Printer className="h-4 w-4" /> Print 80mm / A4
-              </button>
+              </Button>
             </div>
           </div>
         </div>

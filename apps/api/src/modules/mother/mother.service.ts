@@ -603,4 +603,227 @@ export class MotherService {
       })),
     };
   }
+
+  /**
+   * Mother-level Smart Insights: Group Health Score, Top Brand, Attention Brand,
+   * Cross-Business Recommendations & Holding Onboarding Checklist.
+   */
+  async getMotherInsights(user: AuthenticatedUser) {
+    const overview = await this.getOverview(user);
+    const bizList = overview.businesses;
+    const completedOrders =
+      overview.orderFunnel.deliveredOrders + overview.orderFunnel.returnedOrders;
+    const fulfillmentScore =
+      completedOrders > 0
+        ? Math.min(
+            100,
+            Math.max(
+              0,
+              Math.round(
+                (overview.orderFunnel.deliveredOrders / completedOrders) * 100,
+              ),
+            ),
+          )
+        : 85;
+
+    let marginScore = 80;
+    if (overview.consolidated.totalRevenuePoisha > 0n) {
+      marginScore = Math.min(
+        100,
+        Math.max(
+          20,
+          Math.round(55 + overview.consolidated.totalProfitMarginPct * 2.25),
+        ),
+      );
+    }
+
+    const codTrapRatio =
+      overview.consolidated.totalRevenuePoisha > 0n
+        ? Number(overview.consolidated.totalCourierReceivablePoisha) /
+          Number(overview.consolidated.totalRevenuePoisha)
+        : 0;
+    const liquidityScore = Math.min(
+      100,
+      Math.max(30, Math.round(100 - codTrapRatio * 80)),
+    );
+
+    const groupScore = Math.round(
+      fulfillmentScore * 0.35 + marginScore * 0.4 + liquidityScore * 0.25,
+    );
+    const groupGrade =
+      groupScore >= 85
+        ? 'A'
+        : groupScore >= 70
+          ? 'B'
+          : groupScore >= 50
+            ? 'C'
+            : 'D';
+
+    const sortedByProfit = [...bizList].sort((a, b) =>
+      Number(b.financials.netProfitPoisha - a.financials.netProfitPoisha),
+    );
+    const topPerformer = sortedByProfit[0]
+      ? {
+          id: sortedByProfit[0].id,
+          name: sortedByProfit[0].name,
+          revenuePoisha: sortedByProfit[0].financials.revenuePoisha,
+          netProfitPoisha: sortedByProfit[0].financials.netProfitPoisha,
+          marginPct: sortedByProfit[0].financials.profitMarginPct,
+        }
+      : null;
+
+    const attentionCandidate = [...bizList]
+      .filter((b) => b.financials.netProfitPoisha < 0n || b.financials.profitMarginPct < 5)
+      .sort((a, b) => a.financials.profitMarginPct - b.financials.profitMarginPct)[0];
+
+    const needsAttention = attentionCandidate
+      ? {
+          id: attentionCandidate.id,
+          name: attentionCandidate.name,
+          revenuePoisha: attentionCandidate.financials.revenuePoisha,
+          netProfitPoisha: attentionCandidate.financials.netProfitPoisha,
+          marginPct: attentionCandidate.financials.profitMarginPct,
+        }
+      : null;
+
+    const recommendations: Array<{
+      id: string;
+      severity: 'critical' | 'warning' | 'info' | 'positive';
+      category: string;
+      title: string;
+      description: string;
+      metric?: string;
+      actionLabel: string;
+      href: string;
+    }> = [];
+
+    if (bizList.length === 0) {
+      recommendations.push({
+        id: 'create-first-biz',
+        severity: 'info',
+        category: 'SETUP',
+        title: 'Launch Your First Business Workspace',
+        description:
+          'Start with Khamari Agro, Axvoro BD, Cutnex, Asfa Food, or any custom template with isolated ledger & inventory.',
+        metric: '0 brands',
+        actionLabel: 'Create Business',
+        href: '/mother/businesses/new',
+      });
+    }
+
+    if (needsAttention) {
+      recommendations.push({
+        id: 'attention-brand',
+        severity:
+          needsAttention.netProfitPoisha < 0n ? 'critical' : 'warning',
+        category: 'MARGIN',
+        title: `${needsAttention.name} Needs Margin Review`,
+        description: `Operating at ${needsAttention.marginPct}% net margin. Audit ad CPA, return rate, and SKU landed cost.`,
+        metric: `${needsAttention.marginPct}%`,
+        actionLabel: 'Open Profitability',
+        href: `/b/${needsAttention.id}/profitability`,
+      });
+    }
+
+    if (overview.consolidated.totalCourierReceivablePoisha > 0n) {
+      recommendations.push({
+        id: 'cod-receivable',
+        severity: 'warning',
+        category: 'CASHFLOW',
+        title: 'Cash Trapped in Courier COD Clearing',
+        description:
+          'Reconcile Steadfast/Pathao/RedX settlement CSV batches across active businesses to move COD into Bank/MFS.',
+        metric: 'COD Pending',
+        actionLabel: 'Inspect Holding Cash',
+        href: topPerformer ? `/b/${topPerformer.id}/couriers` : '/mother',
+      });
+    }
+
+    if (overview.counts.masterFraudEntries === 0 && bizList.length > 0) {
+      recommendations.push({
+        id: 'fraud-shield',
+        severity: 'info',
+        category: 'RISK',
+        title: 'Initialize Master Fraud Shield',
+        description:
+          'Add known serial-returner phone numbers to protect all businesses from fake COD bookings.',
+        metric: '0 blocked',
+        actionLabel: 'Manage Blacklist',
+        href: '/mother/fraud',
+      });
+    }
+
+    if (
+      topPerformer &&
+      topPerformer.netProfitPoisha > 0n &&
+      recommendations.length < 3
+    ) {
+      recommendations.push({
+        id: 'top-brand',
+        severity: 'positive',
+        category: 'GROWTH',
+        title: `${topPerformer.name} Leads Group Profitability`,
+        description: `Delivering ${topPerformer.marginPct}% net margin — benchmark its ad CPA & fulfillment workflow across sister brands.`,
+        metric: `${topPerformer.marginPct}%`,
+        actionLabel: 'Open Workspace',
+        href: `/b/${topPerformer.id}`,
+      });
+    }
+
+    const steps = [
+      {
+        key: 'business',
+        title: 'Provision your first Business Workspace',
+        description: 'Each brand gets its own Chart of Accounts, warehouse & SKUs.',
+        done: overview.counts.businesses > 0,
+        href: '/mother/businesses/new',
+      },
+      {
+        key: 'team',
+        title: 'Invite or verify Staff Accounts & RBAC',
+        description: 'Assign moderators, warehouse packers, or finance managers.',
+        done: overview.counts.activeUsers > 1,
+        href: '/mother/users',
+      },
+      {
+        key: 'orders',
+        title: 'Process orders across a Business Workspace',
+        description: 'Run website webhook sync, manual WhatsApp order, or Quick POS.',
+        done:
+          overview.orderFunnel.rawOrders +
+            overview.orderFunnel.offlinePosSales >
+          0,
+        href: bizList[0] ? `/b/${bizList[0].id}/orders` : '/mother/businesses/new',
+      },
+      {
+        key: 'fraud',
+        title: 'Configure Master Fraud Blacklist or BDCourier',
+        description: 'Cross-business protection against fake COD customers.',
+        done: overview.counts.masterFraudEntries > 0,
+        href: '/mother/fraud',
+      },
+    ];
+    const completedCount = steps.filter((s) => s.done).length;
+
+    return {
+      health: {
+        score: groupScore,
+        grade: groupGrade,
+        breakdown: {
+          fulfillment: fulfillmentScore,
+          profitability: marginScore,
+          liquidity: liquidityScore,
+        },
+      },
+      topPerformer,
+      needsAttention,
+      recommendations: recommendations.slice(0, 5),
+      onboarding: {
+        completedCount,
+        totalCount: steps.length,
+        progressPct: Math.round((completedCount / steps.length) * 100),
+        steps,
+      },
+    };
+  }
 }

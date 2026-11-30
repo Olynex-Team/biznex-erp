@@ -13,7 +13,19 @@ import {
 import { toast } from 'sonner';
 import { formatBdt, poishaToBdt } from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
-import { PageHeader, exportToCsv } from '@/components/ui';
+import {
+  AppSelect,
+  Button,
+  Input,
+  Label,
+  PageHeader,
+  SlideOver,
+  StatusBadge,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  exportToCsv,
+} from '@/components/ui';
 import { apiRequest } from '@/lib/api';
 
 interface EmployeeRow {
@@ -102,6 +114,8 @@ export function WorkforceClient({ businessId }: { businessId: string }) {
   const [periodMonth, setPeriodMonth] = useState(getCurrentMonth());
   const [workDate, setWorkDate] = useState(getTodayDate());
   const [submitting, setSubmitting] = useState(false);
+  const [empDrawerOpen, setEmpDrawerOpen] = useState(false);
+  const [advDrawerOpen, setAdvDrawerOpen] = useState(false);
 
   // New Employee Form
   const [fullName, setFullName] = useState('');
@@ -185,6 +199,7 @@ export function WorkforceClient({ businessId }: { businessId: string }) {
       setPhone('');
       setDesignation('');
       setLinkedUserId('');
+      setEmpDrawerOpen(false);
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to create employee');
@@ -209,6 +224,7 @@ export function WorkforceClient({ businessId }: { businessId: string }) {
       });
       toast.success('Salary advance posted (Dr 2100 / Cr Cash/Bank)');
       setAdvNote('');
+      setAdvDrawerOpen(false);
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Advance failed');
@@ -292,8 +308,10 @@ export function WorkforceClient({ businessId }: { businessId: string }) {
           subtitle="Monthly · Daily Wage · Piece-Rate (linked to Production) · Delivered-Order Moderator Commissions"
           actions={
             <>
-              <button
+              <Button
                 type="button"
+                variant="outline"
+                size="sm"
                 onClick={() =>
                   exportToCsv(
                     'workforce-staff.csv',
@@ -309,31 +327,39 @@ export function WorkforceClient({ businessId }: { businessId: string }) {
                     ]),
                   )
                 }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                <Download className="h-3.5 w-3.5" /> CSV
-              </button>
-              <div className="flex flex-wrap gap-1.5 rounded-lg border border-slate-200 bg-white p-1">
-                {(
-                  [
-                    ['PAYROLL', 'Salary Sheets'],
-                    ['KPIS', 'Moderator KPIs'],
-                    ['ATTENDANCE', 'Daily Attendance'],
-                    ['STAFF', `Staff & Advances (${employees.length})`],
-                  ] as const
-                ).map(([key, label]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => setTab(key)}
-                    className={`rounded-md px-3 py-1.5 text-xs font-bold transition ${
-                      tab === key ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
+                <Download className="h-3.5 w-3.5" />
+                <span>CSV</span>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setAdvDrawerOpen(true)}
+              >
+                <Wallet className="h-3.5 w-3.5" />
+                <span>Issue Advance</span>
+              </Button>
+              <Button
+                type="button"
+                variant="brand"
+                size="sm"
+                onClick={() => setEmpDrawerOpen(true)}
+              >
+                <UserCheck className="h-3.5 w-3.5" />
+                <span>Add Employee</span>
+              </Button>
+              <Tabs
+                value={tab}
+                onValueChange={(v) => setTab(v as 'PAYROLL' | 'KPIS' | 'ATTENDANCE' | 'STAFF')}
+              >
+                <TabsList>
+                  <TabsTrigger value="PAYROLL">Salary Sheets</TabsTrigger>
+                  <TabsTrigger value="KPIS">Moderator KPIs</TabsTrigger>
+                  <TabsTrigger value="ATTENDANCE">Daily Attendance</TabsTrigger>
+                  <TabsTrigger value="STAFF">Staff &amp; Advances ({employees.length})</TabsTrigger>
+                </TabsList>
+              </Tabs>
             </>
           }
         />
@@ -341,61 +367,51 @@ export function WorkforceClient({ businessId }: { businessId: string }) {
         {/* TAB 1: PAYROLL SHEETS */}
         {tab === 'PAYROLL' && (
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-              <div className="flex items-center gap-2 text-xs">
-                <span className="font-bold text-slate-700">Payroll Month:</span>
-                <input
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-4 shadow-xs">
+              <div className="flex items-center gap-2.5 text-sm">
+                <span className="font-bold text-foreground">Payroll Month:</span>
+                <Input
                   type="month"
                   value={periodMonth}
                   onChange={(e) => setPeriodMonth(e.target.value)}
-                  className="rounded-lg border border-slate-300 px-3 py-1.5 font-mono"
+                  className="h-9 w-44 font-mono"
                 />
               </div>
-              <button
+              <Button
                 type="button"
+                variant="brand"
                 disabled={submitting}
                 onClick={handleGeneratePayroll}
-                className="rounded-lg bg-teal-600 px-4 py-2 text-xs font-bold text-white hover:bg-teal-700"
               >
                 Generate / Refresh Monthly Salary Sheet
-              </button>
+              </Button>
             </div>
 
             {runs.length === 0 ? (
-              <div className="rounded-xl border border-slate-200 bg-white p-10 text-center text-xs text-slate-400">
+              <div className="rounded-xl border border-border bg-card p-10 text-center text-sm text-muted-foreground">
                 No payroll sheets yet. Add employees in the Staff tab and click Generate Monthly Salary Sheet.
               </div>
             ) : (
               runs.map((run) => (
                 <div
                   key={run.id}
-                  className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
+                  className="rounded-xl border border-border bg-card p-5 shadow-xs"
                 >
                   <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <div className="flex items-center gap-2">
-                        <h3 className="font-mono text-base font-extrabold text-slate-900">
+                        <h3 className="font-mono text-base font-extrabold text-foreground">
                           Salary Sheet — {run.periodMonth}
                         </h3>
-                        <span
-                          className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
-                            run.status === 'PAID'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : run.status === 'APPROVED'
-                                ? 'bg-amber-100 text-amber-800'
-                                : 'bg-slate-200 text-slate-700'
-                          }`}
-                        >
-                          {run.status}
-                        </span>
+                        <StatusBadge status={run.status} />
                       </div>
-                      <p className="mt-1 text-xs text-slate-500">
-                        Gross: <strong>{formatBdt(run.totalGrossPoisha)}</strong> · Advances Deducted:{' '}
-                        <strong className="text-rose-600">
+                      <p className="mt-1 text-sm text-muted-foreground">
+                        Gross: <strong className="text-foreground">{formatBdt(run.totalGrossPoisha)}</strong> · Advances Deducted:{' '}
+                        <strong className="text-rose-600 dark:text-rose-400">
                           −{formatBdt(run.totalAdvancesDeductedPoisha)}
                         </strong>{' '}
                         · Net Payable:{' '}
-                        <strong className="text-teal-700">
+                        <strong className="text-teal-700 dark:text-teal-400">
                           {formatBdt(run.totalNetPayablePoisha)}
                         </strong>
                       </p>
@@ -403,66 +419,65 @@ export function WorkforceClient({ businessId }: { businessId: string }) {
 
                     <div className="flex items-center gap-2">
                       {run.status === 'DRAFT' && (
-                        <button
+                        <Button
                           type="button"
                           onClick={() => handleApprovePayroll(run.id)}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800"
                         >
-                          <CheckCircle2 className="h-3.5 w-3.5" /> Approve & Accrue Ledger
-                        </button>
+                          <CheckCircle2 className="h-4 w-4" /> Approve &amp; Accrue Ledger
+                        </Button>
                       )}
                       {run.status === 'APPROVED' && (
-                        <button
+                        <Button
                           type="button"
+                          variant="brand"
                           onClick={() => handlePayPayroll(run.id)}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-teal-700"
                         >
-                          <CreditCard className="h-3.5 w-3.5" /> Disburse Net Salary
-                        </button>
+                          <CreditCard className="h-4 w-4" /> Disburse Net Salary
+                        </Button>
                       )}
                     </div>
                   </div>
 
                   <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                      <thead className="border-b border-slate-200 text-slate-500">
+                    <table className="w-full text-left text-sm">
+                      <thead className="border-b border-border text-xs uppercase text-muted-foreground">
                         <tr>
-                          <th className="py-2 pr-3">Employee</th>
-                          <th className="py-2 pr-3">Pay Model</th>
-                          <th className="py-2 pr-3 text-right">Days / Pcs / Deliv</th>
-                          <th className="py-2 pr-3 text-right">Base + OT</th>
-                          <th className="py-2 pr-3 text-right">Piece / Comm</th>
-                          <th className="py-2 pr-3 text-right">Advance Ded.</th>
-                          <th className="py-2 text-right">Net Payable</th>
+                          <th className="py-2.5 pr-3">Employee</th>
+                          <th className="py-2.5 pr-3">Pay Model</th>
+                          <th className="py-2.5 pr-3 text-right">Days / Pcs / Deliv</th>
+                          <th className="py-2.5 pr-3 text-right">Base + OT</th>
+                          <th className="py-2.5 pr-3 text-right">Piece / Comm</th>
+                          <th className="py-2.5 pr-3 text-right">Advance Ded.</th>
+                          <th className="py-2.5 text-right">Net Payable</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-100">
+                      <tbody className="divide-y divide-border/70">
                         {run.items.map((item) => (
                           <tr key={item.id}>
-                            <td className="py-2 pr-3">
-                              <p className="font-bold text-slate-900">{item.employee.fullName}</p>
-                              <p className="text-[11px] text-slate-500">
+                            <td className="py-3 pr-3">
+                              <p className="font-bold text-foreground">{item.employee.fullName}</p>
+                              <p className="text-sm text-muted-foreground">
                                 {item.employee.employeeCode} · {item.employee.designation}
                               </p>
                             </td>
-                            <td className="py-2 pr-3 font-mono text-[11px] text-slate-600">
+                            <td className="py-3 pr-3 font-mono text-sm text-muted-foreground">
                               {item.employee.payModel}
                             </td>
-                            <td className="py-2 pr-3 text-right font-mono text-slate-600">
+                            <td className="py-3 pr-3 text-right font-mono text-muted-foreground">
                               {item.daysPresent}d · {item.pieceCount}pc · {item.deliveredOrdersCount}ord
                             </td>
-                            <td className="py-2 pr-3 text-right font-mono">
+                            <td className="py-3 pr-3 text-right font-mono">
                               {formatBdt(BigInt(item.basePayPoisha) + BigInt(item.overtimePayPoisha))}
                             </td>
-                            <td className="py-2 pr-3 text-right font-mono text-teal-700">
+                            <td className="py-3 pr-3 text-right font-mono text-teal-700 dark:text-teal-400">
                               {formatBdt(
                                 BigInt(item.piecePayPoisha) + BigInt(item.commissionPayPoisha),
                               )}
                             </td>
-                            <td className="py-2 pr-3 text-right font-mono text-rose-600">
+                            <td className="py-3 pr-3 text-right font-mono text-rose-600 dark:text-rose-400">
                               −{formatBdt(item.advanceDeductionPoisha)}
                             </td>
-                            <td className="py-2 text-right font-mono font-extrabold text-slate-900">
+                            <td className="py-3 text-right font-mono font-extrabold text-foreground">
                               {formatBdt(item.netPayPoisha)}
                             </td>
                           </tr>
@@ -478,51 +493,51 @@ export function WorkforceClient({ businessId }: { businessId: string }) {
 
         {/* TAB 2: MODERATOR KPIs */}
         {tab === 'KPIS' && (
-          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+          <div className="rounded-xl border border-border bg-card p-5 shadow-xs">
             <div className="mb-4 flex items-center gap-2">
-              <Award className="h-4 w-4 text-teal-600" />
-              <h3 className="text-sm font-bold text-slate-900">
+              <Award className="h-5 w-5 text-teal-600" />
+              <h3 className="text-base font-bold text-foreground">
                 Sales Moderator Scorecard (Delivered-Order Commissions Prevent Fake Confirmations)
               </h3>
             </div>
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-slate-200 text-slate-500">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-border text-xs uppercase text-muted-foreground">
                   <tr>
-                    <th className="py-2 pr-3">Moderator</th>
-                    <th className="py-2 pr-3 text-right">Assigned</th>
-                    <th className="py-2 pr-3 text-right">Confirm %</th>
-                    <th className="py-2 pr-3 text-right">Delivered %</th>
-                    <th className="py-2 pr-3 text-right">Delivered Rev</th>
-                    <th className="py-2 pr-3 text-right">Commission</th>
-                    <th className="py-2 text-right">Net Contribution</th>
+                    <th className="py-2.5 pr-3">Moderator</th>
+                    <th className="py-2.5 pr-3 text-right">Assigned</th>
+                    <th className="py-2.5 pr-3 text-right">Confirm %</th>
+                    <th className="py-2.5 pr-3 text-right">Delivered %</th>
+                    <th className="py-2.5 pr-3 text-right">Delivered Rev</th>
+                    <th className="py-2.5 pr-3 text-right">Commission</th>
+                    <th className="py-2.5 text-right">Net Contribution</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-border/70">
                   {kpis.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-8 text-center text-slate-400">
+                      <td colSpan={7} className="py-8 text-center text-muted-foreground">
                         No online order activity tracked yet.
                       </td>
                     </tr>
                   ) : (
                     kpis.map((k) => (
                       <tr key={k.userId}>
-                        <td className="py-2.5 pr-3 font-bold text-slate-900">{k.name}</td>
-                        <td className="py-2.5 pr-3 text-right font-mono">{k.assignedOrders}</td>
-                        <td className="py-2.5 pr-3 text-right font-mono">
+                        <td className="py-3 pr-3 font-bold text-foreground">{k.name}</td>
+                        <td className="py-3 pr-3 text-right font-mono">{k.assignedOrders}</td>
+                        <td className="py-3 pr-3 text-right font-mono">
                           {k.confirmationRatePct.toFixed(1)}% ({k.confirmedOrders})
                         </td>
-                        <td className="py-2.5 pr-3 text-right font-mono font-bold text-teal-700">
+                        <td className="py-3 pr-3 text-right font-mono font-bold text-teal-700 dark:text-teal-400">
                           {k.deliverySuccessPct.toFixed(1)}% ({k.deliveredOrders})
                         </td>
-                        <td className="py-2.5 pr-3 text-right font-mono">
+                        <td className="py-3 pr-3 text-right font-mono">
                           {formatBdt(k.deliveredRevenuePoisha)}
                         </td>
-                        <td className="py-2.5 pr-3 text-right font-mono text-amber-700">
+                        <td className="py-3 pr-3 text-right font-mono text-amber-700 dark:text-amber-400">
                           {formatBdt(k.estimatedCommissionPoisha)}
                         </td>
-                        <td className="py-2.5 text-right font-mono font-extrabold text-slate-900">
+                        <td className="py-3 text-right font-mono font-extrabold text-foreground">
                           {formatBdt(k.netContributionPoisha)}
                         </td>
                       </tr>
@@ -538,42 +553,38 @@ export function WorkforceClient({ businessId }: { businessId: string }) {
         {tab === 'ATTENDANCE' && (
           <form
             onSubmit={handleSaveAttendance}
-            className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
+            className="rounded-xl border border-border bg-card p-5 shadow-xs"
           >
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
-                <CalendarCheck className="h-4 w-4 text-teal-600" />
-                <h3 className="text-sm font-bold text-slate-900">
-                  Daily Attendance, Overtime & Piece-Rate Sheet
+                <CalendarCheck className="h-5 w-5 text-teal-600" />
+                <h3 className="text-base font-bold text-foreground">
+                  Daily Attendance, Overtime &amp; Piece-Rate Sheet
                 </h3>
               </div>
-              <div className="flex items-center gap-2 text-xs">
-                <input
+              <div className="flex items-center gap-2 text-sm">
+                <Input
                   type="date"
                   value={workDate}
                   onChange={(e) => setWorkDate(e.target.value)}
-                  className="rounded-lg border border-slate-300 px-3 py-1.5 font-mono"
+                  className="h-9 w-44 font-mono"
                 />
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="rounded-lg bg-teal-600 px-4 py-1.5 font-bold text-white hover:bg-teal-700"
-                >
+                <Button type="submit" variant="brand" disabled={submitting}>
                   Save Sheet
-                </button>
+                </Button>
               </div>
             </div>
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-slate-200 text-slate-500">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-border text-xs uppercase text-muted-foreground">
                   <tr>
-                    <th className="py-2 pr-3">Employee</th>
-                    <th className="py-2 pr-3">Status</th>
-                    <th className="py-2 pr-3">Overtime (hrs)</th>
-                    <th className="py-2">Pieces Produced</th>
+                    <th className="py-2.5 pr-3">Employee</th>
+                    <th className="py-2.5 pr-3">Status</th>
+                    <th className="py-2.5 pr-3">Overtime (hrs)</th>
+                    <th className="py-2.5">Pieces Produced</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-border/70">
                   {employees
                     .filter((e) => e.isActive)
                     .map((emp) => {
@@ -584,34 +595,35 @@ export function WorkforceClient({ businessId }: { businessId: string }) {
                       };
                       return (
                         <tr key={emp.id}>
-                          <td className="py-2 pr-3">
-                            <p className="font-bold text-slate-900">{emp.fullName}</p>
-                            <p className="text-[11px] text-slate-500">
+                          <td className="py-3 pr-3">
+                            <p className="font-bold text-foreground">{emp.fullName}</p>
+                            <p className="text-sm text-muted-foreground">
                               {emp.designation} · {emp.payModel}
                             </p>
                           </td>
-                          <td className="py-2 pr-3">
-                            <select
+                          <td className="py-3 pr-3">
+                            <AppSelect
                               value={d.status}
-                              onChange={(e) =>
+                              onValueChange={(val) =>
                                 setAttDraft((prev) => ({
                                   ...prev,
                                   [emp.id]: {
                                     ...d,
-                                    status: e.target.value as 'PRESENT' | 'HALF_DAY' | 'ABSENT' | 'LEAVE',
+                                    status: val as 'PRESENT' | 'HALF_DAY' | 'ABSENT' | 'LEAVE',
                                   },
                                 }))
                               }
-                              className="rounded border border-slate-300 px-2 py-1"
-                            >
-                              <option value="PRESENT">PRESENT</option>
-                              <option value="HALF_DAY">HALF_DAY</option>
-                              <option value="ABSENT">ABSENT</option>
-                              <option value="LEAVE">LEAVE</option>
-                            </select>
+                              options={[
+                                { value: 'PRESENT', label: 'PRESENT' },
+                                { value: 'HALF_DAY', label: 'HALF_DAY' },
+                                { value: 'ABSENT', label: 'ABSENT' },
+                                { value: 'LEAVE', label: 'LEAVE' },
+                              ]}
+                              triggerClassName="w-36 h-9"
+                            />
                           </td>
-                          <td className="py-2 pr-3">
-                            <input
+                          <td className="py-3 pr-3">
+                            <Input
                               type="number"
                               step="0.5"
                               min={0}
@@ -622,11 +634,11 @@ export function WorkforceClient({ businessId }: { businessId: string }) {
                                   [emp.id]: { ...d, overtimeHours: Number(e.target.value) },
                                 }))
                               }
-                              className="w-20 rounded border border-slate-300 px-2 py-1"
+                              className="h-9 w-24"
                             />
                           </td>
-                          <td className="py-2">
-                            <input
+                          <td className="py-3">
+                            <Input
                               type="number"
                               min={0}
                               value={d.pieceCount}
@@ -636,7 +648,7 @@ export function WorkforceClient({ businessId }: { businessId: string }) {
                                   [emp.id]: { ...d, pieceCount: Number(e.target.value) },
                                 }))
                               }
-                              className="w-24 rounded border border-slate-300 px-2 py-1"
+                              className="h-9 w-28"
                             />
                           </td>
                         </tr>
@@ -650,235 +662,48 @@ export function WorkforceClient({ businessId }: { businessId: string }) {
 
         {/* TAB 4: EMPLOYEES & ADVANCES */}
         {tab === 'STAFF' && (
-          <div className="grid gap-6 lg:grid-cols-12">
-            <div className="space-y-6 lg:col-span-5">
-              <form
-                onSubmit={handleCreateEmployee}
-                className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
-              >
-                <div className="mb-3 flex items-center gap-2">
-                  <UserCheck className="h-4 w-4 text-teal-600" />
-                  <h3 className="text-sm font-bold text-slate-900">Add Employee / Worker</h3>
+          <div className="space-y-4">
+            <div className="rounded-xl border border-border bg-card p-5 shadow-xs">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-base font-bold text-foreground">Employee Registry</h3>
+                <div className="flex gap-2">
+                  <Button type="button" variant="outline" size="sm" onClick={() => setAdvDrawerOpen(true)}>
+                    Issue Advance
+                  </Button>
+                  <Button type="button" variant="brand" size="sm" onClick={() => setEmpDrawerOpen(true)}>
+                    + Add Employee
+                  </Button>
                 </div>
-                <div className="space-y-3 text-xs">
-                  <input
-                    required
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    placeholder="Full Name *"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                  />
-                  <div className="grid grid-cols-2 gap-2">
-                    <input
-                      required
-                      value={designation}
-                      onChange={(e) => setDesignation(e.target.value)}
-                      placeholder="Designation *"
-                      className="rounded-lg border border-slate-300 px-3 py-2"
-                    />
-                    <input
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                      placeholder="Phone"
-                      className="rounded-lg border border-slate-300 px-3 py-2"
-                    />
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <select
-                      value={department}
-                      onChange={(e) => setDepartment(e.target.value)}
-                      className="rounded-lg border border-slate-300 px-3 py-2"
-                    >
-                      <option value="PRODUCTION">PRODUCTION</option>
-                      <option value="SALES">SALES</option>
-                      <option value="WAREHOUSE">WAREHOUSE</option>
-                      <option value="ADMIN">ADMIN</option>
-                      <option value="MANAGEMENT">MANAGEMENT</option>
-                    </select>
-                    <select
-                      value={payModel}
-                      onChange={(e) =>
-                        setPayModel(e.target.value as EmployeeRow['payModel'])
-                      }
-                      className="rounded-lg border border-slate-300 px-3 py-2"
-                    >
-                      <option value="MONTHLY">MONTHLY</option>
-                      <option value="DAILY_WAGE">DAILY_WAGE</option>
-                      <option value="PIECE_RATE">PIECE_RATE</option>
-                      <option value="BASE_PLUS_COMMISSION">BASE_PLUS_COMMISSION</option>
-                    </select>
-                  </div>
-
-                  {(payModel === 'MONTHLY' || payModel === 'BASE_PLUS_COMMISSION') && (
-                    <label className="block">
-                      <span className="mb-1 block font-semibold">Monthly Base Salary (৳)</span>
-                      <input
-                        type="number"
-                        min={0}
-                        value={baseSalaryBdt}
-                        onChange={(e) => setBaseSalaryBdt(Number(e.target.value))}
-                        className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                      />
-                    </label>
-                  )}
-                  {payModel === 'DAILY_WAGE' && (
-                    <label className="block">
-                      <span className="mb-1 block font-semibold">Daily Wage Rate (৳/day)</span>
-                      <input
-                        type="number"
-                        min={0}
-                        value={dailyRateBdt}
-                        onChange={(e) => setDailyRateBdt(Number(e.target.value))}
-                        className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                      />
-                    </label>
-                  )}
-                  {payModel === 'PIECE_RATE' && (
-                    <label className="block">
-                      <span className="mb-1 block font-semibold">Piece Rate (৳/unit yielded)</span>
-                      <input
-                        type="number"
-                        min={0}
-                        step="0.5"
-                        value={pieceRateBdt}
-                        onChange={(e) => setPieceRateBdt(Number(e.target.value))}
-                        className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                      />
-                    </label>
-                  )}
-                  {payModel === 'BASE_PLUS_COMMISSION' && (
-                    <label className="block">
-                      <span className="mb-1 block font-semibold">
-                        Commission per DELIVERED Order (৳)
-                      </span>
-                      <input
-                        type="number"
-                        min={0}
-                        value={commPerOrderBdt}
-                        onChange={(e) => setCommPerOrderBdt(Number(e.target.value))}
-                        className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                      />
-                    </label>
-                  )}
-
-                  <label className="block">
-                    <span className="mb-1 block font-semibold">
-                      Link to ERP User (for Sales Moderator KPIs)
-                    </span>
-                    <select
-                      value={linkedUserId}
-                      onChange={(e) => setLinkedUserId(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                    >
-                      <option value="">None (Factory / Offline Staff)</option>
-                      {users.map((u) => (
-                        <option key={u.id} value={u.id}>
-                          {u.fullName} ({u.role})
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="w-full rounded-lg bg-slate-900 py-2.5 font-bold text-white hover:bg-slate-800"
-                  >
-                    Save Employee
-                  </button>
-                </div>
-              </form>
-
-              <form
-                onSubmit={handleCreateAdvance}
-                className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
-              >
-                <div className="mb-3 flex items-center gap-2">
-                  <Wallet className="h-4 w-4 text-amber-600" />
-                  <h3 className="text-sm font-bold text-slate-900">Record Salary Advance</h3>
-                </div>
-                <div className="space-y-3 text-xs">
-                  <select
-                    required
-                    value={advEmpId}
-                    onChange={(e) => setAdvEmpId(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                  >
-                    <option value="">Select Employee...</option>
-                    {employees.map((e) => (
-                      <option key={e.id} value={e.id}>
-                        {e.fullName} ({e.employeeCode})
-                      </option>
-                    ))}
-                  </select>
-                  <div className="grid grid-cols-2 gap-2">
-                    <input
-                      required
-                      type="number"
-                      min={1}
-                      value={advAmountBdt}
-                      onChange={(e) => setAdvAmountBdt(Number(e.target.value))}
-                      placeholder="Amount (৳)"
-                      className="rounded-lg border border-slate-300 px-3 py-2"
-                    />
-                    <select
-                      value={advAcct}
-                      onChange={(e) => setAdvAcct(e.target.value)}
-                      className="rounded-lg border border-slate-300 px-3 py-2"
-                    >
-                      <option value="1000">1000 Cash</option>
-                      <option value="1010">1010 Bank</option>
-                      <option value="1020">1020 MFS</option>
-                    </select>
-                  </div>
-                  <input
-                    value={advNote}
-                    onChange={(e) => setAdvNote(e.target.value)}
-                    placeholder="Reason / note..."
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                  />
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="w-full rounded-lg bg-amber-600 py-2 font-bold text-white hover:bg-amber-700"
-                  >
-                    Disburse Advance
-                  </button>
-                </div>
-              </form>
-            </div>
-
-            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-7">
-              <h3 className="mb-3 text-sm font-bold text-slate-900">Employee Registry</h3>
+              </div>
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-200 text-slate-500">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-border text-xs uppercase text-muted-foreground">
                     <tr>
-                      <th className="py-2 pr-3">Employee</th>
-                      <th className="py-2 pr-3">Model</th>
-                      <th className="py-2 pr-3 text-right">Rate</th>
-                      <th className="py-2 text-right">Open Advance</th>
+                      <th className="py-2.5 pr-3">Employee</th>
+                      <th className="py-2.5 pr-3">Model</th>
+                      <th className="py-2.5 pr-3 text-right">Rate</th>
+                      <th className="py-2.5 text-right">Open Advance</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-border/70">
                     {employees.map((e) => (
                       <tr key={e.id}>
-                        <td className="py-2.5 pr-3">
-                          <p className="font-bold text-slate-900">{e.fullName}</p>
-                          <p className="text-[11px] text-slate-500">
+                        <td className="py-3 pr-3">
+                          <p className="font-bold text-foreground">{e.fullName}</p>
+                          <p className="text-sm text-muted-foreground">
                             {e.employeeCode} · {e.designation} ({e.department})
                             {e.linkedUser ? ` · Linked: ${e.linkedUser.email}` : ''}
                           </p>
                         </td>
-                        <td className="py-2.5 pr-3 font-mono text-[11px]">{e.payModel}</td>
-                        <td className="py-2.5 pr-3 text-right font-mono">
+                        <td className="py-3 pr-3 font-mono text-sm">{e.payModel}</td>
+                        <td className="py-3 pr-3 text-right font-mono">
                           {e.payModel === 'DAILY_WAGE'
                             ? `${formatBdt(e.dailyRatePoisha)}/d`
                             : e.payModel === 'PIECE_RATE'
                               ? `${formatBdt(e.pieceRatePoisha, { showDecimals: true })}/pc`
                               : formatBdt(e.baseSalaryPoisha)}
                         </td>
-                        <td className="py-2.5 text-right font-mono font-bold text-amber-700">
+                        <td className="py-3 text-right font-mono font-bold text-amber-700 dark:text-amber-400">
                           {formatBdt(e.openAdvancePoisha)}
                         </td>
                       </tr>
@@ -890,6 +715,190 @@ export function WorkforceClient({ businessId }: { businessId: string }) {
           </div>
         )}
       </div>
+
+      {/* SlideOver 1: Add Employee */}
+      <SlideOver
+        open={empDrawerOpen}
+        onClose={() => setEmpDrawerOpen(false)}
+        title="Add Employee / Worker"
+        subtitle="Configure Monthly, Daily Wage, Piece-Rate, or Sales Commission pay model."
+        width="md"
+      >
+        <form onSubmit={handleCreateEmployee} className="space-y-4 text-sm">
+          <Input
+            required
+            value={fullName}
+            onChange={(e) => setFullName(e.target.value)}
+            placeholder="Full Name *"
+          />
+          <div className="grid grid-cols-2 gap-3">
+            <Input
+              required
+              value={designation}
+              onChange={(e) => setDesignation(e.target.value)}
+              placeholder="Designation *"
+            />
+            <Input
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="Phone"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <AppSelect
+              value={department}
+              onValueChange={setDepartment}
+              options={[
+                { value: 'PRODUCTION', label: 'PRODUCTION' },
+                { value: 'SALES', label: 'SALES' },
+                { value: 'WAREHOUSE', label: 'WAREHOUSE' },
+                { value: 'ADMIN', label: 'ADMIN' },
+                { value: 'MANAGEMENT', label: 'MANAGEMENT' },
+              ]}
+            />
+            <AppSelect
+              value={payModel}
+              onValueChange={(val) =>
+                setPayModel(val as EmployeeRow['payModel'])
+              }
+              options={[
+                { value: 'MONTHLY', label: 'MONTHLY' },
+                { value: 'DAILY_WAGE', label: 'DAILY_WAGE' },
+                { value: 'PIECE_RATE', label: 'PIECE_RATE' },
+                { value: 'BASE_PLUS_COMMISSION', label: 'BASE_PLUS_COMMISSION' },
+              ]}
+            />
+          </div>
+
+          {(payModel === 'MONTHLY' || payModel === 'BASE_PLUS_COMMISSION') && (
+            <div>
+              <Label className="mb-1.5 block">Monthly Base Salary (৳)</Label>
+              <Input
+                type="number"
+                min={0}
+                value={baseSalaryBdt}
+                onChange={(e) => setBaseSalaryBdt(Number(e.target.value))}
+              />
+            </div>
+          )}
+          {payModel === 'DAILY_WAGE' && (
+            <div>
+              <Label className="mb-1.5 block">Daily Wage Rate (৳/day)</Label>
+              <Input
+                type="number"
+                min={0}
+                value={dailyRateBdt}
+                onChange={(e) => setDailyRateBdt(Number(e.target.value))}
+              />
+            </div>
+          )}
+          {payModel === 'PIECE_RATE' && (
+            <div>
+              <Label className="mb-1.5 block">Piece Rate (৳/unit yielded)</Label>
+              <Input
+                type="number"
+                min={0}
+                step="0.5"
+                value={pieceRateBdt}
+                onChange={(e) => setPieceRateBdt(Number(e.target.value))}
+              />
+            </div>
+          )}
+          {payModel === 'BASE_PLUS_COMMISSION' && (
+            <div>
+              <Label className="mb-1.5 block">Commission per DELIVERED Order (৳)</Label>
+              <Input
+                type="number"
+                min={0}
+                value={commPerOrderBdt}
+                onChange={(e) => setCommPerOrderBdt(Number(e.target.value))}
+              />
+            </div>
+          )}
+
+          <div>
+            <Label className="mb-1.5 block">Link to ERP User (for Sales Moderator KPIs)</Label>
+            <AppSelect
+              value={linkedUserId}
+              onValueChange={setLinkedUserId}
+              options={[
+                { value: '', label: 'None (Factory / Offline Staff)' },
+                ...users.map((u) => ({
+                  value: u.id,
+                  label: `${u.fullName} (${u.role})`,
+                })),
+              ]}
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setEmpDrawerOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="brand" disabled={submitting}>
+              {submitting ? 'Saving...' : 'Save Employee'}
+            </Button>
+          </div>
+        </form>
+      </SlideOver>
+
+      {/* SlideOver 2: Issue Salary Advance */}
+      <SlideOver
+        open={advDrawerOpen}
+        onClose={() => setAdvDrawerOpen(false)}
+        title="Record Salary Advance"
+        subtitle="Posts Dr 2100 Salary Advance / Cr Cash, Bank or MFS — auto-deducted on payroll."
+        width="md"
+      >
+        <form onSubmit={handleCreateAdvance} className="space-y-4 text-sm">
+          <div>
+            <Label className="mb-1.5 block">Employee *</Label>
+            <AppSelect
+              value={advEmpId}
+              onValueChange={setAdvEmpId}
+              options={[
+                { value: '', label: 'Select Employee...' },
+                ...employees.map((e) => ({
+                  value: e.id,
+                  label: `${e.fullName} (${e.employeeCode})`,
+                })),
+              ]}
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <Input
+              required
+              type="number"
+              min={1}
+              value={advAmountBdt}
+              onChange={(e) => setAdvAmountBdt(Number(e.target.value))}
+              placeholder="Amount (৳)"
+            />
+            <AppSelect
+              value={advAcct}
+              onValueChange={setAdvAcct}
+              options={[
+                { value: '1000', label: '1000 Cash' },
+                { value: '1010', label: '1010 Bank' },
+                { value: '1020', label: '1020 MFS' },
+              ]}
+            />
+          </div>
+          <Input
+            value={advNote}
+            onChange={(e) => setAdvNote(e.target.value)}
+            placeholder="Reason / note..."
+          />
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setAdvDrawerOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="brand" disabled={submitting}>
+              {submitting ? 'Disbursing...' : 'Disburse Advance'}
+            </Button>
+          </div>
+        </form>
+      </SlideOver>
     </AppShell>
   );
 }

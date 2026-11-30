@@ -19,6 +19,10 @@ import { AuditService } from '../../common/audit/audit.service';
 import { LedgerService } from '../ledger/ledger.service';
 import { AuthenticatedUser } from '../../common/auth/auth.decorators';
 import { CreateExpenseDto } from './expenses.dto';
+import {
+  computeBusinessHealthScore,
+  computeReorderForecast,
+} from './insights.util';
 
 const CATEGORY_TO_ACCOUNT_CODE: Record<ExpenseCategory, string> = {
   PRODUCTION: '5000',
@@ -969,6 +973,394 @@ export class ExpensesService {
         subtitle: p.status,
         href: `/b/${businessId}/procurement`,
       })),
+    };
+  }
+
+  /**
+   * Smart Business Insights: Health Score, 30-day Sales Velocity & Reorder Forecast,
+   * Prioritized Operational Alerts, and Live Onboarding Checklist.
+   */
+  async getBusinessInsights(user: AuthenticatedUser, businessId: string) {
+    await this.assertBusinessAccess(user, businessId);
+    const organizationId = user.organizationId;
+    const now = Date.now();
+    const thirtyDaysAgo = new Date(now - 30 * 24 * 60 * 60 * 1000);
+    const sixtyDaysAgo = new Date(now - 60 * 24 * 60 * 60 * 1000);
+    const overdueCutoff = new Date(now - 5 * 24 * 60 * 60 * 1000);
+    const expiry30Cutoff = new Date(now + 30 * 24 * 60 * 60 * 1000);
+
+    const [
+      orders,
+      recentOrderItems,
+      stockLevels,
+      stockBatches,
+      shipments,
+      pendingReturnsCount,
+      accounts,
+      lineSums,
+      productsCount,
+      batchesCount,
+      credentialsCount,
+      connectorsCount,
+      expensesCount,
+    ] = await Promise.all([
+      this.prisma.client.order.findMany({
+        where: { organizationId, businessId },
+        select: { status: true },
+      }),
+      this.prisma.client.orderItem.findMany({
+        where: {
+          organizationId,
+          businessId,
+          order: {
+            status: { not: OrderStatus.CANCELLED },
+            createdAt: { gte: thirtyDaysAgo },
+          },
+        },
+        select: { variantId: true, quantity: true },
+      }),
+      this.prisma.client.stockLevel.findMany({
+        where: { organizationId, businessId },
+        include: {
+          variant: {
+            select: {
+              id: true,
+              sku: true,
+              variantName: true,
+              product: { select: { name: true, lowStockAlertAt: true } },
+            },
+          },
+        },
+      }),
+      this.prisma.client.stockBatch.findMany({
+        where: { organizationId, businessId, remainingQuantity: { gt: 0 } },
+        select: { variantId: true, expiresAt: true, receivedAt: true },
+      }),
+      this.prisma.client.shipment.findMany({
+        where: { organizationId, businessId },
+        select: {
+          provider: true,
+          status: true,
+          isCodSettled: true,
+          deliveredAt: true,
+        },
+      }),
+      this.prisma.client.returnInspection.count({
+        where: {
+          organizationId,
+          businessId,
+          status: ReturnInspectionStatus.PENDING_INSPECTION,
+        },
+      }),
+      this.prisma.client.account.findMany({
+        where: { organizationId, businessId, isActive: true },
+        select: { id: true, type: true },
+      }),
+      this.prisma.client.journalLine.groupBy({
+        by: ['accountId'],
+        where: { organizationId, businessId },
+        _sum: { debitPoisha: true, creditPoisha: true },
+      }),
+      this.prisma.client.product.count({ where: { organizationId, businessId } }),
+      this.prisma.client.stockBatch.count({ where: { organizationId, businessId } }),
+      this.prisma.client.integrationCredential.count({
+        where: { organizationId, businessId, isActive: true },
+      }),
+      this.prisma.client.websiteConnector.count({
+        where: { organizationId, businessId, isActive: true },
+      }),
+      this.prisma.client.expense.count({ where: { organizationId, businessId } }),
+    ]);
+
+    // Ledger totals for Profitability sub-score
+    const sumMap = new Map(
+      lineSums.map((r) => [
+        r.accountId,
+        {
+          debit: r._sum.debitPoisha ?? 0n,
+          credit: r._sum.creditPoisha ?? 0n,
+        },
+      ]),
+    );
+    let revenuePoisha = 0n;
+    let cogsPoisha = 0n;
+    let expensePoisha = 0n;
+    for (const acct of accounts) {
+      const s = sumMap.get(acct.id);
+      if (!s) continue;
+      if (acct.type === 'REVENUE') revenuePoisha += s.credit - s.debit;
+      else if (acct.type === 'COGS') cogsPoisha += s.debit - s.credit;
+      else if (acct.type === 'EXPENSE') expensePoisha += s.debit - s.credit;
+    }
+    const netProfitPoisha = revenuePoisha - cogsPoisha - expensePoisha;
+
+    const deliveredCount = orders.filter(
+      (o) =>
+        o.status === OrderStatus.DELIVERED ||
+        o.status === OrderStatus.PARTIAL_DELIVERED,
+    ).length;
+    const returnedCount = orders.filter(
+      (o) => o.status === OrderStatus.RETURNED,
+    ).length;
+
+    const overdueCodCount = shipments.filter(
+      (s) =>
+        s.status === ShipmentStatus.DELIVERED &&
+        !s.isCodSettled &&
+        s.deliveredAt !== null &&
+        s.deliveredAt < overdueCutoff,
+    ).length;
+
+    const expiringBatchesCount = stockBatches.filter(
+      (b) => b.expiresAt !== null && b.expiresAt <= expiry30Cutoff,
+    ).length;
+
+    // 30-day velocity map
+    const soldByVariant = new Map<string, number>();
+    for (const item of recentOrderItems) {
+      if (!item.variantId) continue;
+      soldByVariant.set(
+        item.variantId,
+        (soldByVariant.get(item.variantId) ?? 0) + item.quantity,
+      );
+    }
+
+    const olderBatchVariants = new Set<string>();
+    for (const b of stockBatches) {
+      if (b.receivedAt <= sixtyDaysAgo) {
+        olderBatchVariants.add(b.variantId);
+      }
+    }
+
+    // Aggregate stock levels across warehouses per variant
+    const stockByVariant = new Map<
+      string,
+      {
+        variantId: string;
+        sku: string;
+        productName: string;
+        variantName: string;
+        availableQty: number;
+        lowStockAlertAt: number;
+      }
+    >();
+    for (const lvl of stockLevels) {
+      const avail = Math.max(0, lvl.quantityOnHand - lvl.quantityAllocated);
+      const existing = stockByVariant.get(lvl.variantId);
+      if (existing) {
+        existing.availableQty += avail;
+      } else {
+        stockByVariant.set(lvl.variantId, {
+          variantId: lvl.variantId,
+          sku: lvl.variant.sku,
+          productName: lvl.variant.product.name,
+          variantName: lvl.variant.variantName,
+          availableQty: avail,
+          lowStockAlertAt: lvl.variant.product.lowStockAlertAt,
+        });
+      }
+    }
+
+    const reorderForecast = computeReorderForecast(
+      [...stockByVariant.values()].map((v) => ({
+        ...v,
+        sold30d: soldByVariant.get(v.variantId) ?? 0,
+        hasOlderStock: olderBatchVariants.has(v.variantId),
+      })),
+    ).slice(0, 15);
+
+    const lowStockSkus = [...stockByVariant.values()].filter(
+      (v) => v.availableQty <= v.lowStockAlertAt,
+    ).length;
+
+    const health = computeBusinessHealthScore({
+      deliveredCount,
+      returnedCount,
+      revenuePoisha,
+      netProfitPoisha,
+      lowStockSkus,
+      totalSkus: stockByVariant.size,
+      overdueCodCount,
+      pendingReturnsCount,
+    });
+
+    // High-RTO courier detection
+    const providerStats = new Map<string, { delivered: number; returned: number }>();
+    for (const sh of shipments) {
+      const cur = providerStats.get(sh.provider) || { delivered: 0, returned: 0 };
+      if (
+        sh.status === ShipmentStatus.DELIVERED ||
+        sh.status === ShipmentStatus.PARTIAL_DELIVERED
+      ) {
+        cur.delivered += 1;
+      } else if (sh.status === ShipmentStatus.RETURNED) {
+        cur.returned += 1;
+      }
+      providerStats.set(sh.provider, cur);
+    }
+
+    const insights: Array<{
+      id: string;
+      severity: 'critical' | 'warning' | 'info' | 'positive';
+      category: string;
+      title: string;
+      description: string;
+      metric?: string;
+      actionLabel: string;
+      href: string;
+    }> = [];
+
+    const criticalSkus = reorderForecast.filter((r) => r.urgency === 'CRITICAL');
+    const topCritical = criticalSkus[0];
+    if (topCritical) {
+      insights.push({
+        id: 'critical-stockout',
+        severity: 'critical',
+        category: 'INVENTORY',
+        title: `${criticalSkus.length} SKU(s) Need Immediate Reorder`,
+        description: `${topCritical.productName} (${topCritical.sku}) has ${topCritical.availableQty} unit(s) left${
+          topCritical.daysRemaining !== null ? ` (~${topCritical.daysRemaining}d cover)` : ''
+        }.`,
+        metric: `${topCritical.suggestedReorderQty > 0 ? `+${topCritical.suggestedReorderQty} rec` : `${topCritical.availableQty} left`}`,
+        actionLabel: 'Create Draft PO',
+        href: `/b/${businessId}/procurement?reorderVariantId=${topCritical.variantId}&qty=${Math.max(1, topCritical.suggestedReorderQty || 10)}`,
+      });
+    }
+
+    if (overdueCodCount > 0) {
+      insights.push({
+        id: 'overdue-cod',
+        severity: 'critical',
+        category: 'CASHFLOW',
+        title: `${overdueCodCount} COD Parcel(s) Unsettled >5 Days`,
+        description: 'Import courier CSV statement or mark COD payouts settled to unlock cash.',
+        metric: `${overdueCodCount} parcels`,
+        actionLabel: 'Reconcile COD',
+        href: `/b/${businessId}/couriers`,
+      });
+    }
+
+    for (const [provider, st] of providerStats.entries()) {
+      const completed = st.delivered + st.returned;
+      if (completed >= 3) {
+        const rtoPct = Math.round((st.returned / completed) * 100);
+        if (rtoPct >= 25) {
+          insights.push({
+            id: `high-rto-${provider}`,
+            severity: 'warning',
+            category: 'COURIER',
+            title: `High Return Rate on ${provider} (${rtoPct}% RTO)`,
+            description: `${st.returned} of ${completed} completed parcels returned. Tighten pre-dispatch call verification.`,
+            metric: `${rtoPct}% RTO`,
+            actionLabel: 'Review Courier Stats',
+            href: `/b/${businessId}/couriers`,
+          });
+        }
+      }
+    }
+
+    if (expiringBatchesCount > 0) {
+      insights.push({
+        id: 'fefo-expiry',
+        severity: 'warning',
+        category: 'FEFO',
+        title: `${expiringBatchesCount} Batch(es) Expiring Within 30 Days`,
+        description: 'Prioritize FEFO dispatch or run promotional clearance before expiry loss.',
+        metric: `${expiringBatchesCount} lots`,
+        actionLabel: 'Inspect FEFO Lots',
+        href: `/b/${businessId}/inventory`,
+      });
+    }
+
+    if (revenuePoisha > 0n && netProfitPoisha < 0n) {
+      insights.push({
+        id: 'negative-margin',
+        severity: 'critical',
+        category: 'PROFITABILITY',
+        title: 'Net Operating Margin is Negative',
+        description: 'COGS, ad spend, and overhead currently exceed net delivered revenue.',
+        metric: 'Loss',
+        actionLabel: 'Inspect Unit Economics',
+        href: `/b/${businessId}/profitability`,
+      });
+    } else if (revenuePoisha > 0n && netProfitPoisha > 0n && insights.length < 2) {
+      const margin = Math.round((Number(netProfitPoisha) / Number(revenuePoisha)) * 1000) / 10;
+      insights.push({
+        id: 'healthy-margin',
+        severity: 'positive',
+        category: 'PROFITABILITY',
+        title: `Healthy Net Margin at ${margin}%`,
+        description: 'Unit economics and overhead ratio are generating net ledger profit.',
+        metric: `${margin}%`,
+        actionLabel: 'View Profit Analytics',
+        href: `/b/${businessId}/profitability`,
+      });
+    }
+
+    const deadStockCount = reorderForecast.filter((r) => r.urgency === 'DEAD_STOCK').length;
+    if (deadStockCount > 0) {
+      insights.push({
+        id: 'dead-stock',
+        severity: 'info',
+        category: 'CAPITAL',
+        title: `${deadStockCount} Slow/Dead-Stock SKU(s) (>60d)`,
+        description: 'Consider bundling slow SKUs with bestsellers or running clearance POS discounts.',
+        metric: `${deadStockCount} SKUs`,
+        actionLabel: 'View Inventory',
+        href: `/b/${businessId}/inventory`,
+      });
+    }
+
+    const steps = [
+      {
+        key: 'catalog',
+        title: 'Add your first Product & SKU',
+        description: 'Define selling price, cost basis, and barcode.',
+        done: productsCount > 0,
+        href: `/b/${businessId}/catalog`,
+      },
+      {
+        key: 'stock',
+        title: 'Receive Opening Stock Batch',
+        description: 'Log warehouse inventory so orders & POS can fulfill.',
+        done: batchesCount > 0,
+        href: `/b/${businessId}/inventory`,
+      },
+      {
+        key: 'integrations',
+        title: 'Connect Courier / Website / BDCourier',
+        description: 'Add Steadfast, Pathao, RedX or WooCommerce keys in Vault.',
+        done: credentialsCount + connectorsCount > 0,
+        href: `/b/${businessId}?tab=integrations`,
+      },
+      {
+        key: 'orders',
+        title: 'Process your first Order or POS Sale',
+        description: 'Test smart order entry, fraud check, or quick POS.',
+        done: orders.length > 0,
+        href: `/b/${businessId}/orders`,
+      },
+      {
+        key: 'finance',
+        title: 'Record an Expense or Review Accounting Ledger',
+        description: 'Keep double-entry P&L and cash books balanced.',
+        done: expensesCount > 0,
+        href: `/b/${businessId}/expenses`,
+      },
+    ];
+
+    const completedCount = steps.filter((s) => s.done).length;
+
+    return {
+      health,
+      reorderForecast,
+      insights: insights.slice(0, 6),
+      onboarding: {
+        completedCount,
+        totalCount: steps.length,
+        progressPct: Math.round((completedCount / steps.length) * 100),
+        steps,
+      },
     };
   }
 }

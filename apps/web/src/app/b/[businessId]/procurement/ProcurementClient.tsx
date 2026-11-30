@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 import {
   CheckCircle2,
   ClipboardList,
@@ -8,6 +9,7 @@ import {
   Globe,
   PackageCheck,
   Plus,
+  PlusCircle,
   Trash2,
   TrendingUp,
   Wallet,
@@ -15,7 +17,19 @@ import {
 import { toast } from 'sonner';
 import { formatBdt, poishaToBdt } from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
-import { PageHeader, exportToCsv } from '@/components/ui';
+import {
+  AppSelect,
+  Button,
+  Input,
+  Label,
+  PageHeader,
+  SlideOver,
+  StatusBadge,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  exportToCsv,
+} from '@/components/ui';
 import { apiRequest } from '@/lib/api';
 
 interface SupplierRow {
@@ -91,7 +105,12 @@ interface VariantOption {
 }
 
 export function ProcurementClient({ businessId }: { businessId: string }) {
+  const urlSearchParams = useSearchParams();
+  const appliedQueryRef = useRef(false);
+
   const [tab, setTab] = useState<'POS' | 'SUPPLIERS' | 'HISTORY'>('POS');
+  const [poDrawerOpen, setPoDrawerOpen] = useState(false);
+  const [supplierDrawerOpen, setSupplierDrawerOpen] = useState(false);
   const [suppliers, setSuppliers] = useState<SupplierRow[]>([]);
   const [pos, setPos] = useState<PoRow[]>([]);
   const [history, setHistory] = useState<PriceHistoryRow[]>([]);
@@ -161,6 +180,32 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
     load();
   }, [businessId]);
 
+  useEffect(() => {
+    if (appliedQueryRef.current) return;
+    const reorderVariantId = urlSearchParams.get('reorderVariantId');
+    const qtyParam = urlSearchParams.get('qty');
+    const newPoParam = urlSearchParams.get('newPo');
+
+    if (reorderVariantId) {
+      appliedQueryRef.current = true;
+      setTab('POS');
+      setPoItems([
+        {
+          variantId: reorderVariantId,
+          quantityOrdered: Math.max(1, Number(qtyParam || 10)),
+          unitPriceForeign: 100,
+          weightGrams: 0,
+          expiresAt: '',
+        },
+      ]);
+      setPoDrawerOpen(true);
+    } else if (newPoParam === '1') {
+      appliedQueryRef.current = true;
+      setTab('POS');
+      setPoDrawerOpen(true);
+    }
+  }, [urlSearchParams]);
+
   async function handleCreateSupplier(e: React.FormEvent) {
     e.preventDefault();
     setSubmitting(true);
@@ -179,6 +224,7 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
       setSupName('');
       setSupPhone('');
       setSupOpeningBdt(0);
+      setSupplierDrawerOpen(false);
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to register supplier');
@@ -248,6 +294,7 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
       setCustomsBdt(0);
       setCarryingBdt(0);
       setPoItems([{ variantId: '', quantityOrdered: 100, unitPriceForeign: 100, weightGrams: 0, expiresAt: '' }]);
+      setPoDrawerOpen(false);
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to create PO');
@@ -308,8 +355,10 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
           subtitle="Local BDT & Import (CNY/USD) Purchase Orders · Freight/Customs allocation · QC Receiving · Supplier Ledger"
           actions={
             <>
-              <button
+              <Button
                 type="button"
+                variant="outline"
+                size="sm"
                 onClick={() =>
                   exportToCsv(
                     'purchase-orders.csv',
@@ -325,311 +374,80 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
                     ]),
                   )
                 }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                <Download className="h-3.5 w-3.5" /> CSV
-              </button>
-              <div className="flex gap-1.5 rounded-lg border border-slate-200 bg-white p-1">
-                {(['POS', 'SUPPLIERS', 'HISTORY'] as const).map((t) => (
-                  <button
-                    key={t}
-                    type="button"
-                    onClick={() => setTab(t)}
-                    className={`rounded-md px-3 py-1.5 text-xs font-bold transition ${
-                      tab === t ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
-                    }`}
-                  >
-                    {t === 'POS'
-                      ? `Purchase Orders (${pos.length})`
-                      : t === 'SUPPLIERS'
-                        ? `Suppliers & AP (${suppliers.length})`
-                        : `Price Inflation (${history.length})`}
-                  </button>
-                ))}
-              </div>
+                <Download className="h-3.5 w-3.5" />
+                <span>CSV</span>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setSupplierDrawerOpen(true)}
+              >
+                <PlusCircle className="h-3.5 w-3.5" />
+                <span>Add Supplier</span>
+              </Button>
+              <Button
+                type="button"
+                variant="brand"
+                size="sm"
+                onClick={() => setPoDrawerOpen(true)}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>New PO</span>
+              </Button>
+              <Tabs
+                value={tab}
+                onValueChange={(v) => setTab(v as 'POS' | 'SUPPLIERS' | 'HISTORY')}
+              >
+                <TabsList>
+                  <TabsTrigger value="POS">Purchase Orders ({pos.length})</TabsTrigger>
+                  <TabsTrigger value="SUPPLIERS">Suppliers &amp; AP ({suppliers.length})</TabsTrigger>
+                  <TabsTrigger value="HISTORY">Price Inflation ({history.length})</TabsTrigger>
+                </TabsList>
+              </Tabs>
             </>
           }
         />
 
         {tab === 'POS' && (
           <>
-            {/* Create PO Form */}
-            <form
-              onSubmit={handleCreatePo}
-              className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
-            >
-              <div className="mb-3 flex items-center gap-2">
-                <Globe className="h-4 w-4 text-teal-600" />
-                <h3 className="text-sm font-bold text-slate-900">
-                  Create Purchase Order (Local BDT or Cross-Border Import CNY/USD)
-                </h3>
-              </div>
-
-              <div className="grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-6">
-                <label className="block lg:col-span-2">
-                  <span className="mb-1 block font-semibold">Supplier *</span>
-                  <select
-                    required
-                    value={poSupplierId}
-                    onChange={(e) => {
-                      setPoSupplierId(e.target.value);
-                      const sup = suppliers.find((s) => s.id === e.target.value);
-                      if (sup) {
-                        setPoCurrency(sup.currency);
-                        setPoRate(sup.currency === 'CNY' ? 17.5 : sup.currency === 'USD' ? 122 : 1);
-                      }
-                    }}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                  >
-                    <option value="">Select supplier (add one in Suppliers tab)...</option>
-                    {suppliers.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name} ({s.country} · {s.currency})
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label className="block">
-                  <span className="mb-1 block font-semibold">Currency</span>
-                  <select
-                    value={poCurrency}
-                    onChange={(e) => {
-                      const c = e.target.value as 'BDT' | 'USD' | 'CNY';
-                      setPoCurrency(c);
-                      setPoRate(c === 'CNY' ? 17.5 : c === 'USD' ? 122 : 1);
-                    }}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                  >
-                    <option value="BDT">BDT (৳)</option>
-                    <option value="CNY">CNY (¥ 1688/China)</option>
-                    <option value="USD">USD ($)</option>
-                  </select>
-                </label>
-
-                <label className="block">
-                  <span className="mb-1 block font-semibold">FX Rate (৳ / 1 {poCurrency})</span>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min={0.01}
-                    disabled={poCurrency === 'BDT'}
-                    value={poRate}
-                    onChange={(e) => setPoRate(Number(e.target.value))}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 disabled:bg-slate-100"
-                  />
-                </label>
-
-                <label className="block">
-                  <span className="mb-1 block font-semibold">Landed Split Method</span>
-                  <select
-                    value={allocMethod}
-                    onChange={(e) =>
-                      setAllocMethod(e.target.value as 'VALUE' | 'WEIGHT' | 'QUANTITY')
-                    }
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                  >
-                    <option value="VALUE">By Value (৳)</option>
-                    <option value="WEIGHT">By Weight (g)</option>
-                    <option value="QUANTITY">By Quantity</option>
-                  </select>
-                </label>
-
-                <label className="block">
-                  <span className="mb-1 block font-semibold">Freight/Customs Paid By</span>
-                  <select
-                    value={landedPayAcct}
-                    onChange={(e) => setLandedPayAcct(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                  >
-                    <option value="1010">1010 Bank</option>
-                    <option value="1000">1000 Cash</option>
-                    <option value="2000">2000 Supplier AP</option>
-                  </select>
-                </label>
-              </div>
-
-              {/* Landed Cost Add-Ons */}
-              <div className="mt-3 grid gap-3 rounded-lg bg-slate-50 p-3 text-xs sm:grid-cols-3">
-                <label className="block">
-                  <span className="mb-1 block font-semibold text-slate-600">
-                    Air/Sea Freight (৳ BDT)
-                  </span>
-                  <input
-                    type="number"
-                    min={0}
-                    value={freightBdt}
-                    onChange={(e) => setFreightBdt(Number(e.target.value))}
-                    className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
-                  />
-                </label>
-                <label className="block">
-                  <span className="mb-1 block font-semibold text-slate-600">
-                    Customs / CNF Duty (৳ BDT)
-                  </span>
-                  <input
-                    type="number"
-                    min={0}
-                    value={customsBdt}
-                    onChange={(e) => setCustomsBdt(Number(e.target.value))}
-                    className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
-                  />
-                </label>
-                <label className="block">
-                  <span className="mb-1 block font-semibold text-slate-600">
-                    Local Carrying / Transport (৳ BDT)
-                  </span>
-                  <input
-                    type="number"
-                    min={0}
-                    value={carryingBdt}
-                    onChange={(e) => setCarryingBdt(Number(e.target.value))}
-                    className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
-                  />
-                </label>
-              </div>
-
-              {/* PO Line Items */}
-              <div className="mt-3 space-y-2 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-700">PO Line Items</span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setPoItems((prev) => [
-                        ...prev,
-                        { variantId: '', quantityOrdered: 50, unitPriceForeign: 100, weightGrams: 0, expiresAt: '' },
-                      ])
-                    }
-                    className="inline-flex items-center gap-1 font-semibold text-teal-700 hover:underline"
-                  >
-                    <Plus className="h-3.5 w-3.5" /> Add SKU Line
-                  </button>
-                </div>
-                {poItems.map((line, idx) => (
-                  <div key={idx} className="grid gap-2 sm:grid-cols-12">
-                    <select
-                      required
-                      value={line.variantId}
-                      onChange={(e) =>
-                        setPoItems((prev) =>
-                          prev.map((l, i) => (i === idx ? { ...l, variantId: e.target.value } : l)),
-                        )
-                      }
-                      className="rounded-lg border border-slate-300 px-2.5 py-1.5 sm:col-span-5"
-                    >
-                      <option value="">Select SKU / Raw Material...</option>
-                      {variants.map((v) => (
-                        <option key={v.id} value={v.id}>
-                          {v.productName} ({v.sku} · {v.variantName})
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="number"
-                      min={1}
-                      value={line.quantityOrdered}
-                      onChange={(e) =>
-                        setPoItems((prev) =>
-                          prev.map((l, i) =>
-                            i === idx ? { ...l, quantityOrdered: Number(e.target.value) } : l,
-                          ),
-                        )
-                      }
-                      placeholder="Qty"
-                      className="rounded-lg border border-slate-300 px-2.5 py-1.5 sm:col-span-2"
-                    />
-                    <input
-                      type="number"
-                      step="0.01"
-                      min={0}
-                      value={line.unitPriceForeign}
-                      onChange={(e) =>
-                        setPoItems((prev) =>
-                          prev.map((l, i) =>
-                            i === idx ? { ...l, unitPriceForeign: Number(e.target.value) } : l,
-                          ),
-                        )
-                      }
-                      placeholder={`Price (${poCurrency})`}
-                      className="rounded-lg border border-slate-300 px-2.5 py-1.5 sm:col-span-2"
-                    />
-                    <input
-                      type="number"
-                      min={0}
-                      value={line.weightGrams}
-                      onChange={(e) =>
-                        setPoItems((prev) =>
-                          prev.map((l, i) =>
-                            i === idx ? { ...l, weightGrams: Number(e.target.value) } : l,
-                          ),
-                        )
-                      }
-                      placeholder="Weight (g)"
-                      className="rounded-lg border border-slate-300 px-2.5 py-1.5 sm:col-span-2"
-                    />
-                    <div className="flex items-center justify-end sm:col-span-1">
-                      {poItems.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setPoItems((prev) => prev.filter((_, i) => i !== idx))
-                          }
-                          className="text-rose-500 hover:text-rose-700"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <div className="mt-4 flex justify-end">
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="rounded-lg bg-teal-600 px-5 py-2 text-xs font-bold text-white hover:bg-teal-700"
-                >
-                  Create Purchase Order
-                </button>
-              </div>
-            </form>
-
             {/* Receive GRN QC Panel */}
             {receivingPo && (
               <form
                 onSubmit={handleSubmitGrn}
-                className="rounded-xl border-2 border-teal-500 bg-teal-50/40 p-5 shadow-sm"
+                className="rounded-xl border-2 border-teal-500 bg-teal-50/40 p-5 shadow-sm dark:bg-teal-950/30"
               >
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <PackageCheck className="h-4 w-4 text-teal-700" />
-                    <h3 className="text-sm font-bold text-teal-950">
-                      Goods Receipt Note (GRN) & Receiving QC — {receivingPo.poNumber}
+                    <PackageCheck className="h-5 w-5 text-teal-700 dark:text-teal-400" />
+                    <h3 className="text-base font-bold text-teal-950 dark:text-teal-200">
+                      Goods Receipt Note (GRN) &amp; Receiving QC — {receivingPo.poNumber}
                     </h3>
                   </div>
-                  <div className="flex items-center gap-2 text-xs">
-                    <span className="font-semibold text-slate-700">Stock Bucket:</span>
-                    <select
+                  <div className="flex items-center gap-2 text-sm">
+                    <span className="font-semibold text-foreground">Stock Bucket:</span>
+                    <AppSelect
                       value={grnAccount}
-                      onChange={(e) => setGrnAccount(e.target.value)}
-                      className="rounded border border-slate-300 bg-white px-2 py-1"
-                    >
-                      <option value="1220">1220 Finished Goods</option>
-                      <option value="1200">1200 Raw Materials</option>
-                      <option value="1230">1230 Packaging</option>
-                    </select>
-                    <button
+                      onValueChange={setGrnAccount}
+                      options={[
+                        { value: '1220', label: '1220 Finished Goods' },
+                        { value: '1200', label: '1200 Raw Materials' },
+                        { value: '1230', label: '1230 Packaging' },
+                      ]}
+                      triggerClassName="w-48 h-9"
+                    />
+                    <Button
                       type="button"
+                      variant="ghost"
+                      size="sm"
                       onClick={() => setReceivingPo(null)}
-                      className="ml-2 font-semibold text-slate-500 hover:text-slate-900"
                     >
                       Close
-                    </button>
+                    </Button>
                   </div>
                 </div>
-                <div className="space-y-2 text-xs">
+                <div className="space-y-2.5 text-sm">
                   {receivingPo.items.map((item) => {
                     const rem = Math.max(
                       0,
@@ -639,24 +457,22 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
                     return (
                       <div
                         key={item.id}
-                        className="grid items-center gap-2 rounded-lg border border-slate-200 bg-white p-3 sm:grid-cols-12"
+                        className="grid items-center gap-3 rounded-lg border border-border bg-card p-3.5 sm:grid-cols-12"
                       >
                         <div className="sm:col-span-5">
-                          <p className="font-bold text-slate-900">
+                          <p className="font-bold text-foreground">
                             {item.variant.product.name} ({item.variant.sku})
                           </p>
-                          <p className="text-[11px] text-slate-500">
+                          <p className="text-sm text-muted-foreground">
                             Remaining: {rem} · Landed Unit Cost:{' '}
-                            <strong className="font-mono text-teal-700">
+                            <strong className="font-mono text-teal-700 dark:text-teal-400">
                               {formatBdt(item.finalLandedUnitCostPoisha, { showDecimals: true })}
                             </strong>
                           </p>
                         </div>
-                        <label className="sm:col-span-2">
-                          <span className="block text-[10px] font-semibold text-slate-500">
-                            QC Passed
-                          </span>
-                          <input
+                        <div className="sm:col-span-2">
+                          <Label className="mb-1 block text-xs">QC Passed</Label>
+                          <Input
                             type="number"
                             min={0}
                             max={rem}
@@ -667,14 +483,14 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
                                 [item.id]: { ...state, passed: Number(e.target.value) },
                               }))
                             }
-                            className="w-full rounded border border-slate-300 px-2 py-1"
+                            className="h-9"
                           />
-                        </label>
-                        <label className="sm:col-span-2">
-                          <span className="block text-[10px] font-semibold text-rose-600">
+                        </div>
+                        <div className="sm:col-span-2">
+                          <Label className="mb-1 block text-xs text-rose-600 dark:text-rose-400">
                             QC Rejected
-                          </span>
-                          <input
+                          </Label>
+                          <Input
                             type="number"
                             min={0}
                             max={rem}
@@ -685,14 +501,12 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
                                 [item.id]: { ...state, rejected: Number(e.target.value) },
                               }))
                             }
-                            className="w-full rounded border border-slate-300 px-2 py-1"
+                            className="h-9"
                           />
-                        </label>
-                        <label className="sm:col-span-3">
-                          <span className="block text-[10px] font-semibold text-slate-500">
-                            FEFO Expiry (optional)
-                          </span>
-                          <input
+                        </div>
+                        <div className="sm:col-span-3">
+                          <Label className="mb-1 block text-xs">FEFO Expiry (optional)</Label>
+                          <Input
                             type="date"
                             value={state.expiresAt}
                             onChange={(e) =>
@@ -701,48 +515,44 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
                                 [item.id]: { ...state, expiresAt: e.target.value },
                               }))
                             }
-                            className="w-full rounded border border-slate-300 px-2 py-1"
+                            className="h-9"
                           />
-                        </label>
+                        </div>
                       </div>
                     );
                   })}
                 </div>
                 <div className="mt-4 flex justify-end">
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-5 py-2 text-xs font-bold text-white hover:bg-teal-700"
-                  >
-                    <CheckCircle2 className="h-4 w-4" /> Post GRN & Receive Landed Batches
-                  </button>
+                  <Button type="submit" variant="brand" disabled={submitting}>
+                    <CheckCircle2 className="h-4 w-4" /> Post GRN &amp; Receive Landed Batches
+                  </Button>
                 </div>
               </form>
             )}
 
             {/* PO Table */}
-            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+            <div className="rounded-xl border border-border bg-card p-5 shadow-xs">
               <div className="mb-3 flex items-center gap-2">
-                <ClipboardList className="h-4 w-4 text-teal-600" />
-                <h3 className="text-sm font-bold text-slate-900">Purchase Orders</h3>
+                <ClipboardList className="h-5 w-5 text-teal-600" />
+                <h3 className="text-base font-bold text-foreground">Purchase Orders</h3>
               </div>
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-200 text-slate-500">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-border text-xs uppercase text-muted-foreground">
                     <tr>
-                      <th className="py-2 pr-3">PO # / Supplier</th>
-                      <th className="py-2 pr-3">Status</th>
-                      <th className="py-2 pr-3">Currency / FX</th>
-                      <th className="py-2 pr-3 text-right">Goods Subtotal</th>
-                      <th className="py-2 pr-3 text-right">Landed Add-Ons</th>
-                      <th className="py-2 pr-3 text-right">Total Landed</th>
-                      <th className="py-2 text-right">Action</th>
+                      <th className="py-2.5 pr-3">PO # / Supplier</th>
+                      <th className="py-2.5 pr-3">Status</th>
+                      <th className="py-2.5 pr-3">Currency / FX</th>
+                      <th className="py-2.5 pr-3 text-right">Goods Subtotal</th>
+                      <th className="py-2.5 pr-3 text-right">Landed Add-Ons</th>
+                      <th className="py-2.5 pr-3 text-right">Total Landed</th>
+                      <th className="py-2.5 text-right">Action</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-border/70">
                     {pos.length === 0 ? (
                       <tr>
-                        <td colSpan={7} className="py-8 text-center text-slate-400">
+                        <td colSpan={7} className="py-8 text-center text-muted-foreground">
                           No Purchase Orders yet.
                         </td>
                       </tr>
@@ -754,47 +564,37 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
                           BigInt(po.localCarryingPoisha) +
                           BigInt(po.otherLandedPoisha);
                         return (
-                          <tr key={po.id}>
-                            <td className="py-2.5 pr-3">
-                              <p className="font-mono font-bold text-slate-900">{po.poNumber}</p>
-                              <p className="text-[11px] text-slate-500">
+                          <tr key={po.id} className="hover:bg-muted/40">
+                            <td className="py-3 pr-3">
+                              <p className="font-mono font-bold text-foreground">{po.poNumber}</p>
+                              <p className="text-sm text-muted-foreground">
                                 {po.supplier.name} · {po.items.length} SKU(s)
                               </p>
                             </td>
-                            <td className="py-2.5 pr-3">
-                              <span
-                                className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                                  po.status === 'RECEIVED'
-                                    ? 'bg-emerald-100 text-emerald-800'
-                                    : po.status === 'PARTIAL_RECEIVED'
-                                      ? 'bg-amber-100 text-amber-800'
-                                      : 'bg-sky-100 text-sky-800'
-                                }`}
-                              >
-                                {po.status}
-                              </span>
+                            <td className="py-3 pr-3">
+                              <StatusBadge status={po.status} />
                             </td>
-                            <td className="py-2.5 pr-3 font-mono text-slate-600">
+                            <td className="py-3 pr-3 font-mono text-muted-foreground">
                               {po.currency} @ ৳{(po.exchangeRatePoisha / 100).toFixed(2)}
                             </td>
-                            <td className="py-2.5 pr-3 text-right font-mono">
+                            <td className="py-3 pr-3 text-right font-mono">
                               {formatBdt(po.subtotalBdtPoisha)}
                             </td>
-                            <td className="py-2.5 pr-3 text-right font-mono text-amber-700">
+                            <td className="py-3 pr-3 text-right font-mono text-amber-700 dark:text-amber-400">
                               +{formatBdt(addon)}
                             </td>
-                            <td className="py-2.5 pr-3 text-right font-mono font-extrabold text-slate-900">
+                            <td className="py-3 pr-3 text-right font-mono font-extrabold text-foreground">
                               {formatBdt(po.totalLandedCostPoisha)}
                             </td>
-                            <td className="py-2.5 text-right">
+                            <td className="py-3 text-right">
                               {po.status !== 'RECEIVED' && po.status !== 'CANCELLED' && (
-                                <button
+                                <Button
                                   type="button"
+                                  size="xs"
                                   onClick={() => openReceiveGrn(po)}
-                                  className="rounded-lg bg-slate-900 px-3 py-1 text-[11px] font-semibold text-white hover:bg-slate-800"
                                 >
                                   Receive GRN
-                                </button>
+                                </Button>
                               )}
                             </td>
                           </tr>
@@ -809,74 +609,16 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
         )}
 
         {tab === 'SUPPLIERS' && (
-          <div className="grid gap-6 lg:grid-cols-12">
-            <form
-              onSubmit={handleCreateSupplier}
-              className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-4"
-            >
-              <h3 className="mb-3 text-sm font-bold text-slate-900">Register Supplier</h3>
-              <div className="space-y-3 text-xs">
-                <input
-                  required
-                  value={supName}
-                  onChange={(e) => setSupName(e.target.value)}
-                  placeholder="Supplier / Factory Name *"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                />
-                <input
-                  value={supPhone}
-                  onChange={(e) => setSupPhone(e.target.value)}
-                  placeholder="Phone / WeChat / WhatsApp"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                />
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    value={supCountry}
-                    onChange={(e) => setSupCountry(e.target.value)}
-                    placeholder="Country"
-                    className="rounded-lg border border-slate-300 px-3 py-2"
-                  />
-                  <select
-                    value={supCurrency}
-                    onChange={(e) =>
-                      setSupCurrency(e.target.value as 'BDT' | 'USD' | 'CNY')
-                    }
-                    className="rounded-lg border border-slate-300 px-3 py-2"
-                  >
-                    <option value="BDT">BDT</option>
-                    <option value="CNY">CNY (China)</option>
-                    <option value="USD">USD</option>
-                  </select>
-                </div>
-                <label className="block">
-                  <span className="mb-1 block font-semibold">Opening Payable (৳)</span>
-                  <input
-                    type="number"
-                    min={0}
-                    value={supOpeningBdt}
-                    onChange={(e) => setSupOpeningBdt(Number(e.target.value))}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                  />
-                </label>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="w-full rounded-lg bg-slate-900 py-2.5 font-bold text-white hover:bg-slate-800"
-                >
-                  Save Supplier
-                </button>
-              </div>
-            </form>
-
-            <div className="space-y-4 lg:col-span-8">
+          <div className="space-y-4">
+            <div className="space-y-4">
               {paySupplier && (
                 <form
                   onSubmit={handleRecordPayment}
-                  className="flex flex-wrap items-center gap-2 rounded-xl border-2 border-teal-500 bg-teal-50/50 p-4 text-xs"
+                  className="flex flex-wrap items-center gap-2.5 rounded-xl border-2 border-teal-500 bg-teal-50/50 p-4 text-sm dark:bg-teal-950/30"
                 >
-                  <Wallet className="h-4 w-4 text-teal-700" />
-                  <span className="font-bold">Pay {paySupplier.name}:</span>
-                  <input
+                  <Wallet className="h-5 w-5 text-teal-700 dark:text-teal-400" />
+                  <span className="font-bold text-foreground">Pay {paySupplier.name}:</span>
+                  <Input
                     required
                     type="number"
                     min={1}
@@ -884,81 +626,79 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
                     value={payAmountBdt}
                     onChange={(e) => setPayAmountBdt(e.target.value)}
                     placeholder="Amount (৳)"
-                    className="w-32 rounded border border-slate-300 bg-white px-2.5 py-1.5"
+                    className="h-9 w-36"
                   />
-                  <select
+                  <AppSelect
                     value={payAccount}
-                    onChange={(e) => setPayAccount(e.target.value)}
-                    className="rounded border border-slate-300 bg-white px-2 py-1.5"
-                  >
-                    <option value="1010">1010 Bank</option>
-                    <option value="1000">1000 Cash</option>
-                    <option value="1020">1020 MFS</option>
-                  </select>
-                  <input
+                    onValueChange={setPayAccount}
+                    options={[
+                      { value: '1010', label: '1010 Bank' },
+                      { value: '1000', label: '1000 Cash' },
+                      { value: '1020', label: '1020 MFS' },
+                    ]}
+                    triggerClassName="w-36 h-9"
+                  />
+                  <Input
                     value={payRef}
                     onChange={(e) => setPayRef(e.target.value)}
                     placeholder="Ref / Trx ID"
-                    className="w-32 rounded border border-slate-300 bg-white px-2.5 py-1.5"
+                    className="h-9 w-40"
                   />
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="rounded-lg bg-teal-600 px-4 py-1.5 font-bold text-white"
-                  >
+                  <Button type="submit" variant="brand" size="sm" disabled={submitting}>
                     Post Payment
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="sm"
                     onClick={() => setPaySupplier(null)}
-                    className="text-slate-500"
                   >
                     Cancel
-                  </button>
+                  </Button>
                 </form>
               )}
 
-              <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-                <h3 className="mb-3 text-sm font-bold text-slate-900">
+              <div className="rounded-xl border border-border bg-card p-5 shadow-xs">
+                <h3 className="mb-3 text-base font-bold text-foreground">
                   Supplier Accounts Payable Ledger
                 </h3>
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="border-b border-slate-200 text-slate-500">
+                  <table className="w-full text-left text-sm">
+                    <thead className="border-b border-border text-xs uppercase text-muted-foreground">
                       <tr>
-                        <th className="py-2 pr-3">Supplier</th>
-                        <th className="py-2 pr-3 text-right">Billed (GRNs)</th>
-                        <th className="py-2 pr-3 text-right">Paid</th>
-                        <th className="py-2 pr-3 text-right">Outstanding AP</th>
-                        <th className="py-2 text-right">Action</th>
+                        <th className="py-2.5 pr-3">Supplier</th>
+                        <th className="py-2.5 pr-3 text-right">Billed (GRNs)</th>
+                        <th className="py-2.5 pr-3 text-right">Paid</th>
+                        <th className="py-2.5 pr-3 text-right">Outstanding AP</th>
+                        <th className="py-2.5 text-right">Action</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100">
+                    <tbody className="divide-y divide-border/70">
                       {suppliers.map((s) => (
-                        <tr key={s.id}>
-                          <td className="py-2.5 pr-3">
-                            <p className="font-bold text-slate-900">{s.name}</p>
-                            <p className="text-[11px] text-slate-500">
+                        <tr key={s.id} className="hover:bg-muted/40">
+                          <td className="py-3 pr-3">
+                            <p className="font-bold text-foreground">{s.name}</p>
+                            <p className="text-sm text-muted-foreground">
                               {s.code} · {s.country} ({s.currency})
                             </p>
                           </td>
-                          <td className="py-2.5 pr-3 text-right font-mono">
+                          <td className="py-3 pr-3 text-right font-mono">
                             {formatBdt(s.totalBilledPoisha)}
                           </td>
-                          <td className="py-2.5 pr-3 text-right font-mono text-teal-700">
+                          <td className="py-3 pr-3 text-right font-mono text-teal-700 dark:text-teal-400">
                             {formatBdt(s.totalPaidPoisha)}
                           </td>
-                          <td className="py-2.5 pr-3 text-right font-mono font-bold text-rose-700">
+                          <td className="py-3 pr-3 text-right font-mono font-bold text-rose-700 dark:text-rose-400">
                             {formatBdt(s.outstandingPayablePoisha)}
                           </td>
-                          <td className="py-2.5 text-right">
-                            <button
+                          <td className="py-3 text-right">
+                            <Button
                               type="button"
+                              size="xs"
                               onClick={() => setPaySupplier(s)}
-                              className="rounded bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-slate-800"
                             >
                               Record Payment
-                            </button>
+                            </Button>
                           </td>
                         </tr>
                       ))}
@@ -971,44 +711,44 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
         )}
 
         {tab === 'HISTORY' && (
-          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+          <div className="rounded-xl border border-border bg-card p-5 shadow-xs">
             <div className="mb-3 flex items-center gap-2">
-              <TrendingUp className="h-4 w-4 text-teal-600" />
-              <h3 className="text-sm font-bold text-slate-900">
-                Raw Material & Import Landed Cost Inflation Tracker
+              <TrendingUp className="h-5 w-5 text-teal-600" />
+              <h3 className="text-base font-bold text-foreground">
+                Raw Material &amp; Import Landed Cost Inflation Tracker
               </h3>
             </div>
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-slate-200 text-slate-500">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-border text-xs uppercase text-muted-foreground">
                   <tr>
-                    <th className="py-2 pr-3">Product / SKU</th>
-                    <th className="py-2 pr-3 text-right">Latest Landed Cost</th>
-                    <th className="py-2 pr-3 text-right">Previous Cost</th>
-                    <th className="py-2 pr-3 text-right">Inflation / Delta</th>
-                    <th className="py-2">Recent POs</th>
+                    <th className="py-2.5 pr-3">Product / SKU</th>
+                    <th className="py-2.5 pr-3 text-right">Latest Landed Cost</th>
+                    <th className="py-2.5 pr-3 text-right">Previous Cost</th>
+                    <th className="py-2.5 pr-3 text-right">Inflation / Delta</th>
+                    <th className="py-2.5">Recent POs</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-border/70">
                   {history.map((h) => (
-                    <tr key={h.variantId}>
-                      <td className="py-2.5 pr-3">
-                        <p className="font-bold text-slate-900">{h.productName}</p>
-                        <p className="font-mono text-[11px] text-slate-500">{h.sku}</p>
+                    <tr key={h.variantId} className="hover:bg-muted/40">
+                      <td className="py-3 pr-3">
+                        <p className="font-bold text-foreground">{h.productName}</p>
+                        <p className="font-mono text-sm text-muted-foreground">{h.sku}</p>
                       </td>
-                      <td className="py-2.5 pr-3 text-right font-mono font-bold text-slate-900">
+                      <td className="py-3 pr-3 text-right font-mono font-bold text-foreground">
                         {formatBdt(h.latestUnitCostPoisha, { showDecimals: true })}
                       </td>
-                      <td className="py-2.5 pr-3 text-right font-mono text-slate-500">
+                      <td className="py-3 pr-3 text-right font-mono text-muted-foreground">
                         {h.previousUnitCostPoisha
                           ? formatBdt(h.previousUnitCostPoisha, { showDecimals: true })
                           : '—'}
                       </td>
-                      <td className="py-2.5 pr-3 text-right font-mono font-bold">
+                      <td className="py-3 pr-3 text-right font-mono font-bold">
                         {h.priceChangePct !== null ? (
                           <span
                             className={
-                              h.priceChangePct > 0 ? 'text-rose-600' : 'text-emerald-700'
+                              h.priceChangePct > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'
                             }
                           >
                             {h.priceChangePct > 0 ? '+' : ''}
@@ -1018,7 +758,7 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
                           '—'
                         )}
                       </td>
-                      <td className="py-2.5 text-[11px] text-slate-500">
+                      <td className="py-3 text-sm text-muted-foreground">
                         {h.history
                           .slice(0, 3)
                           .map((x) => `${x.poNumber} (${formatBdt(x.finalLandedUnitCostPoisha)})`)
@@ -1032,6 +772,310 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
           </div>
         )}
       </div>
+
+      {/* SlideOver 1: Create Purchase Order */}
+      <SlideOver
+        open={poDrawerOpen}
+        onClose={() => setPoDrawerOpen(false)}
+        title="Create Purchase Order (BDT / CNY / USD)"
+        subtitle="Allocates freight, customs & local carrying onto landed SKU batch cost."
+        width="2xl"
+      >
+        <form onSubmit={handleCreatePo} className="space-y-4 text-sm">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="sm:col-span-2">
+              <Label className="mb-1.5 flex items-center gap-1.5">
+                <Globe className="h-4 w-4 text-teal-600" />
+                Supplier *
+              </Label>
+              <AppSelect
+                value={poSupplierId}
+                onValueChange={(val) => {
+                  setPoSupplierId(val);
+                  const sup = suppliers.find((s) => s.id === val);
+                  if (sup) {
+                    setPoCurrency(sup.currency);
+                    setPoRate(sup.currency === 'CNY' ? 17.5 : sup.currency === 'USD' ? 122 : 1);
+                  }
+                }}
+                options={[
+                  { value: '', label: 'Select supplier (or click + Add Supplier)...' },
+                  ...suppliers.map((s) => ({
+                    value: s.id,
+                    label: `${s.name} (${s.country} · ${s.currency})`,
+                  })),
+                ]}
+              />
+            </div>
+
+            <div>
+              <Label className="mb-1.5 block">Currency</Label>
+              <AppSelect
+                value={poCurrency}
+                onValueChange={(val) => {
+                  const c = val as 'BDT' | 'USD' | 'CNY';
+                  setPoCurrency(c);
+                  setPoRate(c === 'CNY' ? 17.5 : c === 'USD' ? 122 : 1);
+                }}
+                options={[
+                  { value: 'BDT', label: 'BDT (৳)' },
+                  { value: 'CNY', label: 'CNY (¥ 1688/China)' },
+                  { value: 'USD', label: 'USD ($)' },
+                ]}
+              />
+            </div>
+
+            <div>
+              <Label className="mb-1.5 block">FX Rate (৳ / 1 {poCurrency})</Label>
+              <Input
+                type="number"
+                step="0.01"
+                min={0.01}
+                disabled={poCurrency === 'BDT'}
+                value={poRate}
+                onChange={(e) => setPoRate(Number(e.target.value))}
+              />
+            </div>
+
+            <div>
+              <Label className="mb-1.5 block">Landed Split Method</Label>
+              <AppSelect
+                value={allocMethod}
+                onValueChange={(val) =>
+                  setAllocMethod(val as 'VALUE' | 'WEIGHT' | 'QUANTITY')
+                }
+                options={[
+                  { value: 'VALUE', label: 'By Value (৳)' },
+                  { value: 'WEIGHT', label: 'By Weight (g)' },
+                  { value: 'QUANTITY', label: 'By Quantity' },
+                ]}
+              />
+            </div>
+
+            <div>
+              <Label className="mb-1.5 block">Freight/Customs Paid By</Label>
+              <AppSelect
+                value={landedPayAcct}
+                onValueChange={setLandedPayAcct}
+                options={[
+                  { value: '1010', label: '1010 Bank' },
+                  { value: '1000', label: '1000 Cash' },
+                  { value: '2000', label: '2000 Supplier AP' },
+                ]}
+              />
+            </div>
+          </div>
+
+          <div className="grid gap-3 rounded-lg border border-border bg-muted/40 p-3.5 sm:grid-cols-3">
+            <div>
+              <Label className="mb-1.5 block text-xs text-muted-foreground">
+                Air/Sea Freight (৳ BDT)
+              </Label>
+              <Input
+                type="number"
+                min={0}
+                value={freightBdt}
+                onChange={(e) => setFreightBdt(Number(e.target.value))}
+              />
+            </div>
+            <div>
+              <Label className="mb-1.5 block text-xs text-muted-foreground">
+                Customs / CNF Duty (৳ BDT)
+              </Label>
+              <Input
+                type="number"
+                min={0}
+                value={customsBdt}
+                onChange={(e) => setCustomsBdt(Number(e.target.value))}
+              />
+            </div>
+            <div>
+              <Label className="mb-1.5 block text-xs text-muted-foreground">
+                Local Carrying (৳ BDT)
+              </Label>
+              <Input
+                type="number"
+                min={0}
+                value={carryingBdt}
+                onChange={(e) => setCarryingBdt(Number(e.target.value))}
+              />
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-foreground">PO Line Items</span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  setPoItems((prev) => [
+                    ...prev,
+                    { variantId: '', quantityOrdered: 50, unitPriceForeign: 100, weightGrams: 0, expiresAt: '' },
+                  ])
+                }
+              >
+                <Plus className="h-3.5 w-3.5" /> Add SKU Line
+              </Button>
+            </div>
+            {poItems.map((line, idx) => (
+              <div key={idx} className="grid items-center gap-2 sm:grid-cols-12">
+                <div className="sm:col-span-5">
+                  <AppSelect
+                    value={line.variantId}
+                    onValueChange={(val) =>
+                      setPoItems((prev) =>
+                        prev.map((l, i) => (i === idx ? { ...l, variantId: val } : l)),
+                      )
+                    }
+                    options={[
+                      { value: '', label: 'Select SKU / Raw Material...' },
+                      ...variants.map((v) => ({
+                        value: v.id,
+                        label: `${v.productName} (${v.sku} · ${v.variantName})`,
+                      })),
+                    ]}
+                  />
+                </div>
+                <Input
+                  type="number"
+                  min={1}
+                  value={line.quantityOrdered}
+                  onChange={(e) =>
+                    setPoItems((prev) =>
+                      prev.map((l, i) =>
+                        i === idx ? { ...l, quantityOrdered: Number(e.target.value) } : l,
+                      ),
+                    )
+                  }
+                  placeholder="Qty"
+                  className="sm:col-span-2"
+                />
+                <Input
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  value={line.unitPriceForeign}
+                  onChange={(e) =>
+                    setPoItems((prev) =>
+                      prev.map((l, i) =>
+                        i === idx ? { ...l, unitPriceForeign: Number(e.target.value) } : l,
+                      ),
+                    )
+                  }
+                  placeholder={`Price (${poCurrency})`}
+                  className="sm:col-span-2"
+                />
+                <Input
+                  type="number"
+                  min={0}
+                  value={line.weightGrams}
+                  onChange={(e) =>
+                    setPoItems((prev) =>
+                      prev.map((l, i) =>
+                        i === idx ? { ...l, weightGrams: Number(e.target.value) } : l,
+                      ),
+                    )
+                  }
+                  placeholder="Weight (g)"
+                  className="sm:col-span-2"
+                />
+                <div className="flex items-center justify-end sm:col-span-1">
+                  {poItems.length > 1 && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      onClick={() =>
+                        setPoItems((prev) => prev.filter((_, i) => i !== idx))
+                      }
+                      className="text-rose-500 hover:bg-rose-50 hover:text-rose-700"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setPoDrawerOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" variant="brand" disabled={submitting}>
+              {submitting ? 'Creating PO...' : 'Create Purchase Order'}
+            </Button>
+          </div>
+        </form>
+      </SlideOver>
+
+      {/* SlideOver 2: Register Supplier */}
+      <SlideOver
+        open={supplierDrawerOpen}
+        onClose={() => setSupplierDrawerOpen(false)}
+        title="Register Supplier"
+        subtitle="Add local BDT or foreign CNY/USD factory with opening Accounts Payable."
+        width="md"
+      >
+        <form onSubmit={handleCreateSupplier} className="space-y-4 text-sm">
+          <Input
+            required
+            value={supName}
+            onChange={(e) => setSupName(e.target.value)}
+            placeholder="Supplier / Factory Name *"
+          />
+          <Input
+            value={supPhone}
+            onChange={(e) => setSupPhone(e.target.value)}
+            placeholder="Phone / WeChat / WhatsApp"
+          />
+          <div className="grid grid-cols-2 gap-3">
+            <Input
+              value={supCountry}
+              onChange={(e) => setSupCountry(e.target.value)}
+              placeholder="Country"
+            />
+            <AppSelect
+              value={supCurrency}
+              onValueChange={(val) =>
+                setSupCurrency(val as 'BDT' | 'USD' | 'CNY')
+              }
+              options={[
+                { value: 'BDT', label: 'BDT' },
+                { value: 'CNY', label: 'CNY (China)' },
+                { value: 'USD', label: 'USD' },
+              ]}
+            />
+          </div>
+          <div>
+            <Label className="mb-1.5 block">Opening Payable (৳)</Label>
+            <Input
+              type="number"
+              min={0}
+              value={supOpeningBdt}
+              onChange={(e) => setSupOpeningBdt(Number(e.target.value))}
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setSupplierDrawerOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" variant="brand" disabled={submitting}>
+              {submitting ? 'Saving...' : 'Save Supplier'}
+            </Button>
+          </div>
+        </form>
+      </SlideOver>
     </AppShell>
   );
 }

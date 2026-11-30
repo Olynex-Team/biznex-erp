@@ -46,7 +46,21 @@ import {
 import { toast } from 'sonner';
 import { BusinessFeatureFlags, formatBdt, poishaToBdt } from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
-import { KpiCard, PageHeader, exportToCsv } from '@/components/ui';
+import { SmartInsightsPanel } from '@/components/SmartInsightsPanel';
+import {
+  AppSelect,
+  Badge,
+  Button,
+  Input,
+  KpiCard,
+  Label,
+  PageHeader,
+  Switch,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  exportToCsv,
+} from '@/components/ui';
 import { apiRequest } from '@/lib/api';
 
 interface BusinessDetail {
@@ -410,40 +424,40 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
             actions={
               <div className="flex flex-wrap items-center gap-2">
                 {activeTab === 'OVERVIEW' && (
-                  <select
-                    value={months}
-                    onChange={(e) => setMonths(Number(e.target.value))}
-                    className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold"
-                  >
-                    <option value={3}>3 Months</option>
-                    <option value={6}>6 Months</option>
-                    <option value={12}>12 Months</option>
-                  </select>
+                  <AppSelect
+                    value={String(months)}
+                    onValueChange={(v) => setMonths(Number(v))}
+                    triggerClassName="w-36"
+                    options={[
+                      { value: '3', label: '3 Months' },
+                      { value: '6', label: '6 Months' },
+                      { value: '12', label: '12 Months' },
+                    ]}
+                  />
                 )}
-                <div className="flex rounded-lg border border-slate-200 bg-white p-1 text-xs font-bold">
-                  {(
-                    [
-                      ['OVERVIEW', 'Overview & BI', LayoutDashboard],
-                      ['INTEGRATIONS', 'Vault & Stores', KeyRound],
-                      ['SETTINGS', 'Modules & Profile', Sliders],
-                      ['COA', 'Trial Balance', BookOpen],
-                    ] as Array<[WorkspaceTab, string, React.ComponentType<{ className?: string }>]>
-                  ).map(([key, label, Icon]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => setActiveTab(key)}
-                      className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 transition ${
-                        activeTab === key
-                          ? 'bg-slate-900 text-white'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      <Icon className="h-3.5 w-3.5" />
-                      <span>{label}</span>
-                    </button>
-                  ))}
-                </div>
+                <Tabs
+                  value={activeTab}
+                  onValueChange={(v) => setActiveTab(v as WorkspaceTab)}
+                >
+                  <TabsList>
+                    <TabsTrigger value="OVERVIEW">
+                      <LayoutDashboard className="h-3.5 w-3.5" />
+                      <span>Overview &amp; BI</span>
+                    </TabsTrigger>
+                    <TabsTrigger value="INTEGRATIONS">
+                      <KeyRound className="h-3.5 w-3.5" />
+                      <span>Vault &amp; Stores</span>
+                    </TabsTrigger>
+                    <TabsTrigger value="SETTINGS">
+                      <Sliders className="h-3.5 w-3.5" />
+                      <span>Modules &amp; Profile</span>
+                    </TabsTrigger>
+                    <TabsTrigger value="COA">
+                      <BookOpen className="h-3.5 w-3.5" />
+                      <span>Trial Balance</span>
+                    </TabsTrigger>
+                  </TabsList>
+                </Tabs>
               </div>
             }
           />
@@ -451,6 +465,7 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
           {/* TAB 1: EXECUTIVE OVERVIEW & BI */}
           {activeTab === 'OVERVIEW' && (
             <div className="space-y-6">
+              <SmartInsightsPanel mode="business" businessId={businessId} />
               {overview && (
                 <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
                   <KpiCard
@@ -494,16 +509,16 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                     value={formatBdt(overview.financials.inventoryAssetPoisha)}
                     icon={Package}
                     sub={
-                      <div className="flex flex-wrap gap-1.5 text-[11px]">
-                        <span className="text-amber-700">
+                      <div className="flex flex-wrap gap-1.5 text-sm">
+                        <span className="text-amber-700 dark:text-amber-400">
                           {overview.alerts.lowStockSkus} low
                         </span>
                         <span>·</span>
-                        <span className="text-rose-700">
+                        <span className="text-rose-700 dark:text-rose-400">
                           {overview.alerts.pendingReturnInspections} returns QC
                         </span>
                         <span>·</span>
-                        <span className="text-rose-700">
+                        <span className="text-rose-700 dark:text-rose-400">
                           {overview.alerts.overdueCodParcels} overdue COD
                         </span>
                       </div>
@@ -517,9 +532,9 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                 (overview.alerts.pendingReturnInspections > 0 ||
                   overview.alerts.overdueCodParcels > 0 ||
                   (overview.alerts.expiringSoonBatches ?? 0) > 0) && (
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
                     <div className="flex items-center gap-2 font-semibold">
-                      <AlertTriangle className="h-4 w-4 text-amber-600" />
+                      <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
                       <span>
                         Action Needed: {overview.alerts.pendingReturnInspections} return(s) awaiting QC ·{' '}
                         {overview.alerts.overdueCodParcels} overdue COD payout(s)
@@ -532,14 +547,14 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                       {(overview.alerts.expiringSoonBatches ?? 0) > 0 && (
                         <Link
                           href={`/b/${businessId}/inventory`}
-                          className="rounded-lg border border-amber-800 px-3 py-1.5 font-semibold text-amber-950 hover:bg-amber-100"
+                          className="rounded-lg border border-amber-700 px-3 py-1.5 text-sm font-semibold text-amber-950 transition hover:bg-amber-100 dark:border-amber-600 dark:text-amber-200 dark:hover:bg-amber-900/40"
                         >
                           FEFO Expiry
                         </Link>
                       )}
                       <Link
                         href={`/b/${businessId}/couriers`}
-                        className="rounded-lg bg-amber-900 px-3 py-1.5 font-semibold text-white hover:bg-amber-800"
+                        className="rounded-lg bg-amber-900 px-3 py-1.5 text-sm font-semibold text-white transition hover:bg-amber-800 dark:bg-amber-700 dark:hover:bg-amber-600"
                       >
                         Courier &amp; COD Desk
                       </Link>
@@ -549,27 +564,27 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
 
               {/* Charts Row */}
               <div className="grid gap-6 lg:grid-cols-12">
-                <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-8">
-                  <h3 className="text-sm font-bold text-slate-900">
+                <div className="rounded-xl border border-border bg-card p-5 shadow-xs lg:col-span-8">
+                  <h3 className="text-base font-bold text-foreground">
                     Monthly Revenue vs. Costs &amp; Net Profit
                   </h3>
-                  <p className="mb-3 text-[11px] text-slate-500">
+                  <p className="mb-3 text-sm text-muted-foreground">
                     Live double-entry ledger performance for {biz.name}
                   </p>
                   <div className="h-72 w-full">
                     <ResponsiveContainer width="100%" height="100%">
                       <ComposedChart data={monthlyChartData}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                        <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#64748b' }} />
+                        <XAxis dataKey="label" tick={{ fontSize: 12, fill: '#64748b' }} />
                         <YAxis
-                          tick={{ fontSize: 11, fill: '#64748b' }}
+                          tick={{ fontSize: 12, fill: '#64748b' }}
                           tickFormatter={(v) => `৳${Number(v).toLocaleString('en-IN')}`}
                         />
                         <Tooltip
                           formatter={(val: unknown) => `৳${Number(val || 0).toLocaleString('en-IN')}`}
-                          contentStyle={{ fontSize: '12px', borderRadius: '10px' }}
+                          contentStyle={{ fontSize: '13px', borderRadius: '10px' }}
                         />
-                        <Legend wrapperStyle={{ fontSize: '11px' }} />
+                        <Legend wrapperStyle={{ fontSize: '12px' }} />
                         <Bar dataKey="revenue" name="Revenue" fill="#0d9488" radius={[4, 4, 0, 0]} />
                         <Bar dataKey="costs" name="COGS + OpEx" fill="#f59e0b" radius={[4, 4, 0, 0]} />
                         <Line
@@ -585,15 +600,15 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                   </div>
                 </div>
 
-                <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-4">
-                  <h3 className="text-sm font-bold text-slate-900">
+                <div className="rounded-xl border border-border bg-card p-5 shadow-xs lg:col-span-4">
+                  <h3 className="text-base font-bold text-foreground">
                     Expense &amp; Ad Spend Mix
                   </h3>
-                  <p className="mb-3 text-[11px] text-slate-500">
+                  <p className="mb-3 text-sm text-muted-foreground">
                     Operating overhead + marketing spend breakdown
                   </p>
                   {expensePieData.length === 0 ? (
-                    <div className="flex h-64 items-center justify-center text-xs text-slate-400">
+                    <div className="flex h-64 items-center justify-center text-sm text-muted-foreground">
                       No expenses or ad spend logged yet
                     </div>
                   ) : (
@@ -614,9 +629,9 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                           </Pie>
                           <Tooltip
                             formatter={(val: unknown) => `৳${Number(val || 0).toLocaleString('en-IN')}`}
-                            contentStyle={{ fontSize: '12px', borderRadius: '10px' }}
+                            contentStyle={{ fontSize: '13px', borderRadius: '10px' }}
                           />
-                          <Legend wrapperStyle={{ fontSize: '11px' }} />
+                          <Legend wrapperStyle={{ fontSize: '12px' }} />
                         </PieChart>
                       </ResponsiveContainer>
                     </div>
@@ -627,28 +642,28 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
               {/* Courier Provider Performance + Top Products */}
               {analytics && (
                 <div className="grid gap-6 lg:grid-cols-2">
-                  <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-                    <h3 className="mb-3 text-sm font-bold text-slate-900">
+                  <div className="rounded-xl border border-border bg-card p-5 shadow-xs">
+                    <h3 className="mb-3 text-base font-bold text-foreground">
                       Courier Delivery vs. Return Rate by Provider
                     </h3>
                     {analytics.courierPerformance.length === 0 ? (
-                      <p className="py-8 text-center text-xs text-slate-400">
+                      <p className="py-8 text-center text-sm text-muted-foreground">
                         No shipments dispatched yet.
                       </p>
                     ) : (
                       <div className="space-y-3">
                         {analytics.courierPerformance.map((cp) => (
-                          <div key={cp.provider} className="rounded-lg border border-slate-100 bg-slate-50/70 p-3 text-xs">
+                          <div key={cp.provider} className="rounded-lg border border-border bg-muted/40 p-3.5 text-sm">
                             <div className="flex items-center justify-between">
-                              <span className="font-mono font-bold text-slate-900">
+                              <span className="font-mono font-bold text-foreground">
                                 {cp.provider} ({cp.total} parcels)
                               </span>
-                              <span className="font-mono font-bold text-teal-700">
+                              <span className="font-mono font-bold text-teal-700 dark:text-teal-400">
                                 {cp.deliveryRatePct}% Delivered ·{' '}
-                                <span className="text-rose-600">{cp.returnRatePct}% Ret</span>
+                                <span className="text-rose-600 dark:text-rose-400">{cp.returnRatePct}% Ret</span>
                               </span>
                             </div>
-                            <div className="mt-2 flex h-2 overflow-hidden rounded-full bg-slate-200">
+                            <div className="mt-2 flex h-2 overflow-hidden rounded-full bg-muted">
                               <div
                                 className="bg-teal-600"
                                 style={{ width: `${cp.deliveryRatePct}%` }}
@@ -664,36 +679,36 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                     )}
                   </div>
 
-                  <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-                    <h3 className="mb-3 text-sm font-bold text-slate-900">
+                  <div className="rounded-xl border border-border bg-card p-5 shadow-xs">
+                    <h3 className="mb-3 text-base font-bold text-foreground">
                       Top Products (Delivered &amp; POS)
                     </h3>
                     {analytics.topProducts.length === 0 ? (
-                      <p className="py-8 text-center text-xs text-slate-400">
+                      <p className="py-8 text-center text-sm text-muted-foreground">
                         No delivered orders or POS sales yet.
                       </p>
                     ) : (
                       <div className="overflow-x-auto">
-                        <table className="w-full text-left text-xs">
-                          <thead className="border-b border-slate-200 text-slate-500">
+                        <table className="w-full text-left text-sm">
+                          <thead className="border-b border-border text-xs uppercase text-muted-foreground">
                             <tr>
-                              <th className="py-2 pr-2">Product</th>
-                              <th className="py-2 pr-2 text-right">Units</th>
-                              <th className="py-2 pr-2 text-right">Revenue</th>
-                              <th className="py-2 text-right">Gross Profit</th>
+                              <th className="py-2.5 pr-2">Product</th>
+                              <th className="py-2.5 pr-2 text-right">Units</th>
+                              <th className="py-2.5 pr-2 text-right">Revenue</th>
+                              <th className="py-2.5 text-right">Gross Profit</th>
                             </tr>
                           </thead>
-                          <tbody className="divide-y divide-slate-100">
+                          <tbody className="divide-y divide-border/70">
                             {analytics.topProducts.map((p) => (
                               <tr key={p.key}>
-                                <td className="py-2 pr-2 font-semibold text-slate-900">
+                                <td className="py-2.5 pr-2 font-semibold text-foreground">
                                   {p.name}
                                 </td>
-                                <td className="py-2 pr-2 text-right font-mono">{p.units}</td>
-                                <td className="py-2 pr-2 text-right font-mono">
+                                <td className="py-2.5 pr-2 text-right font-mono">{p.units}</td>
+                                <td className="py-2.5 pr-2 text-right font-mono">
                                   {formatBdt(p.revenuePoisha)}
                                 </td>
-                                <td className="py-2 text-right font-mono font-bold text-teal-700">
+                                <td className="py-2.5 text-right font-mono font-bold text-teal-700 dark:text-teal-400">
                                   {formatBdt(p.grossProfitPoisha)}
                                 </td>
                               </tr>
@@ -731,16 +746,16 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                       <Link
                         key={card.href}
                         href={card.href}
-                        className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs transition hover:border-teal-500"
+                        className="flex items-center gap-3 rounded-xl border border-border bg-card p-4 shadow-xs transition hover:border-teal-500"
                       >
                         <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-teal-400">
                           <Icon className="h-5 w-5" />
                         </div>
                         <div className="min-w-0">
-                          <p className="truncate text-sm font-bold text-slate-900">
+                          <p className="truncate text-sm font-bold text-foreground">
                             {card.title}
                           </p>
-                          <p className="truncate text-xs text-slate-500">{card.sub}</p>
+                          <p className="truncate text-sm text-muted-foreground">{card.sub}</p>
                         </div>
                       </Link>
                     );
@@ -754,37 +769,36 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
             <section className="grid gap-6 lg:grid-cols-2">
               <form
                 onSubmit={saveCourierCredential}
-                className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs"
+                className="rounded-xl border border-border bg-card p-6 shadow-xs"
               >
-                <div className="mb-3 flex items-center gap-2">
-                  <KeyRound className="h-4 w-4 text-teal-600" />
-                  <h2 className="text-sm font-bold text-slate-900">
+                <div className="mb-4 flex items-center gap-2">
+                  <KeyRound className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+                  <h2 className="text-base font-bold text-foreground">
                     Encrypted Courier &amp; BDCourier Vault (AES-256-GCM)
                   </h2>
                 </div>
                 <div className="space-y-3">
                   <div className="grid grid-cols-2 gap-3">
-                    <select
+                    <AppSelect
                       value={provider}
-                      onChange={(e) => setProvider(e.target.value)}
-                      className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold"
-                    >
-                      <option value="STEADFAST">Steadfast Courier</option>
-                      <option value="PATHAO">Pathao Courier</option>
-                      <option value="REDX">RedX Courier</option>
-                      <option value="BDCOURIER">BDCourier Fraud API</option>
-                      <option value="SMS_GATEWAY">BD SMS Gateway</option>
-                      <option value="PAYMENT_GATEWAY">EPS / bKash / SSLCommerz</option>
-                    </select>
-                    <input
+                      onValueChange={setProvider}
+                      options={[
+                        { value: 'STEADFAST', label: 'Steadfast Courier' },
+                        { value: 'PATHAO', label: 'Pathao Courier' },
+                        { value: 'REDX', label: 'RedX Courier' },
+                        { value: 'BDCOURIER', label: 'BDCourier Fraud API' },
+                        { value: 'SMS_GATEWAY', label: 'BD SMS Gateway' },
+                        { value: 'PAYMENT_GATEWAY', label: 'EPS / bKash / SSLCommerz' },
+                      ]}
+                    />
+                    <Input
                       required
                       value={credLabel}
                       onChange={(e) => setCredLabel(e.target.value)}
                       placeholder="Label"
-                      className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
                     />
                   </div>
-                  <input
+                  <Input
                     required
                     value={apiKeyInput}
                     onChange={(e) => setApiKeyInput(e.target.value)}
@@ -795,10 +809,9 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                           ? 'RedX API Access Token *'
                           : 'API Key / Bearer Token *'
                     }
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
                   />
                   {provider !== 'BDCOURIER' && provider !== 'REDX' && (
-                    <input
+                    <Input
                       type="password"
                       value={secretKeyInput}
                       onChange={(e) => setSecretKeyInput(e.target.value)}
@@ -807,59 +820,47 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                           ? 'Client Secret *'
                           : 'Secret Key (encrypted at rest)'
                       }
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
                     />
                   )}
                   {provider === 'PATHAO' && (
                     <div className="grid gap-2 sm:grid-cols-3">
-                      <input
+                      <Input
                         required
                         value={pathaoUsername}
                         onChange={(e) => setPathaoUsername(e.target.value)}
                         placeholder="Pathao Username *"
-                        className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
                       />
-                      <input
+                      <Input
                         required
                         type="password"
                         value={pathaoPassword}
                         onChange={(e) => setPathaoPassword(e.target.value)}
                         placeholder="Password *"
-                        className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
                       />
-                      <input
+                      <Input
                         required
                         value={pathaoStoreId}
                         onChange={(e) => setPathaoStoreId(e.target.value)}
                         placeholder="Store ID *"
-                        className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono"
+                        className="font-mono"
                       />
                     </div>
                   )}
                   {provider === 'REDX' && (
-                    <input
+                    <Input
                       value={redxArea}
                       onChange={(e) => setRedxArea(e.target.value)}
                       placeholder="Default Delivery Area (e.g. Dhaka)"
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
                     />
                   )}
-                  <button
-                    type="submit"
-                    className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
-                  >
-                    Encrypt &amp; Save Credentials
-                  </button>
+                  <Button type="submit">Encrypt &amp; Save Credentials</Button>
                 </div>
                 {biz.integrationCredentials.length > 0 && (
-                  <div className="mt-4 flex flex-wrap gap-2 border-t border-slate-100 pt-3">
+                  <div className="mt-4 flex flex-wrap gap-2 border-t border-border pt-3">
                     {biz.integrationCredentials.map((c) => (
-                      <span
-                        key={c.id}
-                        className="rounded bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-800"
-                      >
+                      <Badge key={c.id} variant="success">
                         {c.provider} · {c.label}
-                      </span>
+                      </Badge>
                     ))}
                   </div>
                 )}
@@ -867,83 +868,83 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
 
               <form
                 onSubmit={generateConnector}
-                className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs"
+                className="rounded-xl border border-border bg-card p-6 shadow-xs"
               >
-                <h2 className="mb-3 text-sm font-bold text-slate-900">
+                <h2 className="mb-4 text-base font-bold text-foreground">
                   Storefront Connectors (Custom SDK · WooCommerce · Shopify)
                 </h2>
-                <div className="space-y-2.5">
-                  <div className="grid gap-2 sm:grid-cols-3">
-                    <select
+                <div className="space-y-3">
+                  <div className="grid gap-2.5 sm:grid-cols-3">
+                    <AppSelect
                       value={newConnPlatform}
-                      onChange={(e) =>
-                        setNewConnPlatform(e.target.value as 'CUSTOM' | 'WOOCOMMERCE' | 'SHOPIFY')
+                      onValueChange={(v) =>
+                        setNewConnPlatform(v as 'CUSTOM' | 'WOOCOMMERCE' | 'SHOPIFY')
                       }
-                      className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold"
-                    >
-                      <option value="CUSTOM">Custom Next.js / SDK</option>
-                      <option value="WOOCOMMERCE">WooCommerce Plugin</option>
-                      <option value="SHOPIFY">Shopify Webhook</option>
-                    </select>
-                    <input
+                      options={[
+                        { value: 'CUSTOM', label: 'Custom Next.js / SDK' },
+                        { value: 'WOOCOMMERCE', label: 'WooCommerce Plugin' },
+                        { value: 'SHOPIFY', label: 'Shopify Webhook' },
+                      ]}
+                    />
+                    <Input
                       required
                       value={newConnDomain}
                       onChange={(e) => setNewConnDomain(e.target.value)}
                       placeholder="Store URL (e.g. https://khamariagro.com)"
-                      className="rounded-lg border border-slate-300 px-3 py-2 text-xs sm:col-span-2"
+                      className="sm:col-span-2"
                     />
                   </div>
-                  <input
+                  <Input
                     value={newConnWebhook}
                     onChange={(e) => setNewConnWebhook(e.target.value)}
                     placeholder="Optional Outbound Webhook URL (https://.../api/webhooks/biznex)"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
                   />
-                  <button
-                    type="submit"
-                    className="rounded-lg bg-teal-600 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-700"
-                  >
+                  <Button type="submit" variant="brand">
                     Generate Connector Key
-                  </button>
+                  </Button>
                 </div>
                 {freshConnKey && (
-                  <div className="mt-3 space-y-1.5 rounded-lg border border-amber-200 bg-amber-50 p-3 font-mono text-[11px]">
-                    <div className="flex items-center justify-between">
+                  <div className="mt-3 space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3.5 font-mono text-sm dark:border-amber-900 dark:bg-amber-950/35">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="truncate">Key: {freshConnKey.apiKeyOnce}</span>
-                      <button
+                      <Button
                         type="button"
+                        variant="ghost"
+                        size="icon-sm"
                         onClick={() => {
                           navigator.clipboard.writeText(freshConnKey.apiKeyOnce);
                           toast.success('Copied API key');
                         }}
                       >
-                        <Copy className="h-3.5 w-3.5" />
-                      </button>
+                        <Copy className="h-4 w-4" />
+                      </Button>
                     </div>
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="truncate">
                         Webhook: {freshConnKey.webhookSecretOnce}
                       </span>
-                      <button
+                      <Button
                         type="button"
+                        variant="ghost"
+                        size="icon-sm"
                         onClick={() => {
                           navigator.clipboard.writeText(freshConnKey.webhookSecretOnce);
                           toast.success('Copied Webhook Secret');
                         }}
                       >
-                        <Copy className="h-3.5 w-3.5" />
-                      </button>
+                        <Copy className="h-4 w-4" />
+                      </Button>
                     </div>
                   </div>
                 )}
-                <ul className="mt-4 space-y-2 text-xs">
+                <ul className="mt-4 space-y-2 text-sm">
                   {biz.websiteConnectors.map((wc) => (
                     <li
                       key={wc.id}
-                      className="flex items-center justify-between rounded-lg border border-slate-100 bg-slate-50 px-3 py-2"
+                      className="flex items-center justify-between rounded-lg border border-border bg-muted/40 px-3.5 py-2.5"
                     >
-                      <span className="font-semibold text-slate-800">{wc.domain}</span>
-                      <span className="font-mono text-[11px] text-slate-500">
+                      <span className="font-semibold text-foreground">{wc.domain}</span>
+                      <span className="font-mono text-xs text-muted-foreground">
                         {wc.platform || 'CUSTOM'} · {wc.apiKeyPrefix}...
                       </span>
                     </li>
@@ -958,109 +959,97 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
             <div className="space-y-6">
               <form
                 onSubmit={saveBusinessProfile}
-                className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs"
+                className="rounded-xl border border-border bg-card p-6 shadow-xs"
               >
-                <h2 className="mb-3 text-sm font-bold text-slate-900">
+                <h2 className="mb-4 text-base font-bold text-foreground">
                   Business Identity &amp; Invoice Header Settings
                 </h2>
-                <div className="grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-3">
-                  <label className="block">
-                    <span className="mb-1 block font-semibold text-slate-600">Business Name *</span>
-                    <input
+                <div className="grid gap-4 text-sm sm:grid-cols-2 lg:grid-cols-3">
+                  <div className="space-y-1.5">
+                    <Label>Business Name *</Label>
+                    <Input
                       required
                       value={pName}
                       onChange={(e) => setPName(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2"
                     />
-                  </label>
-                  <label className="block">
-                    <span className="mb-1 block font-semibold text-slate-600">Invoice Prefix *</span>
-                    <input
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Invoice Prefix *</Label>
+                    <Input
                       required
                       value={pPrefix}
                       onChange={(e) => setPPrefix(e.target.value.toUpperCase())}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono uppercase"
+                      className="font-mono uppercase"
                     />
-                  </label>
-                  <label className="block">
-                    <span className="mb-1 block font-semibold text-slate-600">Hotline / Phone</span>
-                    <input
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Hotline / Phone</Label>
+                    <Input
                       value={pPhone}
                       onChange={(e) => setPPhone(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2"
                     />
-                  </label>
-                  <label className="block">
-                    <span className="mb-1 block font-semibold text-slate-600">Support Email</span>
-                    <input
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Support Email</Label>
+                    <Input
                       value={pEmail}
                       onChange={(e) => setPEmail(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2"
                     />
-                  </label>
-                  <label className="block">
-                    <span className="mb-1 block font-semibold text-slate-600">Address</span>
-                    <input
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Address</Label>
+                    <Input
                       value={pAddress}
                       onChange={(e) => setPAddress(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2"
                     />
-                  </label>
-                  <label className="block">
-                    <span className="mb-1 block font-semibold text-slate-600">Building / Factory Info</span>
-                    <input
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Building / Factory Info</Label>
+                    <Input
                       value={pBuilding}
                       onChange={(e) => setPBuilding(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2"
                     />
-                  </label>
+                  </div>
                 </div>
-                <button
-                  type="submit"
-                  disabled={savingProfile}
-                  className="mt-4 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
-                >
+                <Button type="submit" disabled={savingProfile} className="mt-5">
                   {savingProfile ? 'Saving...' : 'Save Business Profile'}
-                </button>
+                </Button>
               </form>
 
-              <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
+              <section className="rounded-xl border border-border bg-card p-6 shadow-xs">
                 <div className="mb-4 flex items-center gap-2">
-                  <Sliders className="h-4 w-4 text-teal-600" />
-                  <h2 className="text-sm font-bold text-slate-900">
+                  <Sliders className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+                  <h2 className="text-sm font-bold text-foreground">
                     Active Module Toggles (Live Per-Business Configuration)
                   </h2>
                 </div>
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                   {(Object.keys(biz.featureFlags) as Array<keyof BusinessFeatureFlags>).map(
-                    (key) => (
-                      <button
-                        key={key}
-                        type="button"
-                        onClick={() => toggleFlag(key)}
-                        className={`flex flex-col justify-between rounded-xl border p-3.5 text-left transition ${
-                          biz.featureFlags[key]
-                            ? 'border-teal-500 bg-teal-50/70 text-teal-950'
-                            : 'border-slate-200 bg-slate-50 text-slate-500'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-bold">{key}</span>
-                          <span
-                            className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                              biz.featureFlags[key]
-                                ? 'bg-teal-600 text-white'
-                                : 'bg-slate-200 text-slate-600'
-                            }`}
-                          >
-                            {biz.featureFlags[key] ? 'ON' : 'OFF'}
-                          </span>
+                    (key) => {
+                      const enabled = biz.featureFlags[key];
+                      return (
+                        <div
+                          key={key}
+                          className={`flex flex-col justify-between rounded-xl border p-3.5 text-left transition ${
+                            enabled
+                              ? 'border-teal-500/60 bg-teal-50/60 text-foreground dark:border-teal-700 dark:bg-teal-950/35'
+                              : 'border-border bg-muted/40 text-muted-foreground'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-foreground">{key}</span>
+                            <Switch
+                              checked={enabled}
+                              onCheckedChange={() => toggleFlag(key)}
+                              aria-label={`Toggle ${key}`}
+                            />
+                          </div>
+                          <p className="mt-2 text-sm leading-snug text-muted-foreground">
+                            {FLAG_DESCRIPTIONS[key]}
+                          </p>
                         </div>
-                        <p className="mt-1.5 text-[11px] leading-snug opacity-80">
-                          {FLAG_DESCRIPTIONS[key]}
-                        </p>
-                      </button>
-                    ),
+                      );
+                    },
                   )}
                 </div>
               </section>
@@ -1069,30 +1058,32 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
 
           {/* TAB 4: CHART OF ACCOUNTS & TRIAL BALANCE */}
           {activeTab === 'COA' && trial && (
-            <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <BookOpen className="h-4 w-4 text-teal-600" />
-                  <h2 className="text-sm font-bold text-slate-900">
+            <section className="rounded-xl border border-border bg-card p-6 shadow-xs">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <BookOpen className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+                  <h2 className="text-base font-bold text-foreground">
                     Auto Double-Entry Chart of Accounts
                   </h2>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-2.5 py-0.5 font-mono text-[11px] font-bold text-teal-800">
+                  <Badge variant="outline" className="font-mono text-teal-800 dark:text-teal-300">
                     <CheckCircle2 className="h-3.5 w-3.5" />
                     Dr: {formatBdt(trial.totalDebitPoisha)} · Cr: {formatBdt(trial.totalCreditPoisha)}
-                  </span>
+                  </Badge>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="relative">
-                    <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
-                    <input
+                    <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
+                    <Input
                       value={coaSearch}
                       onChange={(e) => setCoaSearch(e.target.value)}
                       placeholder="Search code or account..."
-                      className="rounded-lg border border-slate-300 py-1.5 pl-8 pr-3 text-xs"
+                      className="pl-9"
                     />
                   </div>
-                  <button
+                  <Button
                     type="button"
+                    variant="outline"
+                    size="sm"
                     onClick={() =>
                       exportToCsv(
                         `${biz.slug}-trial-balance.csv`,
@@ -1100,41 +1091,38 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                         filteredCoa.map((a) => [a.code, a.name, a.type, poishaToBdt(a.netBalancePoisha)]),
                       )
                     }
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                   >
-                    <Download className="h-3.5 w-3.5" /> CSV
-                  </button>
-                  <Link
-                    href={`/b/${businessId}/accounting`}
-                    className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
-                  >
-                    Open Full CFO Accounting
-                  </Link>
+                    <Download className="h-4 w-4" />
+                    <span>CSV</span>
+                  </Button>
+                  <Button asChild size="sm">
+                    <Link href={`/b/${businessId}/accounting`}>
+                      Open Full CFO Accounting
+                    </Link>
+                  </Button>
                 </div>
               </div>
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-border bg-muted/50 text-xs uppercase text-muted-foreground">
                     <tr>
-                      <th className="px-3 py-2 font-semibold">Code</th>
-                      <th className="px-3 py-2 font-semibold">Account Name</th>
-                      <th className="px-3 py-2 font-semibold">Type</th>
-                      <th className="px-3 py-2 text-right font-semibold">Balance</th>
+                      <th className="px-3.5 py-2.5 font-semibold">Code</th>
+                      <th className="px-3.5 py-2.5 font-semibold">Account Name</th>
+                      <th className="px-3.5 py-2.5 font-semibold">Type</th>
+                      <th className="px-3.5 py-2.5 text-right font-semibold">Balance</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-border/70">
                     {filteredCoa.map((a) => (
-                      <tr key={a.id} className="hover:bg-slate-50/70">
-                        <td className="px-3 py-2 font-mono font-bold text-slate-700">
+                      <tr key={a.id} className="hover:bg-muted/30">
+                        <td className="px-3.5 py-2.5 font-mono font-bold text-foreground">
                           {a.code}
                         </td>
-                        <td className="px-3 py-2 text-slate-900">{a.name}</td>
-                        <td className="px-3 py-2">
-                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
-                            {a.type}
-                          </span>
+                        <td className="px-3.5 py-2.5 text-foreground">{a.name}</td>
+                        <td className="px-3.5 py-2.5">
+                          <Badge variant="secondary">{a.type}</Badge>
                         </td>
-                        <td className="px-3 py-2 text-right font-mono font-semibold text-slate-900 tabular-nums">
+                        <td className="px-3.5 py-2.5 text-right font-mono font-semibold text-foreground tabular-nums">
                           {formatBdt(a.netBalancePoisha)}
                         </td>
                       </tr>

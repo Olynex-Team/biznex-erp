@@ -11,6 +11,19 @@ import {
 import { toast } from 'sonner';
 import { formatBdt } from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
+import {
+  Badge,
+  Button,
+  Input,
+  PageHeader,
+  Progress,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  StatusBadge,
+} from '@/components/ui';
 import { apiRequest } from '@/lib/api';
 
 interface QuotaMetric {
@@ -155,21 +168,26 @@ export default function MotherBillingPage() {
         <div className="h-40 animate-pulse rounded-xl border border-slate-200 bg-white" />
       ) : (
         <div className="space-y-6">
+          <PageHeader
+            title="SaaS Plan, Quotas & Active Device Sessions"
+            subtitle="Manage tenant subscription limits, BD payment gateways (bKash, SSLCommerz, Stripe), and remote device revocation."
+            badge={`${data.subscription.status} · ${data.subscription.planCode}`}
+          />
           {/* Current Subscription & Quotas */}
-          <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+          <div className="rounded-xl border border-border bg-card p-6 shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
               <div>
-                <span className="rounded-full bg-teal-100 px-2.5 py-0.5 font-mono text-[10px] font-bold text-teal-800">
+                <Badge variant="outline" className="font-mono text-teal-700 dark:text-teal-300">
                   {data.subscription.status} · {data.subscription.planCode}
-                </span>
-                <h2 className="mt-1 text-lg font-extrabold text-slate-900">
+                </Badge>
+                <h2 className="mt-1.5 text-lg font-extrabold text-foreground">
                   {data.planMeta.name}
                 </h2>
-                <p className="text-xs text-slate-500">{data.planMeta.tagline}</p>
+                <p className="text-sm text-muted-foreground">{data.planMeta.tagline}</p>
               </div>
               <div className="text-right">
-                <p className="text-xs text-slate-500">Monthly Plan Rate</p>
-                <p className="font-mono text-2xl font-extrabold text-slate-900">
+                <p className="text-sm text-muted-foreground">Monthly Plan Rate</p>
+                <p className="font-mono text-2xl font-extrabold text-foreground">
                   {BigInt(data.subscription.monthlyPricePoisha) === 0n
                     ? 'Internal Unlimited'
                     : `${formatBdt(data.subscription.monthlyPricePoisha)}/mo`}
@@ -177,7 +195,7 @@ export default function MotherBillingPage() {
               </div>
             </div>
 
-            <div className="mt-4 grid gap-4 sm:grid-cols-3 text-xs">
+            <div className="mt-4 grid gap-4 text-sm sm:grid-cols-3">
               {(
                 [
                   ['Active Businesses', data.quotas.businesses],
@@ -185,49 +203,52 @@ export default function MotherBillingPage() {
                   ['Active Staff Accounts', data.quotas.staffUsers],
                 ] as Array<[string, QuotaMetric]>
               ).map(([label, q]) => (
-                <div key={label} className="rounded-lg border border-slate-100 bg-slate-50 p-3.5">
-                  <div className="flex justify-between font-bold text-slate-700">
+                <div key={label} className="rounded-lg border border-border bg-muted/40 p-3.5">
+                  <div className="flex justify-between font-bold text-foreground">
                     <span>{label}</span>
                     <span className="font-mono">
                       {q.used} / {q.isUnlimited ? '∞' : q.limit}
                     </span>
                   </div>
-                  <div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-200">
-                    <div
-                      className={`h-full rounded-full ${q.exceeded ? 'bg-rose-600' : 'bg-teal-600'}`}
-                      style={{ width: q.isUnlimited ? '12%' : `${Math.min(100, q.utilizationPct)}%` }}
-                    />
-                  </div>
+                  <Progress
+                    value={q.isUnlimited ? 12 : Math.min(100, q.utilizationPct)}
+                    indicatorClassName={q.exceeded ? 'bg-rose-600' : undefined}
+                    className="mt-2 h-2"
+                  />
                 </div>
               ))}
             </div>
           </div>
 
           {/* Upgrade / Switch Plan Catalog */}
-          <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
+          <div className="rounded-xl border border-border bg-card p-6 shadow-xs">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h3 className="text-sm font-bold text-slate-900">
+                <h3 className="text-base font-bold text-foreground">
                   Commercial SaaS Plans &amp; Payment Gateways
                 </h3>
-                <p className="text-xs text-slate-500">
+                <p className="text-sm text-muted-foreground">
                   Supports bKash Merchant, SSLCommerz (Cards/MFS), Stripe, and Direct Bank Transfer.
                 </p>
               </div>
-              <div className="flex items-center gap-2 text-xs">
-                <CreditCard className="h-4 w-4 text-teal-600" />
-                <select
+              <div className="flex items-center gap-2 text-sm">
+                <CreditCard className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+                <Select
                   value={provider}
-                  onChange={(e) =>
-                    setProvider(e.target.value as 'BKASH' | 'SSLCOMMERZ' | 'STRIPE' | 'MANUAL_BANK')
+                  onValueChange={(v) =>
+                    setProvider(v as 'BKASH' | 'SSLCOMMERZ' | 'STRIPE' | 'MANUAL_BANK')
                   }
-                  className="rounded-lg border border-slate-300 px-3 py-1.5 font-bold"
                 >
-                  <option value="BKASH">bKash Merchant</option>
-                  <option value="SSLCOMMERZ">SSLCommerz (BD Cards/MFS)</option>
-                  <option value="STRIPE">Stripe (International)</option>
-                  <option value="MANUAL_BANK">Manual Bank / NPSB</option>
-                </select>
+                  <SelectTrigger className="w-52">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="BKASH">bKash Merchant</SelectItem>
+                    <SelectItem value="SSLCOMMERZ">SSLCommerz (BD Cards/MFS)</SelectItem>
+                    <SelectItem value="STRIPE">Stripe (International)</SelectItem>
+                    <SelectItem value="MANUAL_BANK">Manual Bank / NPSB</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
             </div>
 
@@ -242,26 +263,28 @@ export default function MotherBillingPage() {
                     }`}
                   >
                     <div>
-                      <h4 className="text-sm font-extrabold text-slate-900">{p.name}</h4>
-                      <p className="mt-1 font-mono text-xl font-extrabold text-teal-700">
+                      <h4 className="text-base font-extrabold text-foreground">{p.name}</h4>
+                      <p className="mt-1 font-mono text-xl font-extrabold text-teal-700 dark:text-teal-400">
                         ৳{p.monthlyPriceBdt.toLocaleString()}/mo
                       </p>
-                      <p className="mt-1.5 text-[11px] text-slate-500">{p.tagline}</p>
-                      <ul className="mt-3 space-y-1 text-[11px] text-slate-700">
+                      <p className="mt-1.5 text-sm text-muted-foreground">{p.tagline}</p>
+                      <ul className="mt-3 space-y-1.5 text-sm text-foreground/85">
                         <li>• Businesses: {p.maxBusinesses < 0 ? 'Unlimited' : p.maxBusinesses}</li>
                         <li>• Orders/mo: {p.maxMonthlyOrders < 0 ? 'Unlimited' : p.maxMonthlyOrders.toLocaleString()}</li>
                         <li>• Staff: {p.maxStaffUsers < 0 ? 'Unlimited' : p.maxStaffUsers}</li>
                         <li>• Manufacturing BOM/MTO: {p.allowManufacturing ? 'Included' : 'Upgrade'}</li>
                       </ul>
                     </div>
-                    <button
+                    <Button
                       type="button"
+                      variant={isCurrent ? 'brand' : 'default'}
+                      size="sm"
                       disabled={submitting}
                       onClick={() => handleCheckout(p.code)}
-                      className="mt-4 w-full rounded-lg bg-slate-900 py-2 text-xs font-bold text-white hover:bg-slate-800"
+                      className="mt-4 w-full"
                     >
                       {isCurrent ? `Renew via ${provider}` : `Select via ${provider}`}
-                    </button>
+                    </Button>
                   </div>
                 );
               })}
@@ -272,83 +295,79 @@ export default function MotherBillingPage() {
           {confirmInvoiceId && (
             <form
               onSubmit={handleConfirmInvoice}
-              className="flex flex-wrap items-center gap-3 rounded-xl border-2 border-teal-500 bg-teal-50 p-4 text-xs"
+              className="flex flex-wrap items-center gap-3 rounded-xl border-2 border-teal-500 bg-teal-50/70 p-4 text-sm dark:bg-teal-950/40"
             >
-              <CheckCircle2 className="h-4 w-4 text-teal-700" />
-              <span className="font-bold text-teal-950">Confirm Gateway Payment TrxID:</span>
-              <input
+              <CheckCircle2 className="h-5 w-5 text-teal-700 dark:text-teal-400" />
+              <span className="font-bold text-foreground">Confirm Gateway Payment TrxID:</span>
+              <Input
                 required
                 value={trxId}
                 onChange={(e) => setTrxId(e.target.value)}
                 placeholder="e.g. BKS84920194 / SSL-9921"
-                className="w-60 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono"
+                className="w-64 font-mono"
               />
-              <button
-                type="submit"
-                disabled={submitting}
-                className="rounded-lg bg-teal-700 px-4 py-1.5 font-bold text-white"
-              >
+              <Button type="submit" variant="brand" size="sm" disabled={submitting}>
                 Verify &amp; Activate Plan
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
+                variant="ghost"
+                size="sm"
                 onClick={() => setConfirmInvoiceId(null)}
-                className="text-slate-500"
               >
                 Close
-              </button>
+              </Button>
             </form>
           )}
 
           {/* Billing Invoices & Active Web/Android Device Sessions */}
           <div className="grid gap-6 lg:grid-cols-12">
-            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-7">
-              <h3 className="mb-3 text-sm font-bold text-slate-900">SaaS Billing Invoices</h3>
+            <div className="rounded-xl border border-border bg-card p-5 shadow-xs lg:col-span-7">
+              <h3 className="mb-3 text-base font-bold text-foreground">SaaS Billing Invoices</h3>
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-200 text-slate-500">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-border text-xs uppercase text-muted-foreground">
                     <tr>
-                      <th className="py-2 pr-3">Invoice #</th>
-                      <th className="py-2 pr-3">Plan / Gateway</th>
-                      <th className="py-2 pr-3 text-right">Amount</th>
-                      <th className="py-2 pr-3">Status</th>
-                      <th className="py-2 text-right">Action</th>
+                      <th className="py-2.5 pr-3">Invoice #</th>
+                      <th className="py-2.5 pr-3">Plan / Gateway</th>
+                      <th className="py-2.5 pr-3 text-right">Amount</th>
+                      <th className="py-2.5 pr-3">Status</th>
+                      <th className="py-2.5 text-right">Action</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-border/70">
                     {data.invoices.length === 0 ? (
                       <tr>
-                        <td colSpan={5} className="py-6 text-center text-slate-400">
+                        <td colSpan={5} className="py-6 text-center text-muted-foreground">
                           No subscription invoices yet.
                         </td>
                       </tr>
                     ) : (
                       data.invoices.map((inv) => (
                         <tr key={inv.id}>
-                          <td className="py-2 pr-3 font-mono font-bold text-slate-900">
+                          <td className="py-2.5 pr-3 font-mono font-bold text-foreground">
                             {inv.invoiceNumber}
                           </td>
-                          <td className="py-2 pr-3 text-slate-600">
+                          <td className="py-2.5 pr-3 text-muted-foreground">
                             {inv.planCode} · {inv.provider}
                             {inv.gatewayTrxId ? ` (${inv.gatewayTrxId})` : ''}
                           </td>
-                          <td className="py-2 pr-3 text-right font-mono font-bold">
+                          <td className="py-2.5 pr-3 text-right font-mono font-bold">
                             {formatBdt(inv.amountPoisha)}
                           </td>
-                          <td className="py-2 pr-3">
-                            <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${inv.status === 'PAID' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
-                              {inv.status}
-                            </span>
+                          <td className="py-2.5 pr-3">
+                            <StatusBadge status={inv.status} />
                           </td>
-                          <td className="py-2 text-right">
+                          <td className="py-2.5 text-right">
                             {inv.status === 'PENDING' && (
-                              <button
+                              <Button
                                 type="button"
+                                variant="brand"
+                                size="xs"
                                 onClick={() => setConfirmInvoiceId(inv.id)}
-                                className="rounded bg-teal-600 px-2.5 py-1 text-[11px] font-bold text-white"
                               >
                                 Enter TrxID
-                              </button>
+                              </Button>
                             )}
                           </td>
                         </tr>
@@ -359,39 +378,41 @@ export default function MotherBillingPage() {
               </div>
             </div>
 
-            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-5">
-              <h3 className="mb-3 text-sm font-bold text-slate-900">
+            <div className="rounded-xl border border-border bg-card p-5 shadow-xs lg:col-span-5">
+              <h3 className="mb-3 text-base font-bold text-foreground">
                 Active Web &amp; Android APK Device Sessions ({sessions.length})
               </h3>
-              <div className="space-y-2 text-xs">
+              <div className="space-y-2.5 text-sm">
                 {sessions.map((s) => (
                   <div
                     key={s.id}
-                    className="flex items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50 p-3"
+                    className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 p-3.5"
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="flex min-w-0 items-center gap-3">
                       {s.deviceType === 'WEB' ? (
-                        <Laptop className="h-4 w-4 shrink-0 text-slate-500" />
+                        <Laptop className="h-4 w-4 shrink-0 text-muted-foreground" />
                       ) : (
-                        <Smartphone className="h-4 w-4 shrink-0 text-teal-600" />
+                        <Smartphone className="h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
                       )}
                       <div className="min-w-0">
-                        <p className="truncate font-bold text-slate-900">
+                        <p className="truncate font-bold text-foreground">
                           {s.deviceType} · {s.deviceName || 'Authenticated Client'}
                         </p>
-                        <p className="text-[11px] text-slate-500">
+                        <p className="text-xs text-muted-foreground">
                           IP: {s.ipAddress || 'local'} · {new Date(s.createdAt).toLocaleString()}
                         </p>
                       </div>
                     </div>
-                    <button
+                    <Button
                       type="button"
+                      variant="ghost"
+                      size="icon-sm"
                       onClick={() => handleRevokeSession(s.id)}
-                      className="rounded p-1.5 text-rose-600 hover:bg-rose-50"
+                      className="text-rose-600 hover:bg-rose-50 hover:text-rose-700 dark:hover:bg-rose-950/40"
                       title="Revoke device session"
                     >
                       <Trash2 className="h-4 w-4" />
-                    </button>
+                    </Button>
                   </div>
                 ))}
               </div>

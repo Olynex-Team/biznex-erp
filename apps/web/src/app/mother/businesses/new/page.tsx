@@ -10,6 +10,7 @@ import {
   BusinessTemplateKey,
 } from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
+import { Button, Input, Label, PageHeader, Switch } from '@/components/ui';
 import { apiRequest } from '@/lib/api';
 
 interface CreatedBusinessResponse {
@@ -128,36 +129,38 @@ export default function NewBusinessPage() {
               </p>
 
               <div className="mt-3 space-y-2">
-                <div className="flex items-center justify-between gap-2 rounded-lg bg-white px-3 py-2 font-mono text-xs">
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-card px-3.5 py-2.5 font-mono text-sm">
                   <span className="truncate">
                     API Key: {created.initialConnector.apiKeyOnce}
                   </span>
-                  <button
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="icon-sm"
                     onClick={() =>
                       copyText(created.initialConnector!.apiKeyOnce, 'API Key')
                     }
-                    className="rounded p-1 text-slate-500 hover:bg-slate-100"
                   >
                     <Copy className="h-4 w-4" />
-                  </button>
+                  </Button>
                 </div>
-                <div className="flex items-center justify-between gap-2 rounded-lg bg-white px-3 py-2 font-mono text-xs">
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-card px-3.5 py-2.5 font-mono text-sm">
                   <span className="truncate">
                     Webhook Secret: {created.initialConnector.webhookSecretOnce}
                   </span>
-                  <button
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="icon-sm"
                     onClick={() =>
                       copyText(
                         created.initialConnector!.webhookSecretOnce,
                         'Webhook Secret',
                       )
                     }
-                    className="rounded p-1 text-slate-500 hover:bg-slate-100"
                   >
                     <Copy className="h-4 w-4" />
-                  </button>
+                  </Button>
                 </div>
               </div>
             </div>
@@ -181,177 +184,156 @@ export default function NewBusinessPage() {
         </div>
       ) : (
         <form onSubmit={handleSubmit} className="mx-auto max-w-4xl space-y-6">
+          <PageHeader
+            title="Launch Fresh Business Workspace"
+            subtitle="Provision an isolated brand ledger, default warehouse, CoA accounts, and optional storefront API key."
+            badge="Zero-Mix Isolation"
+          />
           {/* Step 1: Choose Template */}
-          <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
-            <h2 className="text-base font-bold text-slate-900">
+          <div className="rounded-xl border border-border bg-card p-6 shadow-xs">
+            <h2 className="text-base font-bold text-foreground">
               1. Choose Business Template
             </h2>
-            <p className="mb-4 text-xs text-slate-500">
+            <p className="mb-4 text-sm text-muted-foreground">
               Templates pre-select the right ERP modules for this business. You can toggle any module ON/OFF anytime later.
             </p>
             <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
               {templates.map((tpl) => {
                 const selected = tpl.key === templateKey;
                 return (
-                  <button
+                  <Button
                     key={tpl.key}
                     type="button"
+                    variant="outline"
                     onClick={() => selectTemplate(tpl.key)}
-                    className={`rounded-xl border p-4 text-left transition ${
+                    className={`h-auto flex-col items-start justify-start whitespace-normal rounded-xl p-4 text-left ${
                       selected
-                        ? 'border-teal-600 bg-teal-50/70 ring-1 ring-teal-600'
-                        : 'border-slate-200 hover:border-slate-300'
+                        ? 'border-teal-600 bg-teal-50/70 ring-1 ring-teal-600 dark:bg-teal-950/35'
+                        : 'border-border hover:border-teal-500/50'
                     }`}
                   >
-                    <p className="text-sm font-bold text-slate-900">{tpl.label}</p>
-                    <p className="mt-1 text-xs text-slate-600">{tpl.tagline}</p>
-                    <p className="mt-2 text-[11px] text-slate-400">
+                    <p className="text-sm font-bold text-foreground">{tpl.label}</p>
+                    <p className="mt-1 text-sm font-normal text-muted-foreground">{tpl.tagline}</p>
+                    <p className="mt-2 text-xs font-normal text-muted-foreground/80">
                       e.g., {tpl.exampleUseCases}
                     </p>
-                  </button>
+                  </Button>
                 );
               })}
             </div>
           </div>
 
           {/* Step 2: Business Profile Details */}
-          <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
-            <h2 className="mb-4 text-base font-bold text-slate-900">
-              2. Business Identity & Location
+          <div className="rounded-xl border border-border bg-card p-6 shadow-xs">
+            <h2 className="mb-4 text-base font-bold text-foreground">
+              2. Business Identity &amp; Location
             </h2>
             <div className="grid gap-4 sm:grid-cols-2">
-              <label className="block">
-                <span className="mb-1 block text-xs font-semibold text-slate-700">
-                  Business Name *
-                </span>
-                <input
+              <div className="space-y-1.5">
+                <Label>Business Name *</Label>
+                <Input
                   required
                   value={name}
                   onChange={(e) => handleNameChange(e.target.value)}
                   placeholder="e.g., Khamari Agro"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
                 />
-              </label>
-              <label className="block">
-                <span className="mb-1 block text-xs font-semibold text-slate-700">
-                  URL Slug *
-                </span>
-                <input
+              </div>
+              <div className="space-y-1.5">
+                <Label>URL Slug *</Label>
+                <Input
                   required
                   value={slug}
                   onChange={(e) => setSlug(e.target.value.toLowerCase())}
                   placeholder="khamari-agro"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-teal-600 focus:outline-none"
+                  className="font-mono"
                 />
-              </label>
-              <label className="block">
-                <span className="mb-1 block text-xs font-semibold text-slate-700">
-                  Invoice / Order Prefix (2–6 chars) *
-                </span>
-                <input
+              </div>
+              <div className="space-y-1.5">
+                <Label>Invoice / Order Prefix (2–6 chars) *</Label>
+                <Input
                   required
                   maxLength={6}
                   value={invoicePrefix}
                   onChange={(e) => setInvoicePrefix(e.target.value.toUpperCase())}
                   placeholder="KHM"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm uppercase focus:border-teal-600 focus:outline-none"
+                  className="font-mono uppercase"
                 />
-              </label>
-              <label className="block">
-                <span className="mb-1 block text-xs font-semibold text-slate-700">
-                  Support / Office Phone
-                </span>
-                <input
+              </div>
+              <div className="space-y-1.5">
+                <Label>Support / Office Phone</Label>
+                <Input
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
                   placeholder="017XXXXXXXX"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
                 />
-              </label>
-              <label className="block">
-                <span className="mb-1 block text-xs font-semibold text-slate-700">
-                  Building / Branch Location
-                </span>
-                <input
+              </div>
+              <div className="space-y-1.5">
+                <Label>Building / Branch Location</Label>
+                <Input
                   value={buildingInfo}
                   onChange={(e) => setBuildingInfo(e.target.value)}
                   placeholder="e.g., Sherpur Road Warehouse, Bogura"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
                 />
-              </label>
-              <label className="block">
-                <span className="mb-1 block text-xs font-semibold text-slate-700">
-                  Primary Website Domain (optional — auto-generates API key)
-                </span>
-                <input
+              </div>
+              <div className="space-y-1.5">
+                <Label>Primary Website Domain (optional — auto-generates API key)</Label>
+                <Input
                   value={websiteDomain}
                   onChange={(e) => setWebsiteDomain(e.target.value)}
                   placeholder="https://example.com"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
                 />
-              </label>
-              <label className="block sm:col-span-2">
-                <span className="mb-1 block text-xs font-semibold text-slate-700">
-                  Full Address (Printed on Invoices & Courier Labels)
-                </span>
-                <input
+              </div>
+              <div className="space-y-1.5 sm:col-span-2">
+                <Label>Full Address (Printed on Invoices &amp; Courier Labels)</Label>
+                <Input
                   value={address}
                   onChange={(e) => setAddress(e.target.value)}
                   placeholder="Full office / factory / showroom address (Bangla or English)"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
                 />
-              </label>
+              </div>
             </div>
           </div>
 
           {/* Step 3: Customize Module Toggles */}
-          <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
-            <h2 className="mb-1 text-base font-bold text-slate-900">
+          <div className="rounded-xl border border-border bg-card p-6 shadow-xs">
+            <h2 className="mb-1 text-base font-bold text-foreground">
               3. Fine-Tune Enabled Modules
             </h2>
-            <p className="mb-4 text-xs text-slate-500">
+            <p className="mb-4 text-sm text-muted-foreground">
               Pre-configured from your selected template. Toggle any capability ON/OFF.
             </p>
             <div className="grid gap-3 sm:grid-cols-2">
               {FLAG_LABELS.map((item) => (
-                <label
+                <div
                   key={item.key}
-                  className="flex cursor-pointer items-start gap-3 rounded-lg border border-slate-200 p-3 hover:bg-slate-50"
+                  className="flex items-start justify-between gap-3 rounded-lg border border-border bg-muted/30 p-3.5"
                 >
-                  <input
-                    type="checkbox"
+                  <div>
+                    <p className="text-sm font-bold text-foreground">{item.label}</p>
+                    <p className="text-sm text-muted-foreground">{item.desc}</p>
+                  </div>
+                  <Switch
                     checked={flags[item.key]}
-                    onChange={(e) =>
+                    onCheckedChange={(checked) =>
                       setFlags((prev) => ({
                         ...prev,
-                        [item.key]: e.target.checked,
+                        [item.key]: checked,
                       }))
                     }
-                    className="mt-0.5 h-4 w-4 rounded accent-teal-600"
+                    aria-label={item.label}
                   />
-                  <div>
-                    <p className="text-xs font-bold text-slate-900">{item.label}</p>
-                    <p className="text-[11px] text-slate-500">{item.desc}</p>
-                  </div>
-                </label>
+                </div>
               ))}
             </div>
           </div>
 
           <div className="flex justify-end gap-3">
-            <Link
-              href="/mother"
-              className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              Cancel
-            </Link>
-            <button
-              type="submit"
-              disabled={submitting}
-              className="rounded-lg bg-teal-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-teal-700 disabled:opacity-60"
-            >
+            <Button asChild variant="outline" size="lg">
+              <Link href="/mother">Cancel</Link>
+            </Button>
+            <Button type="submit" variant="brand" size="lg" disabled={submitting}>
               {submitting ? 'Provisioning Workspace...' : 'Create Fresh Business Workspace'}
-            </button>
+            </Button>
           </div>
         </form>
       )}

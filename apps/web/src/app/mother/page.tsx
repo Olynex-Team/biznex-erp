@@ -32,7 +32,22 @@ import {
 import { toast } from 'sonner';
 import { formatBdt, poishaToBdt } from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
-import { EmptyState, KpiCard, PageHeader, exportToCsv } from '@/components/ui';
+import { SmartInsightsPanel } from '@/components/SmartInsightsPanel';
+import {
+  AppSelect,
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  EmptyState,
+  Input,
+  KpiCard,
+  PageHeader,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  exportToCsv,
+} from '@/components/ui';
 import { useLocale } from '@/i18n/LocaleProvider';
 import { apiDownload, apiRequest } from '@/lib/api';
 
@@ -262,25 +277,29 @@ export default function MotherDashboardPage() {
             badge={`${data.counts.activeBusinesses} Active Business(es)`}
             actions={
               <>
-                <select
-                  value={months}
-                  onChange={(e) => setMonths(Number(e.target.value))}
-                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700"
-                >
-                  <option value={3}>Last 3 Months</option>
-                  <option value={6}>Last 6 Months</option>
-                  <option value={12}>Last 12 Months</option>
-                </select>
-                <button
+                <AppSelect
+                  value={String(months)}
+                  onValueChange={(v) => setMonths(Number(v))}
+                  triggerClassName="w-40"
+                  options={[
+                    { value: '3', label: 'Last 3 Months' },
+                    { value: '6', label: 'Last 6 Months' },
+                    { value: '12', label: 'Last 12 Months' },
+                  ]}
+                />
+                <Button
                   type="button"
+                  variant="outline"
+                  size="sm"
                   onClick={handleExportLeaderboardCsv}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                 >
-                  <Download className="h-3.5 w-3.5" />
-                  {t.common.exportCsv}
-                </button>
-                <button
+                  <Download className="h-4 w-4" />
+                  <span>{t.common.exportCsv}</span>
+                </Button>
+                <Button
                   type="button"
+                  size="sm"
+                  className="bg-emerald-700 text-white hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500"
                   onClick={async () => {
                     try {
                       await apiDownload(
@@ -292,21 +311,22 @@ export default function MotherDashboardPage() {
                       toast.error(err instanceof Error ? err.message : 'Export failed');
                     }
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
                 >
                   <FileSpreadsheet className="h-4 w-4" />
-                  Portfolio (.xlsx)
-                </button>
-                <Link
-                  href="/mother/businesses/new"
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-700"
-                >
-                  <PlusCircle className="h-4 w-4" />
-                  {t.nav.createBusiness}
-                </Link>
+                  <span>Portfolio (.xlsx)</span>
+                </Button>
+                <Button asChild variant="brand" size="sm">
+                  <Link href="/mother/businesses/new">
+                    <PlusCircle className="h-4 w-4" />
+                    <span>{t.nav.createBusiness}</span>
+                  </Link>
+                </Button>
               </>
             }
           />
+
+          {/* Smart Holding Intelligence: Group Health Score, Insights & Setup Checklist */}
+          <SmartInsightsPanel mode="mother" />
 
           {/* Consolidated Financial KPI Strip */}
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -374,13 +394,13 @@ export default function MotherDashboardPage() {
 
           {/* Interactive Recharts BI Section */}
           <div className="grid gap-6 lg:grid-cols-12">
-            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-8">
+            <div className="rounded-xl border border-border bg-card p-5 shadow-xs lg:col-span-8">
               <div className="mb-3 flex items-center justify-between">
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">
+                  <h3 className="text-base font-bold text-foreground">
                     {t.mother.revenueVsExpensesChart}
                   </h3>
-                  <p className="text-[11px] text-slate-500">
+                  <p className="text-sm text-muted-foreground">
                     Monthly ledger revenue vs. COGS + OpEx + HQ Overhead (BDT)
                   </p>
                 </div>
@@ -389,16 +409,16 @@ export default function MotherDashboardPage() {
                 <ResponsiveContainer width="100%" height="100%">
                   <ComposedChart data={chartSeries} margin={{ top: 10, right: 12, left: 0, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                    <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#64748b' }} />
+                    <XAxis dataKey="label" tick={{ fontSize: 12, fill: '#64748b' }} />
                     <YAxis
-                      tick={{ fontSize: 11, fill: '#64748b' }}
+                      tick={{ fontSize: 12, fill: '#64748b' }}
                       tickFormatter={(v) => `৳${Number(v).toLocaleString('en-IN')}`}
                     />
                     <Tooltip
                       formatter={(val: unknown) => `৳${Number(val || 0).toLocaleString('en-IN')}`}
-                      contentStyle={{ fontSize: '12px', borderRadius: '10px', borderColor: '#e2e8f0' }}
+                      contentStyle={{ fontSize: '13px', borderRadius: '10px', borderColor: '#e2e8f0' }}
                     />
-                    <Legend wrapperStyle={{ fontSize: '11px' }} />
+                    <Legend wrapperStyle={{ fontSize: '12px' }} />
                     <Bar dataKey="revenue" name="Revenue (৳)" fill="#0d9488" radius={[4, 4, 0, 0]} />
                     <Bar dataKey="costs" name="COGS & OpEx (৳)" fill="#f59e0b" radius={[4, 4, 0, 0]} />
                     <Line
@@ -414,15 +434,15 @@ export default function MotherDashboardPage() {
               </div>
             </div>
 
-            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-4">
-              <h3 className="text-sm font-bold text-slate-900">
+            <div className="rounded-xl border border-border bg-card p-5 shadow-xs lg:col-span-4">
+              <h3 className="text-base font-bold text-foreground">
                 {t.mother.businessComparison}
               </h3>
-              <p className="mb-3 text-[11px] text-slate-500">
+              <p className="mb-3 text-sm text-muted-foreground">
                 Revenue &amp; Net Profit contribution by brand
               </p>
               {bizChartData.length === 0 ? (
-                <div className="flex h-64 items-center justify-center text-xs text-slate-400">
+                <div className="flex h-64 items-center justify-center text-sm text-muted-foreground">
                   Create your first business to compare performance
                 </div>
               ) : (
@@ -430,11 +450,11 @@ export default function MotherDashboardPage() {
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={bizChartData} layout="vertical" margin={{ top: 5, right: 16, left: 8, bottom: 5 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                      <XAxis type="number" tick={{ fontSize: 10, fill: '#64748b' }} />
-                      <YAxis dataKey="name" type="category" width={54} tick={{ fontSize: 11, fill: '#0f172a', fontWeight: 700 }} />
+                      <XAxis type="number" tick={{ fontSize: 12, fill: '#64748b' }} />
+                      <YAxis dataKey="name" type="category" width={54} tick={{ fontSize: 12, fill: '#0f172a', fontWeight: 700 }} />
                       <Tooltip
                         formatter={(val: unknown) => `৳${Number(val || 0).toLocaleString('en-IN')}`}
-                        contentStyle={{ fontSize: '12px', borderRadius: '10px' }}
+                        contentStyle={{ fontSize: '13px', borderRadius: '10px' }}
                       />
                       <Bar dataKey="revenue" name="Revenue" fill="#0f172a" radius={[0, 4, 4, 0]} />
                       <Bar dataKey="netProfit" name="Net Profit" fill="#10b981" radius={[0, 4, 4, 0]} />
@@ -449,14 +469,14 @@ export default function MotherDashboardPage() {
           {data.orderFunnel && (
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
               {[
-                { label: 'Raw Online Orders', val: data.orderFunnel.rawOrders, tone: 'text-slate-900' },
-                { label: 'Confirmed', val: data.orderFunnel.confirmedOrders, tone: 'text-blue-700' },
-                { label: 'Delivered', val: data.orderFunnel.deliveredOrders, tone: 'text-teal-700' },
-                { label: 'Returned', val: data.orderFunnel.returnedOrders, tone: 'text-rose-600' },
-                { label: 'Offline POS Sales', val: data.orderFunnel.offlinePosSales, tone: 'text-indigo-700' },
+                { label: 'Raw Online Orders', val: data.orderFunnel.rawOrders, tone: 'text-foreground' },
+                { label: 'Confirmed', val: data.orderFunnel.confirmedOrders, tone: 'text-blue-700 dark:text-blue-400' },
+                { label: 'Delivered', val: data.orderFunnel.deliveredOrders, tone: 'text-teal-700 dark:text-teal-400' },
+                { label: 'Returned', val: data.orderFunnel.returnedOrders, tone: 'text-rose-600 dark:text-rose-400' },
+                { label: 'Offline POS Sales', val: data.orderFunnel.offlinePosSales, tone: 'text-indigo-700 dark:text-indigo-400' },
               ].map((s) => (
-                <div key={s.label} className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-xs">
-                  <p className="text-[11px] font-medium text-slate-500">{s.label}</p>
+                <div key={s.label} className="rounded-xl border border-border bg-card px-4 py-3.5 shadow-xs">
+                  <p className="text-sm font-medium text-muted-foreground">{s.label}</p>
                   <p className={`mt-1 font-mono text-xl font-extrabold tabular-nums ${s.tone}`}>{s.val}</p>
                 </div>
               ))}
@@ -474,26 +494,21 @@ export default function MotherDashboardPage() {
                   Each business maintains isolated stock, couriers, storefront keys, and its own 37-account ledger.
                 </p>
               </div>
-              <div className="flex items-center rounded-lg border border-slate-200 bg-slate-50 p-1 text-xs font-semibold">
-                <button
-                  type="button"
-                  onClick={() => setViewMode('CARDS')}
-                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 ${
-                    viewMode === 'CARDS' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'
-                  }`}
-                >
-                  <LayoutGrid className="h-3.5 w-3.5" /> Cards
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setViewMode('TABLE')}
-                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 ${
-                    viewMode === 'TABLE' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'
-                  }`}
-                >
-                  <List className="h-3.5 w-3.5" /> Leaderboard
-                </button>
-              </div>
+              <Tabs
+                value={viewMode}
+                onValueChange={(v) => setViewMode(v as 'CARDS' | 'TABLE')}
+              >
+                <TabsList>
+                  <TabsTrigger value="CARDS">
+                    <LayoutGrid className="h-4 w-4" />
+                    <span>Cards</span>
+                  </TabsTrigger>
+                  <TabsTrigger value="TABLE">
+                    <List className="h-4 w-4" />
+                    <span>Leaderboard</span>
+                  </TabsTrigger>
+                </TabsList>
+              </Tabs>
             </div>
 
             {data.businesses.length === 0 ? (
@@ -502,13 +517,12 @@ export default function MotherDashboardPage() {
                 title="Your ERP Starts Completely Fresh"
                 description="Create your first business profile (e.g., Khamari Agro, Axvoro BD, Cutnex, or Asfa Food). Biznex automatically provisions its warehouse, 37-account Chart of Accounts, and Website Connector keys."
                 action={
-                  <Link
-                    href="/mother/businesses/new"
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
-                  >
-                    <PlusCircle className="h-4 w-4" />
-                    Launch Business Setup Wizard
-                  </Link>
+                  <Button asChild variant="default" size="sm">
+                    <Link href="/mother/businesses/new">
+                      <PlusCircle className="h-4 w-4" />
+                      <span>Launch Business Setup Wizard</span>
+                    </Link>
+                  </Button>
                 }
               />
             ) : viewMode === 'CARDS' ? (
@@ -519,56 +533,56 @@ export default function MotherDashboardPage() {
                     <Link
                       key={biz.id}
                       href={`/b/${biz.id}`}
-                      className="group rounded-xl border border-slate-200 p-4 transition hover:border-teal-500 hover:shadow-sm"
+                      className="group rounded-xl border border-border bg-card p-5 transition-all duration-150 hover:-translate-y-0.5 hover:border-teal-500 hover:shadow-md"
                     >
                       <div className="flex items-start justify-between">
                         <div>
-                          <span className="inline-block rounded bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-bold text-slate-700">
+                          <Badge variant="secondary" className="font-mono">
                             {biz.invoicePrefix}
-                          </span>
-                          <h3 className="mt-1.5 text-base font-bold text-slate-900 group-hover:text-teal-700">
+                          </Badge>
+                          <h3 className="mt-2 text-base font-bold text-foreground group-hover:text-teal-700 dark:group-hover:text-teal-400">
                             {biz.name}
                           </h3>
-                          <p className="text-xs text-slate-500">
+                          <p className="text-sm text-muted-foreground">
                             {biz.templateKey.replace(/_/g, ' ')}
                           </p>
                         </div>
-                        <ArrowRight className="h-4 w-4 text-slate-400 transition group-hover:translate-x-0.5 group-hover:text-teal-600" />
+                        <ArrowRight className="h-4 w-4 text-muted-foreground transition group-hover:translate-x-0.5 group-hover:text-teal-600" />
                       </div>
-                      <div className="mt-4 grid grid-cols-3 gap-2 border-t border-slate-100 pt-3 text-xs">
+                      <div className="mt-4 grid grid-cols-3 gap-2 border-t border-border pt-3 text-sm">
                         <div>
-                          <span className="text-slate-500">Revenue</span>
-                          <p className="font-mono font-bold text-slate-900 tabular-nums">
+                          <span className="text-xs text-muted-foreground">Revenue</span>
+                          <p className="font-mono font-bold text-foreground tabular-nums">
                             {formatBdt(biz.financials.revenuePoisha)}
                           </p>
                         </div>
                         <div>
-                          <span className="text-slate-500">Net Profit</span>
+                          <span className="text-xs text-muted-foreground">Net Profit</span>
                           <p
                             className={`font-mono font-bold tabular-nums ${
                               BigInt(biz.financials.netProfitPoisha) >= 0n
-                                ? 'text-teal-700'
-                                : 'text-rose-700'
+                                ? 'text-teal-700 dark:text-teal-400'
+                                : 'text-rose-700 dark:text-rose-400'
                             }`}
                           >
                             {formatBdt(biz.financials.netProfitPoisha)}
                           </p>
                         </div>
                         <div>
-                          <span className="text-slate-500">Margin</span>
-                          <p className="font-mono font-bold text-slate-800 tabular-nums">
+                          <span className="text-xs text-muted-foreground">Margin</span>
+                          <p className="font-mono font-bold text-foreground tabular-nums">
                             {biz.financials.profitMarginPct.toFixed(1)}%
                           </p>
                         </div>
                       </div>
-                      <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                      <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                         <span>{biz.counts.websiteConnectors} stores</span>
                         <span>·</span>
                         <span>{biz.counts.memberships} staff</span>
                         {comp && (
                           <>
                             <span>·</span>
-                            <span className="font-semibold text-teal-700">
+                            <span className="font-semibold text-teal-700 dark:text-teal-400">
                               {comp.orderStats.deliveryRatePct}% deliv
                             </span>
                           </>
@@ -580,65 +594,69 @@ export default function MotherDashboardPage() {
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-border bg-muted/50 text-xs uppercase text-muted-foreground">
                     <tr>
-                      <th className="px-3 py-2.5 font-semibold">Business</th>
-                      <th className="px-3 py-2.5 text-right font-semibold">Revenue</th>
-                      <th className="px-3 py-2.5 text-right font-semibold">Net Profit</th>
-                      <th className="px-3 py-2.5 text-right font-semibold">Margin %</th>
-                      <th className="px-3 py-2.5 text-right font-semibold">Deliv / Ret</th>
-                      <th className="px-3 py-2.5 text-right font-semibold">Cash &amp; Bank</th>
-                      <th className="px-3 py-2.5 text-right font-semibold">Pending COD</th>
-                      <th className="px-3 py-2.5 text-right font-semibold">Inventory</th>
-                      <th className="px-3 py-2.5 text-right font-semibold">Open</th>
+                      <th className="px-3 py-3 font-semibold">Business</th>
+                      <th className="px-3 py-3 text-right font-semibold">Revenue</th>
+                      <th className="px-3 py-3 text-right font-semibold">Net Profit</th>
+                      <th className="px-3 py-3 text-right font-semibold">Margin %</th>
+                      <th className="px-3 py-3 text-right font-semibold">Deliv / Ret</th>
+                      <th className="px-3 py-3 text-right font-semibold">Cash &amp; Bank</th>
+                      <th className="px-3 py-3 text-right font-semibold">Pending COD</th>
+                      <th className="px-3 py-3 text-right font-semibold">Inventory</th>
+                      <th className="px-3 py-3 text-right font-semibold">Open</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-border/70">
                     {(analytics?.businessComparison ?? []).map((b) => (
-                      <tr key={b.id} className="hover:bg-slate-50/70">
-                        <td className="px-3 py-2.5">
-                          <span className="mr-1.5 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-bold">
+                      <tr key={b.id} className="hover:bg-muted/30">
+                        <td className="px-3 py-3">
+                          <Badge variant="secondary" className="mr-2 font-mono">
                             {b.invoicePrefix}
-                          </span>
-                          <span className="font-bold text-slate-900">{b.name}</span>
+                          </Badge>
+                          <span className="font-bold text-foreground">{b.name}</span>
                         </td>
-                        <td className="px-3 py-2.5 text-right font-mono font-semibold tabular-nums">
+                        <td className="px-3 py-3 text-right font-mono font-semibold tabular-nums">
                           {formatBdt(b.financials.revenuePoisha)}
                         </td>
                         <td
-                          className={`px-3 py-2.5 text-right font-mono font-bold tabular-nums ${
+                          className={`px-3 py-3 text-right font-mono font-bold tabular-nums ${
                             BigInt(b.financials.netProfitPoisha) >= 0n
-                              ? 'text-teal-700'
-                              : 'text-rose-700'
+                              ? 'text-teal-700 dark:text-teal-400'
+                              : 'text-rose-700 dark:text-rose-400'
                           }`}
                         >
                           {formatBdt(b.financials.netProfitPoisha)}
                         </td>
-                        <td className="px-3 py-2.5 text-right font-mono tabular-nums">
+                        <td className="px-3 py-3 text-right font-mono tabular-nums">
                           {b.financials.profitMarginPct.toFixed(1)}%
                         </td>
-                        <td className="px-3 py-2.5 text-right font-mono">
-                          <span className="text-emerald-700">{b.orderStats.deliveryRatePct}%</span>
+                        <td className="px-3 py-3 text-right font-mono">
+                          <span className="text-emerald-700 dark:text-emerald-400">
+                            {b.orderStats.deliveryRatePct}%
+                          </span>
                           {' / '}
-                          <span className="text-rose-600">{b.orderStats.returnRatePct}%</span>
+                          <span className="text-rose-600 dark:text-rose-400">
+                            {b.orderStats.returnRatePct}%
+                          </span>
                         </td>
-                        <td className="px-3 py-2.5 text-right font-mono tabular-nums">
+                        <td className="px-3 py-3 text-right font-mono tabular-nums">
                           {formatBdt(b.financials.cashBankMfsPoisha)}
                         </td>
-                        <td className="px-3 py-2.5 text-right font-mono text-amber-700 tabular-nums">
+                        <td className="px-3 py-3 text-right font-mono text-amber-700 dark:text-amber-400 tabular-nums">
                           {formatBdt(b.financials.courierReceivablePoisha)}
                         </td>
-                        <td className="px-3 py-2.5 text-right font-mono tabular-nums">
+                        <td className="px-3 py-3 text-right font-mono tabular-nums">
                           {formatBdt(b.financials.inventoryAssetPoisha)}
                         </td>
-                        <td className="px-3 py-2.5 text-right">
-                          <Link
-                            href={`/b/${b.id}`}
-                            className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-slate-800"
-                          >
-                            Open <ArrowRight className="h-3 w-3" />
-                          </Link>
+                        <td className="px-3 py-3 text-right">
+                          <Button asChild variant="default" size="xs">
+                            <Link href={`/b/${b.id}`}>
+                              <span>Open</span>
+                              <ArrowRight className="h-3.5 w-3.5" />
+                            </Link>
+                          </Button>
                         </td>
                       </tr>
                     ))}
@@ -649,56 +667,58 @@ export default function MotherDashboardPage() {
           </div>
 
           {/* Searchable Audit Trail */}
-          <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-sm font-bold text-slate-900">
-                {t.mother.auditTrail}
-              </h2>
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
-                <input
-                  value={auditSearch}
-                  onChange={(e) => setAuditSearch(e.target.value)}
-                  placeholder="Filter action, business, actor..."
-                  className="rounded-lg border border-slate-300 py-1.5 pl-8 pr-3 text-xs"
-                />
+          <Card>
+            <CardContent className="pt-6">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-base font-bold text-foreground">
+                  {t.mother.auditTrail}
+                </h2>
+                <div className="relative w-full max-w-xs">
+                  <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
+                  <Input
+                    value={auditSearch}
+                    onChange={(e) => setAuditSearch(e.target.value)}
+                    placeholder="Filter action, business, actor..."
+                    className="pl-9"
+                  />
+                </div>
               </div>
-            </div>
-            {filteredAudits.length === 0 ? (
-              <p className="text-xs text-slate-500">No audit events match your filter.</p>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-200 text-slate-500">
-                    <tr>
-                      <th className="py-2 pr-4 font-semibold">Action</th>
-                      <th className="py-2 pr-4 font-semibold">Business</th>
-                      <th className="py-2 pr-4 font-semibold">Actor</th>
-                      <th className="py-2 font-semibold">Time</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {filteredAudits.map((log) => (
-                      <tr key={log.id} className="hover:bg-slate-50/60">
-                        <td className="py-2 pr-4 font-mono font-semibold text-slate-800">
-                          {log.action}
-                        </td>
-                        <td className="py-2 pr-4 text-slate-600">
-                          {log.business?.name || 'Mother HQ'}
-                        </td>
-                        <td className="py-2 pr-4 text-slate-600">
-                          {log.actor?.fullName || 'System'}
-                        </td>
-                        <td className="py-2 text-slate-500">
-                          {new Date(log.createdAt).toLocaleString()}
-                        </td>
+              {filteredAudits.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No audit events match your filter.</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead className="border-b border-border text-xs uppercase text-muted-foreground">
+                      <tr>
+                        <th className="py-2.5 pr-4 font-semibold">Action</th>
+                        <th className="py-2.5 pr-4 font-semibold">Business</th>
+                        <th className="py-2.5 pr-4 font-semibold">Actor</th>
+                        <th className="py-2.5 font-semibold">Time</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
+                    </thead>
+                    <tbody className="divide-y divide-border/70">
+                      {filteredAudits.map((log) => (
+                        <tr key={log.id} className="hover:bg-muted/30">
+                          <td className="py-2.5 pr-4 font-mono font-semibold text-foreground">
+                            {log.action}
+                          </td>
+                          <td className="py-2.5 pr-4 text-muted-foreground">
+                            {log.business?.name || 'Mother HQ'}
+                          </td>
+                          <td className="py-2.5 pr-4 text-muted-foreground">
+                            {log.actor?.fullName || 'System'}
+                          </td>
+                          <td className="py-2.5 text-muted-foreground">
+                            {new Date(log.createdAt).toLocaleString()}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </CardContent>
+          </Card>
         </div>
       )}
     </AppShell>

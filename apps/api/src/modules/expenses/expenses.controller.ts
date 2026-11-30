@@ -67,6 +67,15 @@ export class ExpensesController {
     return this.expensesService.getBusinessOverview(user, businessId);
   }
 
+  @Get('insights')
+  @ApiOperation({ summary: 'Smart Business Insights: Health Score, 30d Velocity Reorder Forecast & Onboarding Checklist' })
+  insights(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+  ) {
+    return this.expensesService.getBusinessInsights(user, businessId);
+  }
+
   @Get('analytics')
   @ApiOperation({ summary: 'Business BI Analytics: monthly trend, courier success, source breakdown & top SKUs' })
   analytics(

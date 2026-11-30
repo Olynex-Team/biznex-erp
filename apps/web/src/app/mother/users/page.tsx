@@ -1,10 +1,23 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
-import { UserPlus } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Download, Search, UserPlus } from 'lucide-react';
 import { toast } from 'sonner';
 import { USER_ROLES, UserRole } from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
+import {
+  AppSelect,
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  Input,
+  Label,
+  PageHeader,
+  SlideOver,
+  Switch,
+  exportToCsv,
+} from '@/components/ui';
 import { apiRequest } from '@/lib/api';
 
 interface StaffUser {
@@ -31,6 +44,9 @@ interface BusinessOption {
 export default function UsersManagementPage() {
   const [users, setUsers] = useState<StaffUser[]>([]);
   const [businesses, setBusinesses] = useState<BusinessOption[]>([]);
+  const [search, setSearch] = useState('');
+  const [drawerOpen, setDrawerOpen] = useState(false);
+
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
@@ -57,6 +73,17 @@ export default function UsersManagementPage() {
     load();
   }, []);
 
+  const filteredUsers = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return users;
+    return users.filter(
+      (u) =>
+        u.fullName.toLowerCase().includes(q) ||
+        u.email.toLowerCase().includes(q) ||
+        u.memberships.some((m) => m.business.name.toLowerCase().includes(q)),
+    );
+  }, [users, search]);
+
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
     setSubmitting(true);
@@ -81,6 +108,7 @@ export default function UsersManagementPage() {
       setPhone('');
       setPassword('');
       setIsSuperAdmin(false);
+      setDrawerOpen(false);
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to create staff');
@@ -95,7 +123,11 @@ export default function UsersManagementPage() {
         method: 'PATCH',
         body: { isActive: !user.isActive },
       });
-      toast.success(user.isActive ? 'User deactivated & sessions revoked' : 'User reactivated');
+      toast.success(
+        user.isActive
+          ? 'User deactivated & sessions revoked'
+          : 'User reactivated',
+      );
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Status update failed');
@@ -104,200 +136,226 @@ export default function UsersManagementPage() {
 
   return (
     <AppShell>
-      <div className="grid gap-6 lg:grid-cols-12">
-        <form
-          onSubmit={handleCreate}
-          className="h-fit rounded-xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-4"
-        >
-          <div className="mb-4 flex items-center gap-2">
-            <UserPlus className="h-5 w-5 text-teal-600" />
-            <h2 className="text-sm font-bold text-slate-900">
-              Create Staff Login
-            </h2>
+      <div className="space-y-6">
+        <PageHeader
+          title="Staff & Per-Business Role Matrix"
+          subtitle="Each staff member has one login and accesses only the businesses and permissions assigned here."
+          badge={`${users.filter((u) => u.isActive).length} Active`}
+          actions={
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  exportToCsv(
+                    'biznex-staff-matrix.csv',
+                    ['Name', 'Email', 'Phone', 'Super Admin', 'Status', 'Businesses'],
+                    filteredUsers.map((u) => [
+                      u.fullName,
+                      u.email,
+                      u.phone || '',
+                      u.isSuperAdmin ? 'YES' : 'NO',
+                      u.isActive ? 'ACTIVE' : 'SUSPENDED',
+                      u.memberships
+                        .map((m) => `${m.business.name}:${m.role}`)
+                        .join('; '),
+                    ]),
+                  )
+                }
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>CSV</span>
+              </Button>
+              <Button
+                type="button"
+                variant="brand"
+                size="sm"
+                onClick={() => setDrawerOpen(true)}
+              >
+                <UserPlus className="h-3.5 w-3.5" />
+                <span>Add Staff Login</span>
+              </Button>
+            </>
+          }
+        />
+
+        <Card>
+          <CardContent className="pt-5">
+            <div className="mb-4 max-w-sm">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+                <Input
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Filter by name, email, or business..."
+                  className="pl-8"
+                />
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-border text-xs uppercase text-muted-foreground">
+                  <tr>
+                    <th className="py-3 pr-3 font-semibold">User</th>
+                    <th className="py-3 pr-3 font-semibold">Assigned Access</th>
+                    <th className="py-3 pr-3 font-semibold">Status</th>
+                    <th className="py-3 text-right font-semibold">Control</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/70">
+                  {filteredUsers.map((u) => (
+                    <tr key={u.id} className="hover:bg-muted/30">
+                      <td className="py-3 pr-3">
+                        <p className="font-bold text-foreground">{u.fullName}</p>
+                        <p className="text-muted-foreground">{u.email}</p>
+                      </td>
+                      <td className="py-3 pr-3">
+                        {u.isSuperAdmin ? (
+                          <Badge>SUPER ADMIN (All Businesses)</Badge>
+                        ) : u.memberships.length === 0 ? (
+                          <span className="text-muted-foreground">
+                            No business assigned
+                          </span>
+                        ) : (
+                          <div className="flex flex-wrap gap-1.5">
+                            {u.memberships.map((m) => (
+                              <Badge key={m.id} variant="secondary">
+                                {m.business.name}: {m.role.replace(/_/g, ' ')}
+                              </Badge>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 pr-3">
+                        <Badge variant={u.isActive ? 'success' : 'destructive'}>
+                          {u.isActive ? 'Active' : 'Suspended'}
+                        </Badge>
+                      </td>
+                      <td className="py-3 text-right">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => toggleStatus(u)}
+                        >
+                          {u.isActive ? 'Suspend' : 'Activate'}
+                        </Button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      <SlideOver
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        title="Create Staff Login"
+        subtitle="Provision unified credentials with strict per-business role isolation."
+        width="md"
+      >
+        <form onSubmit={handleCreate} className="space-y-4 text-sm">
+          <div className="space-y-1.5">
+            <Label>Full Name *</Label>
+            <Input
+              required
+              value={fullName}
+              onChange={(e) => setFullName(e.target.value)}
+              placeholder="e.g., Hasan Mahmud"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label>Login Email *</Label>
+            <Input
+              required
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="staff@company.com"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label>Phone</Label>
+            <Input
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="017XXXXXXXX"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label>Initial Password (min 8 chars) *</Label>
+            <Input
+              required
+              type="password"
+              minLength={8}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
           </div>
 
-          <div className="space-y-3">
-            <label className="block">
-              <span className="mb-1 block text-xs font-semibold text-slate-700">
-                Full Name *
-              </span>
-              <input
-                required
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                placeholder="e.g., Hasan Mahmud"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
-              />
-            </label>
-            <label className="block">
-              <span className="mb-1 block text-xs font-semibold text-slate-700">
-                Login Email *
-              </span>
-              <input
-                required
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="staff@company.com"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
-              />
-            </label>
-            <label className="block">
-              <span className="mb-1 block text-xs font-semibold text-slate-700">
-                Phone
-              </span>
-              <input
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="017XXXXXXXX"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
-              />
-            </label>
-            <label className="block">
-              <span className="mb-1 block text-xs font-semibold text-slate-700">
-                Initial Password (min 8 chars) *
-              </span>
-              <input
-                required
-                type="password"
-                minLength={8}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
-              />
-            </label>
+          <div className="flex items-center justify-between rounded-lg border border-border bg-muted/40 p-3.5">
+            <div>
+              <p className="font-bold text-foreground">Grant Super Admin</p>
+              <p className="text-xs text-muted-foreground">
+                Mother Dashboard + All Businesses
+              </p>
+            </div>
+            <Switch
+              checked={isSuperAdmin}
+              onCheckedChange={setIsSuperAdmin}
+            />
+          </div>
 
-            <label className="flex items-center gap-2 pt-1 text-xs font-semibold text-slate-700">
-              <input
-                type="checkbox"
-                checked={isSuperAdmin}
-                onChange={(e) => setIsSuperAdmin(e.target.checked)}
-                className="h-4 w-4 accent-teal-600"
-              />
-              Grant Super Admin (Mother Dashboard + All Businesses)
-            </label>
-
-            {!isSuperAdmin && (
-              <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
-                <label className="block">
-                  <span className="mb-1 block text-xs font-semibold text-slate-700">
-                    Assign Business
-                  </span>
-                  <select
-                    value={assignBusinessId}
-                    onChange={(e) => setAssignBusinessId(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
-                  >
-                    <option value="">Select business...</option>
-                    {businesses.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label className="block">
-                  <span className="mb-1 block text-xs font-semibold text-slate-700">
-                    Role inside Business
-                  </span>
-                  <select
-                    value={assignRole}
-                    onChange={(e) => setAssignRole(e.target.value as UserRole)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
-                  >
-                    {USER_ROLES.filter((r) => r !== 'SUPER_ADMIN').map((role) => (
-                      <option key={role} value={role}>
-                        {role.replace(/_/g, ' ')}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+          {!isSuperAdmin && (
+            <div className="space-y-3 rounded-lg border border-border bg-muted/40 p-3.5">
+              <div className="space-y-1.5">
+                <Label>Assign Business</Label>
+                <AppSelect
+                  value={assignBusinessId}
+                  onValueChange={setAssignBusinessId}
+                  options={[
+                    { value: '', label: 'Select business...' },
+                    ...businesses.map((b) => ({
+                      value: b.id,
+                      label: b.name,
+                    })),
+                  ]}
+                />
               </div>
-            )}
 
-            <button
-              type="submit"
-              disabled={submitting}
-              className="w-full rounded-lg bg-slate-900 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+              <div className="space-y-1.5">
+                <Label>Role inside Business</Label>
+                <AppSelect
+                  value={assignRole}
+                  onValueChange={(v) => setAssignRole(v as UserRole)}
+                  options={USER_ROLES.filter((r) => r !== 'SUPER_ADMIN').map((role) => ({
+                    value: role,
+                    label: role.replace(/_/g, ' '),
+                  }))}
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setDrawerOpen(false)}
             >
+              Cancel
+            </Button>
+            <Button type="submit" variant="brand" disabled={submitting}>
               {submitting ? 'Creating...' : 'Create Staff Account'}
-            </button>
+            </Button>
           </div>
         </form>
-
-        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-8">
-          <h2 className="mb-1 text-base font-bold text-slate-900">
-            Staff & Per-Business Role Matrix
-          </h2>
-          <p className="mb-4 text-xs text-slate-500">
-            Each staff member has one login and sees only the businesses and permissions assigned here.
-          </p>
-
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-200 text-slate-500">
-                <tr>
-                  <th className="py-2 pr-3 font-semibold">User</th>
-                  <th className="py-2 pr-3 font-semibold">Assigned Access</th>
-                  <th className="py-2 pr-3 font-semibold">Status</th>
-                  <th className="py-2 text-right font-semibold">Control</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {users.map((u) => (
-                  <tr key={u.id}>
-                    <td className="py-3 pr-3">
-                      <p className="font-bold text-slate-900">{u.fullName}</p>
-                      <p className="text-slate-500">{u.email}</p>
-                    </td>
-                    <td className="py-3 pr-3">
-                      {u.isSuperAdmin ? (
-                        <span className="rounded bg-slate-900 px-2 py-0.5 text-[11px] font-bold text-white">
-                          SUPER ADMIN (All Businesses)
-                        </span>
-                      ) : u.memberships.length === 0 ? (
-                        <span className="text-slate-400">No business assigned</span>
-                      ) : (
-                        <div className="flex flex-wrap gap-1.5">
-                          {u.memberships.map((m) => (
-                            <span
-                              key={m.id}
-                              className="rounded bg-teal-50 px-2 py-0.5 text-[11px] font-medium text-teal-800"
-                            >
-                              {m.business.name}: {m.role.replace(/_/g, ' ')}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </td>
-                    <td className="py-3 pr-3">
-                      <span
-                        className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
-                          u.isActive
-                            ? 'bg-emerald-50 text-emerald-700'
-                            : 'bg-rose-50 text-rose-700'
-                        }`}
-                      >
-                        {u.isActive ? 'Active' : 'Suspended'}
-                      </span>
-                    </td>
-                    <td className="py-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => toggleStatus(u)}
-                        className="rounded border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
-                      >
-                        {u.isActive ? 'Suspend' : 'Activate'}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </div>
+      </SlideOver>
     </AppShell>
   );
 }

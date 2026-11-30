@@ -16,11 +16,11 @@ export function EmptyState({
   action,
 }: EmptyStateProps) {
   return (
-    <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/80 p-10 text-center">
-      {Icon && <Icon className="mx-auto mb-3 h-10 w-10 text-slate-400" />}
-      <h3 className="text-sm font-bold text-slate-900">{title}</h3>
+    <div className="rounded-xl border border-dashed border-border bg-muted/40 p-10 text-center">
+      {Icon && <Icon className="mx-auto mb-3 h-10 w-10 text-muted-foreground" />}
+      <h3 className="text-base font-bold text-foreground">{title}</h3>
       {description && (
-        <p className="mx-auto mt-1 max-w-md text-xs text-slate-500">
+        <p className="mx-auto mt-1.5 max-w-md text-sm text-muted-foreground">
           {description}
         </p>
       )}

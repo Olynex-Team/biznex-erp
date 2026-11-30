@@ -3,19 +3,24 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
+import { useTheme } from 'next-themes';
 import {
   Building2,
   Calculator,
-  ChevronDown,
+  Check,
+  ChevronsUpDown,
   ChevronRight,
   LayoutDashboard,
   LogOut,
   Menu,
+  Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  Plus,
   PlusCircle,
   Search,
   ShieldAlert,
+  Sun,
   Users,
   X,
   BookOpen,
@@ -36,10 +41,27 @@ import {
   UserCheck,
   TrendingUp,
   Languages,
+  Keyboard,
 } from 'lucide-react';
 import type { BusinessFeatureFlags } from '@biznex/shared';
 import { apiRequest, clearStoredTokens, getStoredTokens } from '@/lib/api';
 import { useLocale } from '@/i18n/LocaleProvider';
+import {
+  Avatar,
+  AvatarFallback,
+  Badge,
+  Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+  Modal,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui';
 import { CommandPalette } from './CommandPalette';
 import { NotificationBell } from './NotificationBell';
 
@@ -80,14 +102,18 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
   const router = useRouter();
   const pathname = usePathname();
   const { locale, toggleLocale, t } = useLocale();
+  const { resolvedTheme, setTheme } = useTheme();
 
+  const [mounted, setMounted] = useState(false);
   const [user, setUser] = useState<SessionUser | null>(null);
   const [loading, setLoading] = useState(true);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   useEffect(() => {
+    setMounted(true);
     try {
       setCollapsed(window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1');
     } catch {
@@ -100,6 +126,16 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+      } else if (
+        e.key === '?' &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !(e.target instanceof HTMLInputElement) &&
+        !(e.target instanceof HTMLTextAreaElement) &&
+        !(e.target instanceof HTMLSelectElement)
+      ) {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -147,9 +183,10 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
     router.replace('/login');
   }
 
-  const activeBusiness = activeBusinessId && user
-    ? user.businesses.find((b) => b.id === activeBusinessId)
-    : undefined;
+  const activeBusiness =
+    activeBusinessId && user
+      ? user.businesses.find((b) => b.id === activeBusinessId)
+      : undefined;
   const flags = activeBusiness?.featureFlags;
 
   const motherLinks = useMemo(
@@ -209,6 +246,28 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
     ].filter((g) => g.items.length > 0);
   }, [activeBusiness, flags, t]);
 
+  const quickActions = useMemo(() => {
+    if (!activeBusiness) {
+      return [
+        { label: 'Create Fresh Business Workspace', href: '/mother/businesses/new', badge: 'Mother' },
+        { label: 'Record Mother HQ Expense', href: '/mother/hq-expenses', badge: 'HQ' },
+        { label: 'Add Phone to Fraud Blacklist', href: '/mother/fraud', badge: 'Risk' },
+        { label: 'Invite Staff Member', href: '/mother/users', badge: 'RBAC' },
+      ];
+    }
+    const id = activeBusiness.id;
+    return [
+      { label: 'New Order (Smart WhatsApp Paste)', href: `/b/${id}/orders?new=1`, badge: 'Orders', enabled: true },
+      { label: 'Open Quick POS Counter', href: `/b/${id}/pos`, badge: 'POS', enabled: Boolean(flags?.offlinePos) },
+      { label: 'Create Purchase Order', href: `/b/${id}/procurement?newPo=1`, badge: 'PO', enabled: true },
+      { label: 'Add Catalog Product / SKU', href: `/b/${id}/catalog`, badge: 'Catalog', enabled: true },
+      { label: 'Receive Opening / Warehouse Stock', href: `/b/${id}/inventory`, badge: 'Stock', enabled: true },
+      { label: 'Record Business Expense', href: `/b/${id}/expenses`, badge: 'Ledger', enabled: true },
+      { label: 'Log Manual Ad Spend', href: `/b/${id}/marketing`, badge: 'Ads', enabled: true },
+      { label: 'Create MTO Fabrication Job', href: `/b/${id}/mto`, badge: 'MTO', enabled: Boolean(flags?.mtoJobs) },
+    ].filter((a) => a.enabled);
+  }, [activeBusiness, flags]);
+
   const paletteShortcuts = useMemo(() => {
     if (!activeBusiness) {
       return [
@@ -235,9 +294,19 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
     return t.workspaceNav.overview;
   }, [activeBusiness, motherLinks, businessNavGroups, pathname, t]);
 
+  const initials = useMemo(() => {
+    if (!user?.fullName) return 'BZ';
+    return user.fullName
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((s) => s[0]?.toUpperCase() ?? '')
+      .join('');
+  }, [user]);
+
   if (loading || !user) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-slate-500">
+      <div className="flex min-h-screen items-center justify-center bg-background text-muted-foreground">
         <div className="text-center">
           <div className="mx-auto mb-3 h-8 w-8 animate-spin rounded-full border-2 border-teal-600 border-t-transparent" />
           <p className="text-sm font-medium">Loading Biznex ERP Workspace...</p>
@@ -247,89 +316,141 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
   }
 
   const renderSidebar = (isCompact: boolean) => (
-    <div className="flex h-full flex-col bg-slate-950 text-slate-100">
-      <div className={`flex items-center border-b border-slate-800 ${isCompact ? 'justify-center px-2 py-4' : 'justify-between px-4 py-4'}`}>
-        <Link href="/mother" className="flex items-center gap-2.5 min-w-0">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-teal-500 font-extrabold text-slate-950">
+    <div className="flex h-full w-full flex-col bg-slate-950 text-slate-100">
+      <div
+        className={`flex shrink-0 items-center border-b border-slate-800/80 ${
+          isCompact ? 'justify-center px-2 py-4' : 'justify-between px-4 py-4'
+        }`}
+      >
+        <Link href="/mother" className="flex min-w-0 items-center gap-2.5">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-teal-400 to-teal-600 text-base font-extrabold text-slate-950 shadow-sm">
             B
           </div>
           {!isCompact && (
             <div className="min-w-0">
-              <p className="truncate text-sm font-bold tracking-tight text-white">
+              <p className="truncate text-base font-bold tracking-tight text-white">
                 {t.brand.name}
               </p>
-              <p className="truncate text-[11px] text-slate-400">
+              <p className="truncate text-xs text-slate-400">
                 {user.organization.name}
               </p>
             </div>
           )}
         </Link>
         {!isCompact && (
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon-sm"
             onClick={() => setMobileOpen(false)}
-            className="rounded p-1 text-slate-400 hover:bg-slate-800 lg:hidden"
+            className="text-slate-400 hover:bg-slate-800 hover:text-white lg:hidden"
           >
             <X className="h-5 w-5" />
-          </button>
+          </Button>
         )}
       </div>
 
-      {/* Business Switcher */}
+      {/* Radix DropdownMenu Business Switcher */}
       {!isCompact && (
-        <div className="border-b border-slate-800 p-3">
-          <label className="mb-1.5 block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+        <div className="shrink-0 border-b border-slate-800/80 p-3">
+          <p className="mb-1.5 text-xs font-bold uppercase tracking-wider text-slate-400">
             Workspace Switcher
-          </label>
-          <div className="relative">
-            <select
-              value={activeBusinessId || '__MOTHER__'}
-              onChange={(e) => {
-                const val = e.target.value;
-                setMobileOpen(false);
-                if (val === '__MOTHER__') router.push('/mother');
-                else router.push(`/b/${val}`);
-              }}
-              className="w-full appearance-none rounded-lg border border-slate-700 bg-slate-900 py-2 pl-3 pr-8 text-xs font-semibold text-white focus:border-teal-500 focus:outline-none"
-            >
+          </p>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full justify-between border-slate-700/80 bg-slate-900/90 px-3 text-left text-sm font-semibold text-white hover:border-teal-500/70 hover:bg-slate-900 hover:text-white"
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <Building2 className="h-4 w-4 shrink-0 text-teal-400" />
+                  <span className="truncate">
+                    {activeBusiness
+                      ? `${activeBusiness.name} (${activeBusiness.invoicePrefix})`
+                      : 'Mother Dashboard (All)'}
+                  </span>
+                </span>
+                <ChevronsUpDown className="h-4 w-4 shrink-0 text-slate-400" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent className="w-64" align="start">
+              <DropdownMenuLabel>{user.organization.name}</DropdownMenuLabel>
+              <DropdownMenuSeparator />
               {user.isSuperAdmin && (
-                <option value="__MOTHER__">Mother Dashboard (All)</option>
+                <DropdownMenuItem
+                  onClick={() => {
+                    setMobileOpen(false);
+                    router.push('/mother');
+                  }}
+                >
+                  <LayoutDashboard className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+                  <span className="flex-1">Mother Dashboard (All)</span>
+                  {!activeBusinessId && <Check className="h-4 w-4 text-teal-600" />}
+                </DropdownMenuItem>
               )}
+              {user.businesses.length > 0 && <DropdownMenuSeparator />}
               {user.businesses.map((biz) => (
-                <option key={biz.id} value={biz.id}>
-                  {biz.name} ({biz.invoicePrefix})
-                </option>
+                <DropdownMenuItem
+                  key={biz.id}
+                  onClick={() => {
+                    setMobileOpen(false);
+                    router.push(`/b/${biz.id}`);
+                  }}
+                >
+                  <Building2 className="h-4 w-4 text-muted-foreground" />
+                  <span className="flex-1 truncate">{biz.name}</span>
+                  <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">
+                    {biz.invoicePrefix}
+                  </span>
+                  {biz.id === activeBusinessId && (
+                    <Check className="h-4 w-4 text-teal-600" />
+                  )}
+                </DropdownMenuItem>
               ))}
-            </select>
-            <ChevronDown className="pointer-events-none absolute right-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
-          </div>
+              {user.isSuperAdmin && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    onClick={() => {
+                      setMobileOpen(false);
+                      router.push('/mother/businesses/new');
+                    }}
+                    className="text-teal-700 dark:text-teal-400"
+                  >
+                    <PlusCircle className="h-4 w-4" />
+                    <span>Launch New Business</span>
+                  </DropdownMenuItem>
+                </>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       )}
 
       {/* Navigation */}
-      <nav className="flex-1 space-y-3 overflow-y-auto p-2.5">
+      <nav className="min-h-0 flex-1 space-y-3.5 overflow-y-auto overscroll-contain p-3">
         {!activeBusiness ? (
           <>
             {!isCompact && (
-              <p className="px-2 pt-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              <p className="px-2 pt-1 text-xs font-bold uppercase tracking-wider text-slate-400">
                 Mother Command
               </p>
             )}
-            <div className="space-y-0.5">
+            <div className="space-y-1">
               {motherLinks.map((item) => {
                 const Icon = item.icon;
                 const active = pathname === item.href;
-                return (
+                const linkNode = (
                   <Link
                     key={item.href}
                     href={item.href}
-                    title={isCompact ? item.label : undefined}
                     onClick={() => setMobileOpen(false)}
-                    className={`flex items-center rounded-lg py-2 text-xs font-medium transition ${
+                    className={`flex items-center rounded-lg py-2.5 text-sm font-medium transition ${
                       isCompact ? 'justify-center px-2' : 'gap-2.5 px-3'
                     } ${
                       active
-                        ? 'bg-teal-600 text-white'
+                        ? 'bg-teal-600 text-white shadow-xs'
                         : 'text-slate-300 hover:bg-slate-900 hover:text-white'
                     }`}
                   >
@@ -337,27 +458,36 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
                     {!isCompact && <span className="truncate">{item.label}</span>}
                   </Link>
                 );
+
+                return isCompact ? (
+                  <Tooltip key={item.href}>
+                    <TooltipTrigger asChild>{linkNode}</TooltipTrigger>
+                    <TooltipContent side="right">{item.label}</TooltipContent>
+                  </Tooltip>
+                ) : (
+                  linkNode
+                );
               })}
             </div>
 
             {!isCompact && user.businesses.length > 0 && (
               <div className="pt-3">
-                <p className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                <p className="px-2 pb-1.5 text-xs font-bold uppercase tracking-wider text-slate-400">
                   Workspaces ({user.businesses.length})
                 </p>
-                <div className="space-y-0.5">
+                <div className="space-y-1">
                   {user.businesses.map((biz) => (
                     <Link
                       key={biz.id}
                       href={`/b/${biz.id}`}
                       onClick={() => setMobileOpen(false)}
-                      className="flex items-center justify-between rounded-lg px-3 py-2 text-xs text-slate-300 transition hover:bg-slate-900 hover:text-white"
+                      className="flex items-center justify-between rounded-lg px-3 py-2 text-sm text-slate-300 transition hover:bg-slate-900 hover:text-white"
                     >
                       <span className="flex min-w-0 items-center gap-2">
                         <Building2 className="h-4 w-4 shrink-0 text-teal-400" />
                         <span className="truncate">{biz.name}</span>
                       </span>
-                      <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                      <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-xs text-slate-300">
                         {biz.invoicePrefix}
                       </span>
                     </Link>
@@ -370,19 +500,19 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
           <>
             {!isCompact && (
               <div className="flex items-center justify-between px-2">
-                <p className="truncate text-[11px] font-bold uppercase tracking-wider text-teal-400">
+                <p className="truncate text-xs font-bold uppercase tracking-wider text-teal-400">
                   {activeBusiness.name}
                 </p>
-                <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                <span className="rounded bg-slate-800 px-2 py-0.5 text-xs text-slate-300">
                   {activeBusiness.role}
                 </span>
               </div>
             )}
 
             {businessNavGroups.map((group) => (
-              <div key={group.title} className="space-y-0.5">
+              <div key={group.title} className="space-y-1">
                 {!isCompact && (
-                  <p className="px-2 pb-0.5 pt-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  <p className="px-2 pb-0.5 pt-1.5 text-xs font-bold uppercase tracking-wider text-slate-400">
                     {group.title}
                   </p>
                 )}
@@ -390,17 +520,16 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
                   const Icon = item.icon;
                   const isTabQuery = item.href.includes('?');
                   const active = !isTabQuery && pathname === item.href;
-                  return (
+                  const linkNode = (
                     <Link
                       key={item.href + item.label}
                       href={item.href}
-                      title={isCompact ? item.label : undefined}
                       onClick={() => setMobileOpen(false)}
-                      className={`flex items-center rounded-lg py-2 text-xs font-medium transition ${
+                      className={`flex items-center rounded-lg py-2 text-sm font-medium transition ${
                         isCompact ? 'justify-center px-2' : 'gap-2.5 px-3'
                       } ${
                         active
-                          ? 'bg-teal-600 text-white'
+                          ? 'bg-teal-600 text-white shadow-xs'
                           : 'text-slate-300 hover:bg-slate-900 hover:text-white'
                       }`}
                     >
@@ -412,6 +541,15 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
                       {!isCompact && <span className="truncate">{item.label}</span>}
                     </Link>
                   );
+
+                  return isCompact ? (
+                    <Tooltip key={item.href + item.label}>
+                      <TooltipTrigger asChild>{linkNode}</TooltipTrigger>
+                      <TooltipContent side="right">{item.label}</TooltipContent>
+                    </Tooltip>
+                  ) : (
+                    linkNode
+                  );
                 })}
               </div>
             ))}
@@ -421,11 +559,11 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
                 <Link
                   href="/mother"
                   title={isCompact ? t.nav.motherDashboard : undefined}
-                  className={`flex items-center rounded-lg border border-slate-800 py-2 text-xs font-medium text-slate-300 hover:bg-slate-900 ${
+                  className={`flex items-center rounded-lg border border-slate-800 py-2.5 text-sm font-medium text-slate-300 hover:bg-slate-900 ${
                     isCompact ? 'justify-center px-2' : 'gap-2 px-3'
                   }`}
                 >
-                  <LayoutDashboard className="h-3.5 w-3.5 shrink-0 text-teal-400" />
+                  <LayoutDashboard className="h-4 w-4 shrink-0 text-teal-400" />
                   {!isCompact && <span>{t.nav.motherDashboard}</span>}
                 </Link>
               </div>
@@ -435,35 +573,36 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
       </nav>
 
       {/* User footer */}
-      <div className="border-t border-slate-800 p-3">
+      <div className="shrink-0 border-t border-slate-800/80 p-3">
         {!isCompact && (
-          <div className="mb-2 px-1">
-            <p className="truncate text-xs font-semibold text-white">
+          <div className="mb-2.5 px-1">
+            <p className="truncate text-sm font-semibold text-white">
               {user.fullName}
             </p>
-            <p className="truncate text-[11px] text-slate-400">{user.email}</p>
+            <p className="truncate text-xs text-slate-400">{user.email}</p>
           </div>
         )}
-        <button
+        <Button
           type="button"
+          variant="ghost"
           onClick={handleLogout}
           title={isCompact ? t.nav.signOut : undefined}
-          className={`flex w-full items-center rounded-lg py-2 text-xs text-rose-300 transition hover:bg-rose-950/50 ${
-            isCompact ? 'justify-center px-2' : 'gap-2 px-2.5'
+          className={`w-full text-rose-300 hover:bg-rose-950/50 hover:text-rose-200 ${
+            isCompact ? 'justify-center px-2' : 'justify-start gap-2 px-3'
           }`}
         >
           <LogOut className="h-4 w-4 shrink-0" />
           {!isCompact && <span>{t.nav.signOut}</span>}
-        </button>
+        </Button>
       </div>
     </div>
   );
 
   return (
-    <div className="flex min-h-screen bg-slate-50">
+    <div className="flex min-h-screen bg-background text-foreground">
       <aside
-        className={`hidden shrink-0 transition-all duration-200 print:hidden lg:block ${
-          collapsed ? 'w-[72px]' : 'w-64'
+        className={`hidden shrink-0 transition-all duration-200 print:hidden lg:sticky lg:top-0 lg:flex lg:h-screen lg:flex-col lg:self-start lg:overflow-hidden ${
+          collapsed ? 'w-[76px]' : 'w-[272px]'
         }`}
       >
         {renderSidebar(collapsed)}
@@ -471,7 +610,9 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
 
       {mobileOpen && (
         <div className="fixed inset-0 z-50 flex print:hidden lg:hidden">
-          <div className="w-72 shrink-0">{renderSidebar(false)}</div>
+          <div className="h-full w-72 shrink-0 animate-in slide-in-from-left duration-200">
+            {renderSidebar(false)}
+          </div>
           <div
             className="flex-1 bg-slate-950/60"
             onClick={() => setMobileOpen(false)}
@@ -480,19 +621,23 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
       )}
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex items-center justify-between gap-3 border-b border-slate-200 bg-white/95 px-4 py-2.5 backdrop-blur print:hidden lg:px-8">
+        <header className="sticky top-0 z-30 flex items-center justify-between gap-3 border-b border-border bg-card/90 px-4 py-3 backdrop-blur-md print:hidden lg:px-7">
           <div className="flex min-w-0 items-center gap-2.5">
-            <button
+            <Button
               type="button"
+              variant="outline"
+              size="icon-sm"
               onClick={() => setMobileOpen(true)}
-              className="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-100 lg:hidden"
+              className="lg:hidden"
             >
-              <Menu className="h-5 w-5" />
-            </button>
-            <button
+              <Menu className="h-4 w-4" />
+            </Button>
+            <Button
               type="button"
+              variant="outline"
+              size="icon-sm"
               onClick={toggleCollapsed}
-              className="hidden rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-100 lg:inline-flex"
+              className="hidden lg:inline-flex"
               title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             >
               {collapsed ? (
@@ -500,90 +645,201 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
               ) : (
                 <PanelLeftClose className="h-4 w-4" />
               )}
-            </button>
+            </Button>
 
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-400">
-                <Link href="/mother" className="truncate hover:text-slate-700">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                <Link href="/mother" className="truncate hover:text-foreground">
                   {user.organization.name}
                 </Link>
                 {activeBusiness && (
                   <>
-                    <ChevronRight className="h-3 w-3 shrink-0" />
+                    <ChevronRight className="h-3.5 w-3.5 shrink-0" />
                     <Link
                       href={`/b/${activeBusiness.id}`}
-                      className="truncate font-semibold text-teal-700 hover:underline"
+                      className="truncate font-semibold text-teal-700 hover:underline dark:text-teal-400"
                     >
                       {activeBusiness.name}
                     </Link>
                   </>
                 )}
-                <ChevronRight className="h-3 w-3 shrink-0" />
-                <span className="truncate font-semibold text-slate-700">
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate font-semibold text-foreground/85">
                   {currentPageLabel}
                 </span>
               </div>
-              <h1 className="truncate text-sm font-extrabold text-slate-900">
+              <h1 className="truncate text-base font-extrabold text-foreground">
                 {activeBusiness ? activeBusiness.name : t.mother.title}
               </h1>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2">
             {/* Ctrl+K Search Trigger */}
-            <button
+            <Button
               type="button"
+              variant="outline"
+              size="sm"
               onClick={() => setPaletteOpen(true)}
-              className="hidden items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-500 transition hover:border-slate-300 hover:bg-white sm:inline-flex"
+              className="hidden gap-2.5 bg-muted/50 text-muted-foreground hover:border-teal-500/50 hover:bg-card sm:inline-flex"
             >
-              <Search className="h-3.5 w-3.5" />
+              <Search className="h-4 w-4" />
               <span>{t.common.quickSearchShortcut}</span>
-              <kbd className="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-600 ring-1 ring-slate-200">
+              <kbd className="rounded border border-border bg-background px-1.5 py-0.5 font-mono text-xs font-bold text-foreground/80">
                 Ctrl+K
               </kbd>
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
+              variant="outline"
+              size="icon-sm"
               onClick={() => setPaletteOpen(true)}
-              className="rounded-lg border border-slate-200 bg-white p-2 text-slate-600 hover:bg-slate-100 sm:hidden"
+              className="sm:hidden"
               title="Search (Ctrl+K)"
             >
               <Search className="h-4 w-4" />
-            </button>
+            </Button>
+
+            {/* + Quick Create Launcher */}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button type="button" variant="brand" size="sm">
+                  <Plus className="h-4 w-4" />
+                  <span className="hidden md:inline">Quick Create</span>
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-72">
+                <DropdownMenuLabel>
+                  {activeBusiness ? `${activeBusiness.name} Actions` : 'Mother HQ Actions'}
+                </DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                {quickActions.map((qa) => (
+                  <DropdownMenuItem
+                    key={qa.href + qa.label}
+                    onClick={() => router.push(qa.href)}
+                  >
+                    <PlusCircle className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+                    <span className="flex-1 truncate">{qa.label}</span>
+                    {qa.badge && (
+                      <Badge variant="secondary">{qa.badge}</Badge>
+                    )}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
 
             {/* Live Action Notifications */}
             {activeBusiness && <NotificationBell businessId={activeBusiness.id} />}
 
             {/* EN / বাংলা Switch */}
-            <button
-              type="button"
-              onClick={toggleLocale}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-slate-100"
-              title="Switch UI Language (English / বাংলা)"
-            >
-              <Languages className="h-3.5 w-3.5 text-teal-600" />
-              <span>{locale === 'en' ? 'EN' : 'বাং'}</span>
-            </button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={toggleLocale}
+                  className="px-3 font-bold"
+                >
+                  <Languages className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+                  <span>{locale === 'en' ? 'EN' : 'বাং'}</span>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>Switch Language (English / বাংলা)</TooltipContent>
+            </Tooltip>
 
-            {activeBusiness && flags?.offlinePos && (
-              <Link
-                href={`/b/${activeBusiness.id}/pos`}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-teal-700"
-              >
-                <Store className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Quick POS</span>
-              </Link>
-            )}
+            {/* Dark / Light Theme Toggle */}
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon-sm"
+                  onClick={() =>
+                    setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')
+                  }
+                  aria-label="Toggle color theme"
+                >
+                  {mounted && resolvedTheme === 'dark' ? (
+                    <Sun className="h-4 w-4 text-amber-400" />
+                  ) : (
+                    <Moon className="h-4 w-4 text-slate-600" />
+                  )}
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>
+                {mounted && resolvedTheme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+              </TooltipContent>
+            </Tooltip>
 
-            {user.isSuperAdmin && !activeBusiness && (
-              <Link
-                href="/mother/businesses/new"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-800"
-              >
-                <PlusCircle className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">{t.nav.createBusiness}</span>
-              </Link>
-            )}
+            {/* Keyboard Shortcuts (?) */}
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon-sm"
+                  onClick={() => setShortcutsOpen(true)}
+                  className="hidden sm:inline-flex"
+                  aria-label="Keyboard shortcuts"
+                >
+                  <Keyboard className="h-4 w-4" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>Keyboard Shortcuts (?)</TooltipContent>
+            </Tooltip>
+
+            {/* User Profile Avatar Menu */}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="h-9 w-9 rounded-full p-0"
+                  aria-label="Account menu"
+                >
+                  <Avatar className="h-9 w-9">
+                    <AvatarFallback>{initials}</AvatarFallback>
+                  </Avatar>
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-60">
+                <DropdownMenuLabel>
+                  <div className="space-y-0.5 normal-case tracking-normal">
+                    <p className="text-sm font-bold text-foreground">{user.fullName}</p>
+                    <p className="truncate text-xs font-normal text-muted-foreground">
+                      {user.email}
+                    </p>
+                  </div>
+                </DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                {user.isSuperAdmin && (
+                  <DropdownMenuItem onClick={() => router.push('/mother')}>
+                    <LayoutDashboard className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+                    <span>Mother Holding Dashboard</span>
+                  </DropdownMenuItem>
+                )}
+                {user.isSuperAdmin && (
+                  <DropdownMenuItem onClick={() => router.push('/mother/billing')}>
+                    <CreditCard className="h-4 w-4 text-muted-foreground" />
+                    <span>Billing &amp; Sessions</span>
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuItem onClick={() => setShortcutsOpen(true)}>
+                  <Keyboard className="h-4 w-4 text-muted-foreground" />
+                  <span>Keyboard Shortcuts (?)</span>
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onClick={handleLogout}
+                  className="text-rose-600 focus:text-rose-600 dark:text-rose-400"
+                >
+                  <LogOut className="h-4 w-4" />
+                  <span>{t.nav.signOut}</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         </header>
 
@@ -595,7 +851,36 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
         onClose={() => setPaletteOpen(false)}
         activeBusinessId={activeBusinessId}
         shortcuts={paletteShortcuts}
+        quickActions={quickActions}
       />
+
+      <Modal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+        title="Keyboard & Operator Shortcuts"
+        subtitle="Navigate faster across Orders, Quick POS, Inventory & Mother Command."
+        size="md"
+      >
+        <div className="space-y-2.5 text-sm">
+          {[
+            ['Ctrl + K / Cmd + K', 'Open Global Command Palette (search Orders, SKUs, Partners)'],
+            ['?', 'Open this Keyboard Shortcuts cheatsheet'],
+            ['Esc', 'Close active drawer, modal, or command palette'],
+            ['Smart Paste (Orders)', 'Paste any Bangla/English WhatsApp message to auto-fill customer, phone, address, zone & SKU'],
+            ['Barcode Focus (POS)', 'Scan any EAN/SKU barcode directly inside Quick POS to add items cleanly'],
+          ].map(([key, desc]) => (
+            <div
+              key={key}
+              className="flex items-center justify-between gap-4 rounded-lg border border-border bg-muted/40 px-3.5 py-2.5"
+            >
+              <span className="text-foreground/90">{desc}</span>
+              <kbd className="shrink-0 rounded border border-border bg-background px-2 py-1 font-mono text-xs font-bold text-foreground">
+                {key}
+              </kbd>
+            </div>
+          ))}
+        </div>
+      </Modal>
     </div>
   );
 }

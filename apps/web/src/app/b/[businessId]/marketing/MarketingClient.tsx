@@ -16,10 +16,18 @@ import { toast } from 'sonner';
 import { formatBdt, poishaToBdt } from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
 import {
+  AppSelect,
+  Badge,
+  Button,
   ConfirmDialog,
+  Input,
   KpiCard,
+  Label,
   PageHeader,
   SlideOver,
+  Tabs,
+  TabsList,
+  TabsTrigger,
   exportToCsv,
 } from '@/components/ui';
 import { apiRequest } from '@/lib/api';
@@ -177,8 +185,9 @@ export function MarketingClient({ businessId }: { businessId: string }) {
           subtitle="Manual BDT & USD × Bank Dollar Rate ad spend attribution without fragile Meta tokens"
           actions={
             <>
-              <button
+              <Button
                 type="button"
+                variant="outline"
                 onClick={() =>
                   exportToCsv(
                     'ad-spend-log.csv',
@@ -194,17 +203,12 @@ export function MarketingClient({ businessId }: { businessId: string }) {
                     ]),
                   )
                 }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                <Download className="h-3.5 w-3.5" /> CSV
-              </button>
-              <button
-                type="button"
-                onClick={() => setDrawerOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-700"
-              >
+                <Download className="h-4 w-4" /> CSV
+              </Button>
+              <Button type="button" variant="brand" onClick={() => setDrawerOpen(true)}>
                 <PlusCircle className="h-4 w-4" /> Log Ad Spend
-              </button>
+              </Button>
             </>
           }
         />
@@ -238,18 +242,21 @@ export function MarketingClient({ businessId }: { businessId: string }) {
         )}
 
         {productChartData.length > 0 && (
-          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-            <h3 className="mb-3 text-sm font-bold text-slate-900">
+          <div className="rounded-xl border border-border bg-card p-5 shadow-xs">
+            <h3 className="mb-3 text-base font-bold text-foreground">
               Product Ad Spend vs. Delivered Revenue &amp; Contribution (BDT)
             </h3>
             <div className="h-64 w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={productChartData}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                  <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#64748b' }} />
-                  <YAxis tick={{ fontSize: 11, fill: '#64748b' }} />
-                  <Tooltip formatter={(v: unknown) => `৳${Number(v || 0).toLocaleString('en-IN')}`} />
-                  <Legend wrapperStyle={{ fontSize: '11px' }} />
+                  <XAxis dataKey="name" tick={{ fontSize: 12, fill: '#64748b' }} />
+                  <YAxis tick={{ fontSize: 12, fill: '#64748b' }} />
+                  <Tooltip
+                    formatter={(v: unknown) => `৳${Number(v || 0).toLocaleString('en-IN')}`}
+                    contentStyle={{ fontSize: '13px', borderRadius: '10px' }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: '12px' }} />
                   <Bar dataKey="revenue" name="Delivered Revenue" fill="#0d9488" radius={[4, 4, 0, 0]} />
                   <Bar dataKey="adSpend" name="Ad Spend" fill="#f59e0b" radius={[4, 4, 0, 0]} />
                   <Bar dataKey="contribution" name="Net Contribution" fill="#0f172a" radius={[4, 4, 0, 0]} />
@@ -260,33 +267,35 @@ export function MarketingClient({ businessId }: { businessId: string }) {
         )}
 
         {analytics && analytics.byProduct.length > 0 && (
-          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-            <h3 className="mb-3 text-sm font-bold text-slate-900">
+          <div className="rounded-xl border border-border bg-card p-5 shadow-xs">
+            <h3 className="mb-3 text-base font-bold text-foreground">
               Product-Wise Ad Spend vs. Delivered Contribution
             </h3>
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-slate-200 text-slate-500">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-border text-xs uppercase text-muted-foreground">
                   <tr>
-                    <th className="py-2 pr-3">Product</th>
-                    <th className="py-2 pr-3 text-right">Units</th>
-                    <th className="py-2 pr-3 text-right">Revenue</th>
-                    <th className="py-2 pr-3 text-right">COGS</th>
-                    <th className="py-2 pr-3 text-right">Ad Spend</th>
-                    <th className="py-2 pr-3 text-right">ROAS</th>
-                    <th className="py-2 text-right">Net Contrib.</th>
+                    <th className="py-2.5 pr-3">Product</th>
+                    <th className="py-2.5 pr-3 text-right">Units</th>
+                    <th className="py-2.5 pr-3 text-right">Revenue</th>
+                    <th className="py-2.5 pr-3 text-right">COGS</th>
+                    <th className="py-2.5 pr-3 text-right">Ad Spend</th>
+                    <th className="py-2.5 pr-3 text-right">ROAS</th>
+                    <th className="py-2.5 text-right">Net Contrib.</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 font-mono">
+                <tbody className="divide-y divide-border/70 font-mono">
                   {analytics.byProduct.map((p) => (
                     <tr key={p.productId}>
-                      <td className="py-2 pr-3 font-sans font-bold text-slate-900">{p.productName}</td>
-                      <td className="py-2 pr-3 text-right">{p.deliveredUnits}</td>
-                      <td className="py-2 pr-3 text-right">{formatBdt(p.deliveredRevenuePoisha)}</td>
-                      <td className="py-2 pr-3 text-right">{formatBdt(p.cogsPoisha)}</td>
-                      <td className="py-2 pr-3 text-right text-amber-700">{formatBdt(p.adSpendPoisha)}</td>
-                      <td className="py-2 pr-3 text-right">{p.roas.toFixed(2)}x</td>
-                      <td className="py-2 text-right font-bold text-teal-700">
+                      <td className="py-2.5 pr-3 font-sans font-bold text-foreground">{p.productName}</td>
+                      <td className="py-2.5 pr-3 text-right">{p.deliveredUnits}</td>
+                      <td className="py-2.5 pr-3 text-right">{formatBdt(p.deliveredRevenuePoisha)}</td>
+                      <td className="py-2.5 pr-3 text-right">{formatBdt(p.cogsPoisha)}</td>
+                      <td className="py-2.5 pr-3 text-right text-amber-700 dark:text-amber-400">
+                        {formatBdt(p.adSpendPoisha)}
+                      </td>
+                      <td className="py-2.5 pr-3 text-right">{p.roas.toFixed(2)}x</td>
+                      <td className="py-2.5 text-right font-bold text-teal-700 dark:text-teal-400">
                         {formatBdt(p.netContributionPoisha)}
                       </td>
                     </tr>
@@ -297,62 +306,65 @@ export function MarketingClient({ businessId }: { businessId: string }) {
           </div>
         )}
 
-        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-bold text-slate-900">Logged Ad Spend History</h3>
-            <select
+        <div className="rounded-xl border border-border bg-card p-5 shadow-xs">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-base font-bold text-foreground">Logged Ad Spend History</h3>
+            <AppSelect
               value={platformFilter}
-              onChange={(e) => setPlatformFilter(e.target.value)}
-              className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium"
-            >
-              <option value="ALL">All Platforms</option>
-              <option value="META">Facebook / Meta</option>
-              <option value="TIKTOK">TikTok</option>
-              <option value="GOOGLE">Google</option>
-              <option value="INFLUENCER">Influencer</option>
-              <option value="BOOST">Agency Boost</option>
-            </select>
+              onValueChange={setPlatformFilter}
+              options={[
+                { value: 'ALL', label: 'All Platforms' },
+                { value: 'META', label: 'Facebook / Meta' },
+                { value: 'TIKTOK', label: 'TikTok' },
+                { value: 'GOOGLE', label: 'Google' },
+                { value: 'INFLUENCER', label: 'Influencer' },
+                { value: 'BOOST', label: 'Agency Boost' },
+              ]}
+              triggerClassName="w-48"
+            />
           </div>
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-200 text-slate-500">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-border text-xs uppercase text-muted-foreground">
                 <tr>
-                  <th className="py-2 pr-3">Date</th>
-                  <th className="py-2 pr-3">Platform / Campaign</th>
-                  <th className="py-2 pr-3">Product</th>
-                  <th className="py-2 pr-3 text-right">USD / Rate</th>
-                  <th className="py-2 pr-3 text-right">BDT Spend</th>
-                  <th className="py-2 text-right">Action</th>
+                  <th className="py-2.5 pr-3">Date</th>
+                  <th className="py-2.5 pr-3">Platform / Campaign</th>
+                  <th className="py-2.5 pr-3">Product</th>
+                  <th className="py-2.5 pr-3 text-right">USD / Rate</th>
+                  <th className="py-2.5 pr-3 text-right">BDT Spend</th>
+                  <th className="py-2.5 text-right">Action</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-border/70">
                 {filteredEntries.map((e) => (
-                  <tr key={e.id}>
-                    <td className="py-2 pr-3 font-mono">{new Date(e.spendDate).toLocaleDateString()}</td>
-                    <td className="py-2 pr-3">
-                      <span className="font-bold text-slate-900">{e.platform}</span>
+                  <tr key={e.id} className="hover:bg-muted/40">
+                    <td className="py-2.5 pr-3 font-mono">{new Date(e.spendDate).toLocaleDateString()}</td>
+                    <td className="py-2.5 pr-3">
+                      <Badge variant="secondary" className="font-bold">{e.platform}</Badge>
                       {e.campaignName && (
-                        <span className="block text-[11px] text-slate-500">{e.campaignName}</span>
+                        <span className="mt-1 block text-sm text-muted-foreground">{e.campaignName}</span>
                       )}
                     </td>
-                    <td className="py-2 pr-3 text-slate-600">{e.product?.name || 'All Products'}</td>
-                    <td className="py-2 pr-3 text-right font-mono text-slate-500">
+                    <td className="py-2.5 pr-3 text-muted-foreground">{e.product?.name || 'All Products'}</td>
+                    <td className="py-2.5 pr-3 text-right font-mono text-muted-foreground">
                       {e.usdAmountCents
                         ? `$${(e.usdAmountCents / 100).toFixed(2)} @ ৳${((e.exchangeRatePoishaPerUsd || 0) / 100).toFixed(2)}`
                         : 'Direct BDT'}
                     </td>
-                    <td className="py-2 pr-3 text-right font-mono font-bold text-slate-900">
+                    <td className="py-2.5 pr-3 text-right font-mono font-bold text-foreground">
                       {formatBdt(e.bdtAmountPoisha)}
                     </td>
-                    <td className="py-2 text-right">
-                      <button
+                    <td className="py-2.5 text-right">
+                      <Button
                         type="button"
+                        variant="ghost"
+                        size="icon-sm"
                         onClick={() => setDeleteTarget(e)}
-                        className="rounded p-1 text-rose-500 hover:bg-rose-50"
+                        className="text-rose-500 hover:bg-rose-50 hover:text-rose-700"
                         title="Delete & Reverse Journal"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
                     </td>
                   </tr>
                 ))}
@@ -369,130 +381,118 @@ export function MarketingClient({ businessId }: { businessId: string }) {
         title="Log Daily / Monthly Ad Spend"
         subtitle="Supports USD × Bank Card Rate or Direct BDT with auto double-entry posting"
       >
-        <form onSubmit={handleSave} className="space-y-3 text-xs">
-          <div className="grid grid-cols-2 gap-2">
-            <input
-              type="date"
-              required
-              value={spendDate}
-              onChange={(e) => setSpendDate(e.target.value)}
-              className="rounded-lg border border-slate-300 px-2.5 py-2"
-            />
-            <select
-              value={platform}
-              onChange={(e) => setPlatform(e.target.value)}
-              className="rounded-lg border border-slate-300 px-2.5 py-2 font-semibold"
-            >
-              <option value="META">Facebook / Meta</option>
-              <option value="TIKTOK">TikTok Ads</option>
-              <option value="GOOGLE">Google Ads</option>
-              <option value="INFLUENCER">Influencer</option>
-              <option value="BOOST">Agency Boost</option>
-              <option value="OTHER">Other</option>
-            </select>
+        <form onSubmit={handleSave} className="space-y-4 text-sm">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label className="mb-1.5 block">Spend Date *</Label>
+              <Input
+                type="date"
+                required
+                value={spendDate}
+                onChange={(e) => setSpendDate(e.target.value)}
+              />
+            </div>
+            <div>
+              <Label className="mb-1.5 block">Platform</Label>
+              <AppSelect
+                value={platform}
+                onValueChange={setPlatform}
+                options={[
+                  { value: 'META', label: 'Facebook / Meta' },
+                  { value: 'TIKTOK', label: 'TikTok Ads' },
+                  { value: 'GOOGLE', label: 'Google Ads' },
+                  { value: 'INFLUENCER', label: 'Influencer' },
+                  { value: 'BOOST', label: 'Agency Boost' },
+                  { value: 'OTHER', label: 'Other' },
+                ]}
+              />
+            </div>
           </div>
-          <select
-            value={productId}
-            onChange={(e) => setProductId(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 px-3 py-2"
-          >
-            <option value="">All Products / Brand Campaign</option>
-            {products.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-          <input
+          <div>
+            <Label className="mb-1.5 block">Attributed Product</Label>
+            <AppSelect
+              value={productId}
+              onValueChange={setProductId}
+              options={[
+                { value: '', label: 'All Products / Brand Campaign' },
+                ...products.map((p) => ({ value: p.id, label: p.name })),
+              ]}
+            />
+          </div>
+          <Input
             value={campaignName}
             onChange={(e) => setCampaignName(e.target.value)}
             placeholder="Campaign Name (optional)"
-            className="w-full rounded-lg border border-slate-300 px-3 py-2"
           />
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => setCurrencyMode('USD')}
-              className={`flex-1 rounded-lg py-1.5 font-bold ${
-                currencyMode === 'USD' ? 'bg-slate-900 text-white' : 'border border-slate-200 text-slate-600'
-              }`}
-            >
-              USD × Dollar Rate
-            </button>
-            <button
-              type="button"
-              onClick={() => setCurrencyMode('BDT')}
-              className={`flex-1 rounded-lg py-1.5 font-bold ${
-                currencyMode === 'BDT' ? 'bg-slate-900 text-white' : 'border border-slate-200 text-slate-600'
-              }`}
-            >
-              Direct BDT (৳)
-            </button>
-          </div>
+          <Tabs
+            value={currencyMode}
+            onValueChange={(v) => setCurrencyMode(v as 'USD' | 'BDT')}
+          >
+            <TabsList className="grid w-full grid-cols-2">
+              <TabsTrigger value="USD">USD × Dollar Rate</TabsTrigger>
+              <TabsTrigger value="BDT">Direct BDT (৳)</TabsTrigger>
+            </TabsList>
+          </Tabs>
           {currencyMode === 'USD' ? (
-            <div className="grid grid-cols-2 gap-2">
-              <label className="block">
-                <span className="mb-1 block font-semibold text-slate-600">USD Spend ($)</span>
-                <input
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label className="mb-1.5 block">USD Spend ($)</Label>
+                <Input
                   type="number"
                   step="0.01"
                   min={0}
                   required
                   value={usdAmount}
                   onChange={(e) => setUsdAmount(Number(e.target.value))}
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-2 font-mono"
+                  className="font-mono"
                 />
-              </label>
-              <label className="block">
-                <span className="mb-1 block font-semibold text-slate-600">Bank Rate (৳/$)</span>
-                <input
+              </div>
+              <div>
+                <Label className="mb-1.5 block">Bank Rate (৳/$)</Label>
+                <Input
                   type="number"
                   step="0.1"
                   min={0}
                   required
                   value={dollarRate}
                   onChange={(e) => setDollarRate(Number(e.target.value))}
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-2 font-mono"
+                  className="font-mono"
                 />
-              </label>
+              </div>
             </div>
           ) : (
-            <input
+            <Input
               type="number"
               min={1}
               required
               value={bdtAmount}
               onChange={(e) => setBdtAmount(Number(e.target.value))}
               placeholder="Total BDT Spend"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
+              className="font-mono"
             />
           )}
-          <div className="rounded-lg bg-slate-50 px-3 py-2 text-right font-mono font-bold text-teal-800">
+          <div className="rounded-lg bg-muted/60 px-3.5 py-2.5 text-right font-mono font-bold text-teal-800 dark:text-teal-300">
             Converted Cost: ৳{computedBdtPreview.toLocaleString('en-IN')}
           </div>
-          <select
-            value={paymentAccountCode}
-            onChange={(e) => setPaymentAccountCode(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 px-3 py-2"
-          >
-            <option value="1010">1010 — Dual-Currency Bank Card</option>
-            <option value="1020">1020 — bKash / Nagad MFS</option>
-            <option value="1000">1000 — Cash in Hand</option>
-          </select>
+          <div>
+            <Label className="mb-1.5 block">Payment Account</Label>
+            <AppSelect
+              value={paymentAccountCode}
+              onValueChange={setPaymentAccountCode}
+              options={[
+                { value: '1010', label: '1010 — Dual-Currency Bank Card' },
+                { value: '1020', label: '1020 — bKash / Nagad MFS' },
+                { value: '1000', label: '1000 — Cash in Hand' },
+              ]}
+            />
+          </div>
           <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setDrawerOpen(false)}
-              className="rounded-lg border border-slate-300 px-4 py-2 font-semibold"
-            >
+            <Button type="button" variant="outline" onClick={() => setDrawerOpen(false)}>
               Cancel
-            </button>
-            <button
-              type="submit"
-              className="rounded-lg bg-teal-600 px-5 py-2 font-semibold text-white hover:bg-teal-700"
-            >
+            </Button>
+            <Button type="submit" variant="brand">
               Save &amp; Post Ledger
-            </button>
+            </Button>
           </div>
         </form>
       </SlideOver>

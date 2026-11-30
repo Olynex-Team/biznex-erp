@@ -27,6 +27,15 @@ export class MotherController {
     return this.motherService.getOverview(user);
   }
 
+  @Get('insights')
+  @ApiOperation({
+    summary:
+      'Mother Smart Insights: Group Health Score, Top Performer, Attention Brand & Onboarding Progress',
+  })
+  insights(@CurrentUser() user: AuthenticatedUser) {
+    return this.motherService.getMotherInsights(user);
+  }
+
   @Get('analytics')
   @ApiOperation({
     summary:
