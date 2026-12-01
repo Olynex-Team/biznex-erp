@@ -47,6 +47,11 @@ export class OrdersController {
     @Query('fraudStatus') fraudStatus?: string,
     @Query('dateFilter') dateFilter?: string,
     @Query('search') search?: string,
+    @Query('productId') productId?: string,
+    @Query('sku') sku?: string,
+    @Query('assignedToId') assignedToId?: string,
+    @Query('paymentStatus') paymentStatus?: string,
+    @Query('courierProvider') courierProvider?: string,
   ) {
     return this.ordersService.listOrders(user.organizationId, businessId, {
       page: Number(page || 1),
@@ -56,6 +61,11 @@ export class OrdersController {
       fraudStatus,
       dateFilter,
       search,
+      productId,
+      sku,
+      assignedToId,
+      paymentStatus,
+      courierProvider,
     });
   }
 
@@ -111,6 +121,21 @@ export class OrdersController {
     @Param('phone') phone: string,
   ) {
     return this.ordersService.getCustomerProfile(user, businessId, phone);
+  }
+
+  @Get('analytics/ops')
+  @RequirePermissions('orders:read')
+  @ApiOperation({ summary: 'Cancel reason distribution & moderator confirmation/delivery performance' })
+  opsAnalytics(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Query('days') days?: string,
+  ) {
+    return this.ordersService.getOpsAnalytics(
+      user.organizationId,
+      businessId,
+      Number(days || 30),
+    );
   }
 
   @Get(':orderId')

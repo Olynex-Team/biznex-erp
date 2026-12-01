@@ -328,6 +328,23 @@ enum WebsitePlatform {
   SHOPIFY
 }
 
+enum CouponType {
+  PERCENTAGE
+  FLAT
+  FREE_SHIPPING
+}
+
+enum SmsStatus {
+  SENT
+  SIMULATED
+  FAILED
+}
+
+enum WebhookDeliveryStatus {
+  SUCCESS
+  FAILED
+}
+
 // ============================================================================
 // TIER 1: ORGANIZATION (MOTHER COMPANY / FUTURE SAAS TENANT)
 // ============================================================================
@@ -394,6 +411,11 @@ model Organization {
   // Phase 4 relations
   subscription    SaasSubscription?
   billingInvoices BillingInvoice[]
+
+  // Wave A-D relations
+  coupons           Coupon[]
+  smsLogs           SmsLog[]
+  webhookDeliveries WebhookDeliveryLog[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -491,9 +513,10 @@ model Business {
   buildingInfo  String?
   currency      String           @default("BDT")
   timezone      String           @default("Asia/Dhaka")
-  featureFlags  Json
-  orderSequence Int              @default(0)
-  isActive      Boolean          @default(true)
+  featureFlags        Json
+  operationalSettings Json?
+  orderSequence       Int              @default(0)
+  isActive            Boolean          @default(true)
 
   organization           Organization            @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   memberships            BusinessMembership[]
@@ -541,6 +564,11 @@ model Business {
   dealers             Dealer[]
   dealerChallans      DealerChallan[]
   dealerPayments      DealerPayment[]
+
+  // Wave A-D relations
+  coupons           Coupon[]
+  smsLogs           SmsLog[]
+  webhookDeliveries WebhookDeliveryLog[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -638,8 +666,9 @@ model WebsiteConnector {
   isActive               Boolean   @default(true)
   lastEventAt            DateTime?
 
-  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  organization Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business             @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  deliveryLogs WebhookDeliveryLog[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -698,19 +727,25 @@ model FraudScoreCache {
 // ============================================================================
 
 model Product {
-  id              String              @id @default(uuid())
-  organizationId  String
-  businessId      String
-  name            String
-  slug            String
-  category        String?
-  description     String?
-  sourcingMode    ProductSourcingMode @default(PURCHASED)
-  isBundle        Boolean             @default(false)
-  trackExpiry     Boolean             @default(false)
-  lowStockAlertAt Int                 @default(10)
-  imageUrl        String?
-  isActive        Boolean             @default(true)
+  id                String              @id @default(uuid())
+  organizationId    String
+  businessId        String
+  name              String
+  slug              String
+  category          String?
+  collections       String[]            @default([])
+  tags              String[]            @default([])
+  description       String?
+  sourcingMode      ProductSourcingMode @default(PURCHASED)
+  isBundle          Boolean             @default(false)
+  trackExpiry       Boolean             @default(false)
+  lowStockAlertAt   Int                 @default(10)
+  imageUrl          String?
+  galleryUrls       String[]            @default([])
+  deliveryRates     Json?
+  packageTiers      Json?
+  optionDefinitions Json?
+  isActive          Boolean             @default(true)
 
   organization   Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   business       Business         @relation(fields: [businessId], references: [id], onDelete: Cascade)
@@ -734,6 +769,7 @@ model ProductVariant {
   variantName           String  @default("Default")
   attributes            Json?   // e.g. { size: "L", color: "Black", flavor: "Spicy" }
   retailPricePoisha     BigInt  @default(0)
+  compareAtPricePoisha  BigInt?
   posPricePoisha        BigInt  @default(0)
   wholesalePricePoisha  BigInt  @default(0)
   defaultCostPoisha     BigInt  @default(0) // fallback cost when no batch yet
@@ -890,19 +926,27 @@ model Order {
   customerNote        String?
 
   // Financials (Integer Poisha)
-  subtotalPoisha      BigInt
+  subtotalPoisha       BigInt
   deliveryChargePoisha BigInt         @default(0)
-  discountPoisha      BigInt          @default(0)
-  totalPoisha         BigInt
-  advancePaidPoisha   BigInt          @default(0)
-  codAmountPoisha     BigInt          @default(0)
-  duePoisha           BigInt          @default(0)
-  totalCogsPoisha     BigInt          @default(0)
+  discountPoisha       BigInt         @default(0)
+  couponCode           String?
+  couponDiscountPoisha BigInt         @default(0)
+  totalPoisha          BigInt
+  advancePaidPoisha    BigInt         @default(0)
+  codAmountPoisha      BigInt         @default(0)
+  duePoisha            BigInt         @default(0)
+  totalCogsPoisha      BigInt         @default(0)
+  parcelWeightGrams    Int?
 
   // Payment breakdown
   paymentMethod       PaymentMethod   @default(COD)
   paymentStatus       PaymentStatus   @default(UNPAID)
+  transactionId       String?
   paymentSplits       Json?           // For POS split payments: [{ method, amountPoisha, trxId }]
+
+  // Cancellation metadata
+  cancelReasonCode    String?
+  cancelReasonNote    String?
 
   // Anti-fraud & duplicate guard
   fraudStatus         FraudRiskStatus @default(SAFE)
@@ -946,6 +990,7 @@ model Order {
 
   @@unique([businessId, orderNumber])
   @@unique([businessId, externalOrderId])
+  @@index([organizationId, status, createdAt])
   @@index([organizationId, businessId, status, createdAt])
   @@index([businessId, normalizedPhone, createdAt])
   @@index([businessId, source, createdAt])
@@ -2016,4 +2061,80 @@ model BillingInvoice {
   updatedAt DateTime @updatedAt
 
   @@index([organizationId, status, createdAt])
+}
+
+// ============================================================================
+// WAVE A-D: COUPONS, SMS AUTOMATION LOGS & WEBHOOK DELIVERY TELEMETRY
+// ============================================================================
+
+model Coupon {
+  id                   String     @id @default(uuid())
+  organizationId       String
+  businessId           String
+  code                 String
+  type                 CouponType
+  value                Float
+  minOrderPoisha       BigInt     @default(0)
+  maxDiscountPoisha    BigInt?
+  usageLimit           Int        @default(0) // 0 = unlimited
+  usedCount            Int        @default(0)
+  perCustomerLimit     Int        @default(0) // 0 = unlimited
+  validFrom            DateTime
+  validTo              DateTime
+  applicableProductIds String[]   @default([])
+  applicableCategories String[]   @default([])
+  isActive             Boolean    @default(true)
+  createdById          String?
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([businessId, code])
+  @@index([businessId, isActive, validFrom, validTo])
+}
+
+model SmsLog {
+  id               String    @id @default(uuid())
+  organizationId   String
+  businessId       String
+  orderId          String?
+  recipientPhone   String
+  eventType        String
+  message          String
+  provider         String    @default("BULKSMSBD")
+  status           SmsStatus @default(SENT)
+  providerResponse String?
+  createdAt        DateTime  @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@index([businessId, createdAt])
+  @@index([orderId])
+}
+
+model WebhookDeliveryLog {
+  id              String                @id @default(uuid())
+  organizationId  String
+  businessId      String
+  connectorId     String
+  eventName       String
+  targetUrl       String
+  payloadJson     Json
+  status          WebhookDeliveryStatus
+  httpStatus      Int?
+  responseSnippet String?
+  durationMs      Int?
+  attemptCount    Int                   @default(1)
+  createdAt       DateTime              @default(now())
+
+  organization Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business         @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  connector    WebsiteConnector @relation(fields: [connectorId], references: [id], onDelete: Cascade)
+
+  @@index([businessId, createdAt])
+  @@index([connectorId, createdAt])
 }

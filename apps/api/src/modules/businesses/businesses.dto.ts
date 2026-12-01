@@ -201,3 +201,72 @@ export class UpdateBusinessDto {
   @IsString()
   logoUrl?: string;
 }
+
+export class UpdateOperationalSettingsDto {
+  @ApiPropertyOptional({ enum: ['STEADFAST', 'PATHAO', 'REDX', 'MANUAL'] })
+  @IsOptional()
+  @IsString()
+  defaultCourier?: 'STEADFAST' | 'PATHAO' | 'REDX' | 'MANUAL';
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  autoBookCourierOnConfirm?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  defaultInsideDhakaBdt?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  defaultSubDhakaBdt?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  defaultOutsideDhakaBdt?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  freeShippingMinOrderBdt?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  duplicateWindowHours?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  fraudAutoRiskThresholdPct?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  invoiceFooterNote?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsObject()
+  whatsappTemplates?: Record<string, string>;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsObject()
+  smsRules?: Record<string, unknown>;
+}
+
+export class UpdateWebsiteConnectorDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @Length(2, 80)
+  name?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  webhookUrl?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+}

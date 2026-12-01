@@ -4,16 +4,22 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import {
   Ban,
+  BarChart3,
+  CheckCircle2,
   CheckSquare,
+  ChevronDown,
   ClipboardList,
   Copy,
   Download,
   Edit3,
+  MessageCircle,
   MessageSquarePlus,
   PackageCheck,
+  Phone,
   Plus,
   PlusCircle,
   Printer,
+  RefreshCw,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -24,8 +30,26 @@ import {
   MoreHorizontal,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { formatBdt, parseSmartOrderText, poishaToBdt } from '@biznex/shared';
+import {
+  BD_DISTRICTS,
+  BusinessOperationalSettings,
+  DEFAULT_OPERATIONAL_SETTINGS,
+  ProductDeliveryRates,
+  buildWhatsAppUrl,
+  calculateParcelWeightGrams,
+  calculateShippingChargeBdt,
+  formatBdt,
+  getCancelReasonLabel,
+  getUpazilasForDistrict,
+  parseOperationalSettings,
+  parseSmartOrderText,
+  poishaToBdt,
+} from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
+import {
+  CancelOrderModal,
+  CancelOrderTarget,
+} from '@/components/orders/CancelOrderModal';
 import {
   AppSelect,
   Badge,
@@ -81,13 +105,22 @@ interface OrderRow {
   customerPhone: string;
   normalizedPhone: string;
   customerAddress: string;
+  district?: string | null;
+  upazila?: string | null;
   customerNote?: string | null;
   subtotalPoisha: string;
   deliveryChargePoisha: string;
   discountPoisha: string;
+  couponCode?: string | null;
   advancePaidPoisha: string;
   totalPoisha: string;
   codAmountPoisha: string;
+  parcelWeightGrams?: number | null;
+  paymentMethod: string;
+  paymentStatus: string;
+  transactionId?: string | null;
+  cancelReasonCode?: string | null;
+  cancelReasonNote?: string | null;
   fraudStatus: 'SAFE' | 'WARNING' | 'RISK' | 'BLOCKED';
   fraudSuccessRatePct?: number | null;
   fraudTotalParcels?: number | null;
@@ -98,6 +131,14 @@ interface OrderRow {
   createdAt: string;
   items: OrderItemRow[];
   notes?: OrderNoteRow[];
+  cachedFraud?: {
+    totalParcels: number;
+    totalDelivered: number;
+    totalCancelled: number;
+    successRatePct: number | null;
+    blacklisted: boolean;
+    blacklistReason?: string | null;
+  } | null;
   shipment?: {
     id: string;
     provider: string;
@@ -112,8 +153,38 @@ interface VariantOption {
   sku: string;
   variantName: string;
   retailPricePoisha: string;
+  weightGrams?: number | null;
   quantityAvailable: number;
-  product: { name: string };
+  product: {
+    id: string;
+    name: string;
+    deliveryRates?: ProductDeliveryRates | null;
+  };
+}
+
+interface OpsAnalyticsData {
+  windowDays: number;
+  totalOrders: number;
+  cancelledCount: number;
+  cancelReasons: Array<{
+    code: string;
+    labelEn: string;
+    labelBn: string;
+    count: number;
+    sharePct: number;
+  }>;
+  moderatorPerformance: Array<{
+    userId: string;
+    fullName: string;
+    totalAssigned: number;
+    confirmedCount: number;
+    deliveredCount: number;
+    returnedCount: number;
+    cancelledCount: number;
+    deliveredRevenuePoisha: string;
+    confirmRatePct: number;
+    deliveryRatePct: number;
+  }>;
 }
 
 interface StaffOption {
@@ -167,7 +238,12 @@ interface CustomerProfile {
 }
 
 interface PicklistPayload {
-  business: { name: string; phone?: string | null; address?: string | null; invoicePrefix: string };
+  business: {
+    name: string;
+    phone?: string | null;
+    address?: string | null;
+    invoicePrefix: string;
+  };
   generatedAt: string;
   pickItems: Array<{
     sku: string;
@@ -200,13 +276,24 @@ const STATUS_TABS = [
   'CANCELLED',
 ];
 
-const CALL_TAGS = ['CONFIRMED', 'NO_ANSWER', 'SWITCHED_OFF', 'RESCHEDULE', 'FAKE'] as const;
+const CALL_TAGS = [
+  'CONFIRMED',
+  'NO_ANSWER',
+  'SWITCHED_OFF',
+  'RESCHEDULE',
+  'FAKE',
+] as const;
 
 export function OrdersClient({ businessId }: { businessId: string }) {
-  const { t } = useLocale();
+  const { locale, t } = useLocale();
   const urlSearchParams = useSearchParams();
 
-  const [tab, setTab] = useState<'ORDERS' | 'ABANDONED'>('ORDERS');
+  const [tab, setTab] = useState<'ORDERS' | 'ABANDONED' | 'OPS_INSIGHTS'>('ORDERS');
+  const [businessName, setBusinessName] = useState('Biznex Store');
+  const [opSettings, setOpSettings] = useState<BusinessOperationalSettings>(
+    DEFAULT_OPERATIONAL_SETTINGS,
+  );
+  const [opsAnalytics, setOpsAnalytics] = useState<OpsAnalyticsData | null>(null);
   const [orders, setOrders] = useState<OrderRow[]>([]);
   const [totalOrders, setTotalOrders] = useState(0);
   const [page, setPage] = useState(1);
@@ -219,7 +306,15 @@ export function OrdersClient({ businessId }: { businessId: string }) {
   const [sourceFilter, setSourceFilter] = useState('ALL');
   const [fraudFilter, setFraudFilter] = useState('ALL');
   const [dateFilter, setDateFilter] = useState('ALL');
+  const [productFilter, setProductFilter] = useState('ALL');
+  const [assignedFilter, setAssignedFilter] = useState('ALL');
+  const [paymentStatusFilter, setPaymentStatusFilter] = useState('ALL');
+  const [courierFilter, setCourierFilter] = useState('ALL');
   const [search, setSearch] = useState(urlSearchParams.get('search') || '');
+  const [syncingCouriers, setSyncingCouriers] = useState(false);
+  const [batchFraudBusy, setBatchFraudBusy] = useState(false);
+  const [confirmBusyId, setConfirmBusyId] = useState<string | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<CancelOrderTarget | null>(null);
 
   // Bulk operations
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -238,15 +333,19 @@ export function OrdersClient({ businessId }: { businessId: string }) {
   const [dFeeBdt, setDFeeBdt] = useState(100);
 
   // Manual Order SlideOver (Multi-item + Smart WhatsApp Paste Parser + Customer preview)
-  const [showManual, setShowManual] = useState(
-    () => urlSearchParams.get('new') === '1',
-  );
+  const [showManual, setShowManual] = useState(() => urlSearchParams.get('new') === '1');
   const [smartPasteText, setSmartPasteText] = useState('');
   const [mSource, setMSource] = useState('WHATSAPP');
   const [mName, setMName] = useState('');
   const [mPhone, setMPhone] = useState('');
   const [mAddress, setMAddress] = useState('');
-  const [mDeliveryBdt, setMDeliveryBdt] = useState(120);
+  const [mDistrict, setMDistrict] = useState('Dhaka');
+  const [mUpazila, setMUpazila] = useState('Dhaka Metro');
+  const [mPaymentMethod, setMPaymentMethod] = useState('COD');
+  const [mTransactionId, setMTransactionId] = useState('');
+  const [mCouponCode, setMCouponCode] = useState('');
+  const [mWeightGrams, setMWeightGrams] = useState(500);
+  const [mDeliveryBdt, setMDeliveryBdt] = useState(80);
   const [mDiscountBdt, setMDiscountBdt] = useState(0);
   const [mAdvanceBdt, setMAdvanceBdt] = useState(0);
   const [mNote, setMNote] = useState('');
@@ -255,7 +354,9 @@ export function OrdersClient({ businessId }: { businessId: string }) {
 
   // Order Detail SlideOver
   const [detailOrder, setDetailOrder] = useState<OrderRow | null>(null);
-  const [detailTab, setDetailTab] = useState<'OVERVIEW' | 'CUSTOMER' | 'EDIT'>('OVERVIEW');
+  const [detailTab, setDetailTab] = useState<'OVERVIEW' | 'CUSTOMER' | 'EDIT'>(
+    'OVERVIEW',
+  );
   const [customerProfile, setCustomerProfile] = useState<CustomerProfile | null>(null);
   const [callTag, setCallTag] = useState<string>('CONFIRMED');
   const [noteContent, setNoteContent] = useState('');
@@ -264,11 +365,58 @@ export function OrdersClient({ businessId }: { businessId: string }) {
   const [editName, setEditName] = useState('');
   const [editPhone, setEditPhone] = useState('');
   const [editAddress, setEditAddress] = useState('');
+  const [editDistrict, setEditDistrict] = useState('');
+  const [editUpazila, setEditUpazila] = useState('');
   const [editAssignedTo, setEditAssignedTo] = useState('');
   const [editDeliveryBdt, setEditDeliveryBdt] = useState(0);
   const [editDiscountBdt, setEditDiscountBdt] = useState(0);
   const [editAdvanceBdt, setEditAdvanceBdt] = useState(0);
+  const [editPaymentStatus, setEditPaymentStatus] = useState('UNPAID');
+  const [editTransactionId, setEditTransactionId] = useState('');
+  const [editCouponCode, setEditCouponCode] = useState('');
+  const [editWeightGrams, setEditWeightGrams] = useState(500);
   const [editItems, setEditItems] = useState<EditableItem[]>([]);
+
+  const productFilterOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const v of variants) {
+      if (v.product?.id) map.set(v.product.id, v.product.name);
+    }
+    return [...map.entries()].map(([value, label]) => ({ value, label }));
+  }, [variants]);
+
+  function recomputeManualShippingAndWeight(
+    nextDistrict: string,
+    nextUpazila: string,
+    nextItems: EditableItem[],
+    settingsOverride = opSettings,
+  ) {
+    const subtotal = nextItems.reduce((s, i) => s + i.unitPriceBdt * i.quantity, 0);
+    const shipping = calculateShippingChargeBdt({
+      district: nextDistrict,
+      upazila: nextUpazila,
+      subtotalBdt: subtotal,
+      items: nextItems.map((it) => {
+        const matched = variants.find((v) => v.id === it.variantId || v.sku === it.sku);
+        return { deliveryRates: matched?.product?.deliveryRates ?? null };
+      }),
+      businessDefaults: {
+        defaultInsideDhakaBdt: settingsOverride.defaultInsideDhakaBdt,
+        defaultSubDhakaBdt: settingsOverride.defaultSubDhakaBdt,
+        defaultOutsideDhakaBdt: settingsOverride.defaultOutsideDhakaBdt,
+        freeShippingMinOrderBdt: settingsOverride.freeShippingMinOrderBdt,
+      },
+    });
+    setMDeliveryBdt(shipping.chargeBdt);
+
+    const w = calculateParcelWeightGrams(
+      nextItems.map((it) => {
+        const matched = variants.find((v) => v.id === it.variantId || v.sku === it.sku);
+        return { weightGrams: matched?.weightGrams ?? null, quantity: it.quantity };
+      }),
+    );
+    setMWeightGrams(w);
+  }
 
   async function load(targetPage = page) {
     try {
@@ -279,15 +427,24 @@ export function OrdersClient({ businessId }: { businessId: string }) {
         source: sourceFilter,
         fraudStatus: fraudFilter,
         dateFilter,
+        productId: productFilter,
+        assignedToId: assignedFilter,
+        paymentStatus: paymentStatusFilter,
+        courierProvider: courierFilter,
         ...(search.trim() ? { search: search.trim() } : {}),
       });
-      const [ordRes, abRes, varRes, stRes] = await Promise.all([
-        apiRequest<{ items: OrderRow[]; total: number; funnelCounts: Record<string, number> }>(
-          `/businesses/${businessId}/orders?${qs.toString()}`,
-        ),
+      const [ordRes, abRes, varRes, stRes, bizRes] = await Promise.all([
+        apiRequest<{
+          items: OrderRow[];
+          total: number;
+          funnelCounts: Record<string, number>;
+        }>(`/businesses/${businessId}/orders?${qs.toString()}`),
         apiRequest<AbandonedRow[]>(`/businesses/${businessId}/orders/abandoned`),
         apiRequest<VariantOption[]>(`/businesses/${businessId}/catalog/variants/search`),
         apiRequest<StaffOption[]>(`/businesses/${businessId}/staff`).catch(() => []),
+        apiRequest<{ name: string; operationalSettings?: BusinessOperationalSettings }>(
+          `/businesses/${businessId}`,
+        ).catch(() => null),
       ]);
       setOrders(ordRes.items);
       setTotalOrders(ordRes.total || ordRes.items.length);
@@ -295,8 +452,15 @@ export function OrdersClient({ businessId }: { businessId: string }) {
       setAbandoned(abRes);
       setVariants(varRes);
       setStaff(stRes);
+      if (bizRes) {
+        setBusinessName(bizRes.name);
+        const parsedSettings = parseOperationalSettings(bizRes.operationalSettings);
+        setOpSettings(parsedSettings);
+        setDProvider(parsedSettings.defaultCourier);
+        setBulkProvider(parsedSettings.defaultCourier);
+      }
       if (mItems.length === 0 && varRes[0]) {
-        setMItems([
+        const firstItems: EditableItem[] = [
           {
             variantId: varRes[0].id,
             sku: varRes[0].sku,
@@ -305,16 +469,46 @@ export function OrdersClient({ businessId }: { businessId: string }) {
             quantity: 1,
             unitPriceBdt: poishaToBdt(varRes[0].retailPricePoisha),
           },
-        ]);
+        ];
+        setMItems(firstItems);
+        setMWeightGrams(varRes[0].weightGrams ?? 500);
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to load orders');
     }
   }
 
+  async function loadOpsAnalytics() {
+    try {
+      const res = await apiRequest<OpsAnalyticsData>(
+        `/businesses/${businessId}/orders/analytics/ops?days=30`,
+      );
+      setOpsAnalytics(res);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to load ops insights');
+    }
+  }
+
   useEffect(() => {
     load(page);
-  }, [businessId, page, statusFilter, sourceFilter, fraudFilter, dateFilter]);
+  }, [
+    businessId,
+    page,
+    statusFilter,
+    sourceFilter,
+    fraudFilter,
+    dateFilter,
+    productFilter,
+    assignedFilter,
+    paymentStatusFilter,
+    courierFilter,
+  ]);
+
+  useEffect(() => {
+    if (tab === 'OPS_INSIGHTS') {
+      loadOpsAnalytics();
+    }
+  }, [tab, businessId]);
 
   // Auto-check customer 360 when typing manual order BD phone
   useEffect(() => {
@@ -333,7 +527,10 @@ export function OrdersClient({ businessId }: { businessId: string }) {
     return () => clearTimeout(timer);
   }, [mPhone, businessId]);
 
-  async function openOrderDetail(o: OrderRow, initialTab: 'OVERVIEW' | 'CUSTOMER' | 'EDIT' = 'OVERVIEW') {
+  async function openOrderDetail(
+    o: OrderRow,
+    initialTab: 'OVERVIEW' | 'CUSTOMER' | 'EDIT' = 'OVERVIEW',
+  ) {
     setDetailTab(initialTab);
     try {
       const full = await apiRequest<OrderRow>(`/businesses/${businessId}/orders/${o.id}`);
@@ -341,10 +538,16 @@ export function OrdersClient({ businessId }: { businessId: string }) {
       setEditName(full.customerName);
       setEditPhone(full.customerPhone);
       setEditAddress(full.customerAddress);
+      setEditDistrict(full.district || '');
+      setEditUpazila(full.upazila || '');
       setEditAssignedTo(full.assignedToId || '');
       setEditDeliveryBdt(poishaToBdt(full.deliveryChargePoisha));
       setEditDiscountBdt(poishaToBdt(full.discountPoisha));
       setEditAdvanceBdt(poishaToBdt(full.advancePaidPoisha));
+      setEditPaymentStatus(full.paymentStatus || 'UNPAID');
+      setEditTransactionId(full.transactionId || '');
+      setEditCouponCode(full.couponCode || '');
+      setEditWeightGrams(full.parcelWeightGrams || 500);
       setEditItems(
         full.items.map((it) => ({
           variantId: it.variantId || undefined,
@@ -376,6 +579,12 @@ export function OrdersClient({ businessId }: { businessId: string }) {
           customerName: mName,
           customerPhone: mPhone,
           customerAddress: mAddress,
+          district: mDistrict || undefined,
+          upazila: mUpazila || undefined,
+          paymentMethod: mPaymentMethod,
+          transactionId: mTransactionId || undefined,
+          couponCode: mCouponCode || undefined,
+          parcelWeightGrams: Number(mWeightGrams) || undefined,
           customerNote: mNote || undefined,
           deliveryChargeBdt: Number(mDeliveryBdt),
           discountBdt: Number(mDiscountBdt),
@@ -396,17 +605,23 @@ export function OrdersClient({ businessId }: { businessId: string }) {
       setMPhone('');
       setMAddress('');
       setMNote('');
+      setMTransactionId('');
+      setMCouponCode('');
       await load(1);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Order creation failed');
     }
   }
 
-  async function changeStatus(orderId: string, status: string) {
+  async function changeStatus(
+    orderId: string,
+    status: string,
+    extra?: { cancelReasonCode?: string; cancelReasonNote?: string },
+  ) {
     try {
       await apiRequest(`/businesses/${businessId}/orders/${orderId}/status`, {
         method: 'PATCH',
-        body: { status },
+        body: { status, ...extra },
       });
       toast.success(`Order marked ${status}`);
       if (detailOrder?.id === orderId) {
@@ -418,6 +633,86 @@ export function OrdersClient({ businessId }: { businessId: string }) {
     }
   }
 
+  async function confirmAndDispatchOrder(
+    o: OrderRow,
+    provider?: 'STEADFAST' | 'PATHAO' | 'REDX' | 'MANUAL',
+    skipCourierBooking = false,
+  ) {
+    setConfirmBusyId(o.id);
+    try {
+      const res = await apiRequest<{
+        courierBooked: boolean;
+        warning?: string | null;
+        shipment?: { provider: string; trackingCode?: string | null } | null;
+      }>(`/businesses/${businessId}/orders/${o.id}/confirm-and-dispatch`, {
+        method: 'POST',
+        body: {
+          ...(provider ? { provider } : {}),
+          skipCourierBooking,
+        },
+      });
+      if (res.courierBooked && res.shipment) {
+        toast.success(
+          `${o.orderNumber} confirmed & booked via ${res.shipment.provider} (${res.shipment.trackingCode})`,
+        );
+      } else if (res.warning) {
+        toast.warning(`${o.orderNumber} confirmed — courier not booked: ${res.warning}`);
+      } else {
+        toast.success(`${o.orderNumber} confirmed`);
+      }
+      if (detailOrder?.id === o.id) {
+        await openOrderDetail(o, detailTab);
+      }
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Confirm & dispatch failed');
+    } finally {
+      setConfirmBusyId(null);
+    }
+  }
+
+  async function handleSyncAllCouriers() {
+    setSyncingCouriers(true);
+    try {
+      const res = await apiRequest<{
+        totalChecked: number;
+        updatedCount: number;
+        skippedCount: number;
+        failedCount: number;
+      }>(`/businesses/${businessId}/couriers/sync-all`, { method: 'POST' });
+      toast.success(
+        `Synced ${res.totalChecked} parcel(s): ${res.updatedCount} updated${
+          res.failedCount ? `, ${res.failedCount} failed` : ''
+        }`,
+      );
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Courier sync failed');
+    } finally {
+      setSyncingCouriers(false);
+    }
+  }
+
+  async function handleBatchFraudCheck() {
+    const phones = [
+      ...new Set(orders.map((o) => o.normalizedPhone).filter(Boolean)),
+    ].slice(0, 25);
+    if (phones.length === 0) return;
+    setBatchFraudBusy(true);
+    try {
+      const res = await apiRequest<{ checkedCount: number }>(
+        `/businesses/${businessId}/couriers/fraud-check/batch`,
+        { method: 'POST', body: { phones, force: false } },
+      );
+      toast.success(`Checked BDCourier score for ${res.checkedCount} phone(s)`);
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Batch fraud check failed');
+    } finally {
+      setBatchFraudBusy(false);
+    }
+  }
+
   async function runFraudCheck(phone: string) {
     try {
       const res = await apiRequest<{
@@ -425,7 +720,9 @@ export function OrdersClient({ businessId }: { businessId: string }) {
         totalParcels: number;
         successRatePct: number | null;
         providerNote?: string | null;
-      }>(`/businesses/${businessId}/couriers/fraud-check/${encodeURIComponent(phone)}?force=true`);
+      }>(
+        `/businesses/${businessId}/couriers/fraud-check/${encodeURIComponent(phone)}?force=true`,
+      );
       toast.info(
         `BDCourier: ${res.riskStatus} (${res.totalParcels} parcels, ${res.successRatePct ?? 'N/A'}% success)${res.providerNote ? ` · ${res.providerNote}` : ''}`,
       );
@@ -440,7 +737,7 @@ export function OrdersClient({ businessId }: { businessId: string }) {
 
   async function handleBlacklistCustomer(phone: string, name: string) {
     try {
-      await apiRequest(`/fraud/blacklist`, {
+      await apiRequest(`/fraud`, {
         method: 'POST',
         body: {
           businessId,
@@ -484,10 +781,16 @@ export function OrdersClient({ businessId }: { businessId: string }) {
           customerName: editName,
           customerPhone: editPhone,
           customerAddress: editAddress,
+          district: editDistrict || undefined,
+          upazila: editUpazila || undefined,
           assignedToId: editAssignedTo || null,
           deliveryChargeBdt: Number(editDeliveryBdt),
           discountBdt: Number(editDiscountBdt),
           advancePaidBdt: Number(editAdvanceBdt),
+          paymentStatus: editPaymentStatus,
+          transactionId: editTransactionId || undefined,
+          couponCode: editCouponCode || undefined,
+          parcelWeightGrams: Number(editWeightGrams) || undefined,
           ...(!detailOrder.stockDeducted
             ? {
                 items: editItems.map((i) => ({
@@ -644,7 +947,10 @@ export function OrdersClient({ businessId }: { businessId: string }) {
     () => mItems.reduce((s, i) => s + i.unitPriceBdt * i.quantity, 0),
     [mItems],
   );
-  const manualTotalBdt = Math.max(0, manualSubtotalBdt + (mDeliveryBdt || 0) - (mDiscountBdt || 0));
+  const manualTotalBdt = Math.max(
+    0,
+    manualSubtotalBdt + (mDeliveryBdt || 0) - (mDiscountBdt || 0),
+  );
   const manualCodBdt = Math.max(0, manualTotalBdt - (mAdvanceBdt || 0));
 
   const totalPages = Math.max(1, Math.ceil(totalOrders / 25));
@@ -657,21 +963,63 @@ export function OrdersClient({ businessId }: { businessId: string }) {
           subtitle={t.orders.subtitle}
           actions={
             <>
-              <Tabs value={tab} onValueChange={(v) => setTab(v as 'ORDERS' | 'ABANDONED')}>
+              <Tabs
+                value={tab}
+                onValueChange={(v) =>
+                  setTab(v as 'ORDERS' | 'ABANDONED' | 'OPS_INSIGHTS')
+                }
+              >
                 <TabsList>
                   <TabsTrigger value="ORDERS">Orders ({totalOrders})</TabsTrigger>
                   <TabsTrigger value="ABANDONED">
                     Abandoned ({abandoned.filter((a) => a.status === 'NEW').length})
+                  </TabsTrigger>
+                  <TabsTrigger value="OPS_INSIGHTS">
+                    <BarChart3 className="h-4 w-4" />
+                    {t.orders.opsInsights}
                   </TabsTrigger>
                 </TabsList>
               </Tabs>
               <Button
                 type="button"
                 variant="outline"
+                disabled={syncingCouriers}
+                onClick={handleSyncAllCouriers}
+              >
+                <RefreshCw className={`h-4 w-4 ${syncingCouriers ? 'animate-spin' : ''}`} />
+                {syncingCouriers ? 'Syncing...' : t.orders.syncAllCouriers}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={batchFraudBusy || orders.length === 0}
+                onClick={handleBatchFraudCheck}
+              >
+                <ShieldCheck className="h-4 w-4 text-teal-600" />
+                {batchFraudBusy ? 'Checking...' : t.orders.batchFraudCheck}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
                 onClick={() =>
                   exportToCsv(
                     'orders-export.csv',
-                    ['Order #', 'Date', 'Source', 'Status', 'Customer', 'Phone', 'Address', 'Fraud', 'Total (BDT)', 'COD (BDT)', 'Tracking'],
+                    [
+                      'Order #',
+                      'Date',
+                      'Source',
+                      'Status',
+                      'Customer',
+                      'Phone',
+                      'Address',
+                      'District',
+                      'Fraud',
+                      'Payment Status',
+                      'TrxID',
+                      'Total (BDT)',
+                      'COD (BDT)',
+                      'Tracking',
+                    ],
                     orders.map((o) => [
                       o.orderNumber,
                       new Date(o.createdAt).toLocaleString(),
@@ -680,7 +1028,10 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                       o.customerName,
                       o.normalizedPhone,
                       o.customerAddress,
+                      o.district || '',
                       o.fraudStatus,
+                      o.paymentStatus,
+                      o.transactionId || '',
                       poishaToBdt(o.totalPoisha),
                       poishaToBdt(o.codAmountPoisha),
                       o.shipment?.trackingCode || '',
@@ -720,7 +1071,7 @@ export function OrdersClient({ businessId }: { businessId: string }) {
 
             {/* Search & Multi-Facet Filters */}
             <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card p-3.5 shadow-xs">
-              <div className="relative min-w-[230px] flex-1">
+              <div className="relative min-w-57.5 flex-1">
                 <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
                 <Input
                   value={search}
@@ -780,7 +1131,62 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                   { value: 'LAST7DAYS', label: 'Last 7 Days' },
                   { value: 'THIS_MONTH', label: 'This Month' },
                 ]}
+                triggerClassName="w-40"
+              />
+              <AppSelect
+                value={productFilter}
+                onValueChange={(v) => {
+                  setPage(1);
+                  setProductFilter(v);
+                }}
+                options={[
+                  { value: 'ALL', label: 'All Products' },
+                  ...productFilterOptions,
+                ]}
                 triggerClassName="w-44"
+              />
+              <AppSelect
+                value={assignedFilter}
+                onValueChange={(v) => {
+                  setPage(1);
+                  setAssignedFilter(v);
+                }}
+                options={[
+                  { value: 'ALL', label: 'All Moderators' },
+                  { value: 'UNASSIGNED', label: 'Unassigned Queue' },
+                  ...staff.map((st) => ({ value: st.id, label: st.fullName })),
+                ]}
+                triggerClassName="w-44"
+              />
+              <AppSelect
+                value={paymentStatusFilter}
+                onValueChange={(v) => {
+                  setPage(1);
+                  setPaymentStatusFilter(v);
+                }}
+                options={[
+                  { value: 'ALL', label: 'All Payments' },
+                  { value: 'UNPAID', label: 'Unpaid' },
+                  { value: 'PARTIAL', label: 'Partial' },
+                  { value: 'PAID', label: 'Paid' },
+                  { value: 'REFUNDED', label: 'Refunded' },
+                ]}
+                triggerClassName="w-40"
+              />
+              <AppSelect
+                value={courierFilter}
+                onValueChange={(v) => {
+                  setPage(1);
+                  setCourierFilter(v);
+                }}
+                options={[
+                  { value: 'ALL', label: 'All Couriers' },
+                  { value: 'STEADFAST', label: 'Steadfast' },
+                  { value: 'PATHAO', label: 'Pathao' },
+                  { value: 'REDX', label: 'RedX' },
+                  { value: 'MANUAL', label: 'Manual Rider' },
+                ]}
+                triggerClassName="w-36"
               />
               <Button
                 type="button"
@@ -864,7 +1270,9 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                   <tr>
                     <th className="w-10 px-3 py-3">
                       <Checkbox
-                        checked={orders.length > 0 && selectedIds.length === orders.length}
+                        checked={
+                          orders.length > 0 && selectedIds.length === orders.length
+                        }
                         onCheckedChange={() => toggleAllVisible()}
                         aria-label="Select all visible orders"
                       />
@@ -893,7 +1301,9 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                       <tr
                         key={o.id}
                         className={`transition-colors hover:bg-muted/40 ${
-                          selectedIds.includes(o.id) ? 'bg-teal-50/40 dark:bg-teal-950/20' : ''
+                          selectedIds.includes(o.id)
+                            ? 'bg-teal-50/40 dark:bg-teal-950/20'
+                            : ''
                         }`}
                       >
                         <td className="px-3 py-3.5">
@@ -917,35 +1327,99 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                             )}
                           </div>
                           {o.assignedTo && (
-                            <span className="mt-1 block text-xs text-muted-foreground">
+                            <span className="mt-1 block text-sm text-muted-foreground">
                               Mod: {o.assignedTo.fullName}
                             </span>
                           )}
                         </td>
-                        <td
-                          className="max-w-[230px] cursor-pointer px-3 py-3.5"
-                          onClick={() => openOrderDetail(o, 'CUSTOMER')}
-                        >
-                          <p className="font-bold text-foreground">{o.customerName}</p>
-                          <p className="font-mono text-foreground">{o.normalizedPhone}</p>
+                        <td className="max-w-64 px-3 py-3.5">
+                          <p
+                            className="cursor-pointer font-bold text-foreground hover:underline"
+                            onClick={() => openOrderDetail(o, 'CUSTOMER')}
+                          >
+                            {o.customerName}
+                          </p>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1">
+                            <span
+                              className="cursor-pointer font-mono text-foreground"
+                              onClick={() => openOrderDetail(o, 'CUSTOMER')}
+                            >
+                              {o.normalizedPhone}
+                            </span>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-sm"
+                              title="Copy phone"
+                              onClick={() => {
+                                navigator.clipboard.writeText(o.normalizedPhone);
+                                toast.success('Copied phone');
+                              }}
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button asChild variant="ghost" size="icon-sm" title="Call customer">
+                              <a href={`tel:${o.normalizedPhone}`}>
+                                <Phone className="h-3.5 w-3.5 text-blue-600" />
+                              </a>
+                            </Button>
+                            <Button
+                              asChild
+                              variant="ghost"
+                              size="icon-sm"
+                              title="Message on WhatsApp"
+                            >
+                              <a
+                                href={buildWhatsAppUrl(
+                                  o.normalizedPhone,
+                                  opSettings.whatsappTemplates.confirmBn,
+                                  {
+                                    name: o.customerName,
+                                    orderNumber: o.orderNumber,
+                                    total: poishaToBdt(o.totalPoisha),
+                                    businessName,
+                                  },
+                                )}
+                                target="_blank"
+                                rel="noreferrer"
+                              >
+                                <MessageCircle className="h-3.5 w-3.5 text-emerald-600" />
+                              </a>
+                            </Button>
+                          </div>
                           <p className="truncate text-sm text-muted-foreground">
                             {o.customerAddress}
+                            {o.district ? ` (${o.district})` : ''}
                           </p>
                         </td>
                         <td className="px-3 py-3.5">
-                          <div className="flex flex-col items-start gap-1.5">
+                          <div className="flex flex-col items-start gap-1">
                             <StatusBadge
                               status={o.fraudStatus}
                               label={`${o.fraudStatus}${
-                                o.fraudSuccessRatePct != null ? ` ${o.fraudSuccessRatePct}%` : ''
+                                o.cachedFraud?.successRatePct != null
+                                  ? ` ${o.cachedFraud.successRatePct}%`
+                                  : o.fraudSuccessRatePct != null
+                                    ? ` ${o.fraudSuccessRatePct}%`
+                                    : ''
                               }`}
                             />
+                            {o.cachedFraud && o.cachedFraud.totalParcels > 0 && (
+                              <span className="text-sm text-muted-foreground">
+                                {o.cachedFraud.totalDelivered}/{o.cachedFraud.totalParcels} delivered
+                              </span>
+                            )}
+                            {o.cachedFraud?.blacklisted && (
+                              <span className="text-sm font-semibold text-rose-600">
+                                Blacklisted
+                              </span>
+                            )}
                             <Button
                               type="button"
                               variant="link"
                               size="xs"
                               onClick={() => runFraudCheck(o.normalizedPhone)}
-                              className="h-auto px-0 text-xs text-teal-700 dark:text-teal-400"
+                              className="h-auto px-0 text-sm text-teal-700 dark:text-teal-400"
                             >
                               <ShieldCheck className="h-3.5 w-3.5" /> Check BDCourier
                             </Button>
@@ -957,6 +1431,11 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                               {it.title} × <strong>{it.quantity}</strong>
                             </p>
                           ))}
+                          {o.parcelWeightGrams && (
+                            <p className="mt-0.5 text-sm text-muted-foreground">
+                              {(o.parcelWeightGrams / 1000).toFixed(2)} kg
+                            </p>
+                          )}
                         </td>
                         <td className="px-3 py-3.5 text-right font-mono tabular-nums">
                           <p className="font-bold text-foreground">
@@ -965,26 +1444,76 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                           <p className="text-sm text-muted-foreground">
                             COD: {formatBdt(o.codAmountPoisha)}
                           </p>
+                          <div className="mt-1 flex flex-wrap justify-end gap-1">
+                            <Badge variant="outline">{o.paymentStatus}</Badge>
+                            {o.transactionId && (
+                              <Badge variant="secondary">{o.transactionId}</Badge>
+                            )}
+                          </div>
                         </td>
                         <td className="px-3 py-3.5">
                           <StatusBadge status={o.status} />
+                          {o.status === 'CANCELLED' && o.cancelReasonCode && (
+                            <p className="mt-1 text-sm text-rose-600 dark:text-rose-400">
+                              {getCancelReasonLabel(o.cancelReasonCode, locale)}
+                            </p>
+                          )}
                           {o.shipment?.trackingCode && (
-                            <p className="mt-1 font-mono text-xs text-teal-700 dark:text-teal-400">
+                            <p className="mt-1 font-mono text-sm text-teal-700 dark:text-teal-400">
                               {o.shipment.provider}: {o.shipment.trackingCode}
                             </p>
                           )}
                         </td>
                         <td className="px-3 py-3.5 text-right">
                           <div className="flex flex-wrap justify-end gap-1.5">
-                            {o.status === 'PENDING' && (
-                              <Button
-                                type="button"
-                                size="xs"
-                                onClick={() => changeStatus(o.id, 'CONFIRMED')}
-                                className="bg-blue-600 text-white hover:bg-blue-700"
-                              >
-                                Confirm
-                              </Button>
+                            {(o.status === 'PENDING' || o.status === 'FOLLOW_UP') && (
+                              <DropdownMenu>
+                                <DropdownMenuTrigger asChild>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="brand"
+                                    disabled={confirmBusyId === o.id}
+                                  >
+                                    <CheckCircle2 className="h-4 w-4" />
+                                    {t.orders.confirmAndBook}
+                                    <ChevronDown className="h-3.5 w-3.5" />
+                                  </Button>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="end" className="w-56">
+                                  <DropdownMenuLabel>
+                                    Default: {opSettings.defaultCourier}
+                                  </DropdownMenuLabel>
+                                  <DropdownMenuSeparator />
+                                  <DropdownMenuItem
+                                    onClick={() => confirmAndDispatchOrder(o, 'STEADFAST')}
+                                  >
+                                    <Truck className="h-4 w-4 text-teal-600" />
+                                    Confirm &amp; Book Steadfast
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem
+                                    onClick={() => confirmAndDispatchOrder(o, 'PATHAO')}
+                                  >
+                                    <Truck className="h-4 w-4 text-indigo-600" />
+                                    Confirm &amp; Book Pathao
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem
+                                    onClick={() => confirmAndDispatchOrder(o, 'REDX')}
+                                  >
+                                    <Truck className="h-4 w-4 text-rose-600" />
+                                    Confirm &amp; Book RedX
+                                  </DropdownMenuItem>
+                                  <DropdownMenuSeparator />
+                                  <DropdownMenuItem
+                                    onClick={() =>
+                                      confirmAndDispatchOrder(o, undefined, true)
+                                    }
+                                  >
+                                    <CheckCircle2 className="h-4 w-4" />
+                                    Confirm Only (Manual Later)
+                                  </DropdownMenuItem>
+                                </DropdownMenuContent>
+                              </DropdownMenu>
                             )}
                             {(o.status === 'CONFIRMED' || o.status === 'PACKING') &&
                               !o.shipment?.trackingCode && (
@@ -1026,30 +1555,50 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                               <DropdownMenuContent align="end" className="w-52">
                                 <DropdownMenuLabel>{o.orderNumber}</DropdownMenuLabel>
                                 <DropdownMenuSeparator />
-                                <DropdownMenuItem onClick={() => openOrderDetail(o, 'OVERVIEW')}>
+                                <DropdownMenuItem
+                                  onClick={() => openOrderDetail(o, 'OVERVIEW')}
+                                >
                                   <MessageSquarePlus className="h-4 w-4" />
                                   <span>Timeline &amp; Notes</span>
                                 </DropdownMenuItem>
-                                <DropdownMenuItem onClick={() => openOrderDetail(o, 'EDIT')}>
+                                <DropdownMenuItem
+                                  onClick={() => openOrderDetail(o, 'EDIT')}
+                                >
                                   <Edit3 className="h-4 w-4" />
                                   <span>Edit / Upsell / Assign</span>
                                 </DropdownMenuItem>
-                                <DropdownMenuItem onClick={() => openOrderDetail(o, 'CUSTOMER')}>
+                                <DropdownMenuItem
+                                  onClick={() => openOrderDetail(o, 'CUSTOMER')}
+                                >
                                   <UserCheck className="h-4 w-4" />
                                   <span>Customer 360° Profile</span>
                                 </DropdownMenuItem>
-                                <DropdownMenuItem onClick={() => openPicklistOrStickers([o.id], 'STICKERS')}>
+                                <DropdownMenuItem
+                                  onClick={() =>
+                                    openPicklistOrStickers([o.id], 'STICKERS')
+                                  }
+                                >
                                   <Printer className="h-4 w-4" />
                                   <span>Print 4×6 Thermal Sticker</span>
                                 </DropdownMenuItem>
-                                <DropdownMenuItem onClick={() => runFraudCheck(o.normalizedPhone)}>
+                                <DropdownMenuItem
+                                  onClick={() => runFraudCheck(o.normalizedPhone)}
+                                >
                                   <ShieldCheck className="h-4 w-4 text-teal-600" />
                                   <span>Run BDCourier Check</span>
                                 </DropdownMenuItem>
                                 <DropdownMenuSeparator />
                                 {o.status !== 'CANCELLED' && o.status !== 'DELIVERED' && (
                                   <DropdownMenuItem
-                                    onClick={() => changeStatus(o.id, 'CANCELLED')}
+                                    onClick={() =>
+                                      setCancelTarget({
+                                        orderId: o.id,
+                                        businessId,
+                                        orderNumber: o.orderNumber,
+                                        customerName: o.customerName,
+                                        customerPhone: o.normalizedPhone,
+                                      })
+                                    }
                                     className="text-rose-600 focus:text-rose-600"
                                   >
                                     <Ban className="h-4 w-4" />
@@ -1070,7 +1619,8 @@ export function OrdersClient({ businessId }: { businessId: string }) {
               <div className="flex items-center justify-between border-t border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
                 <span>
                   Showing page <strong className="text-foreground">{page}</strong> of{' '}
-                  <strong className="text-foreground">{totalPages}</strong> ({totalOrders} orders)
+                  <strong className="text-foreground">{totalPages}</strong> ({totalOrders}{' '}
+                  orders)
                 </span>
                 <div className="flex gap-2">
                   <Button
@@ -1095,10 +1645,10 @@ export function OrdersClient({ businessId }: { businessId: string }) {
               </div>
             </div>
           </>
-        ) : (
+        ) : tab === 'ABANDONED' ? (
           <div className="overflow-x-auto rounded-xl border border-border bg-card p-4 shadow-xs">
             <table className="w-full text-left text-sm">
-              <thead className="border-b border-border text-xs uppercase text-muted-foreground">
+              <thead className="border-b border-border text-sm uppercase text-muted-foreground">
                 <tr>
                   <th className="py-2.5 pr-3">Phone</th>
                   <th className="py-2.5 pr-3">Customer</th>
@@ -1107,31 +1657,141 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/70">
-                {abandoned.map((ab) => (
-                  <tr key={ab.id} className="hover:bg-muted/40">
-                    <td className="py-3 pr-3 font-mono font-bold text-foreground">{ab.phone}</td>
-                    <td className="py-3 pr-3 text-foreground">
-                      {ab.customerName || 'Unknown'} · {ab.address || '-'}
-                    </td>
-                    <td className="py-3 pr-3">
-                      <StatusBadge status={ab.status} />
-                    </td>
-                    <td className="py-3 text-right">
-                      {ab.status !== 'CONVERTED' && (
-                        <Button
-                          type="button"
-                          variant="brand"
-                          size="sm"
-                          onClick={() => convertAbandoned(ab.id)}
-                        >
-                          Convert to Order
-                        </Button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                {abandoned.map((ab) => {
+                  const waRecovery = buildWhatsAppUrl(
+                    ab.phone,
+                    opSettings.whatsappTemplates.abandonedBn,
+                    {
+                      name: ab.customerName || 'Sir/Madam',
+                      businessName,
+                      orderNumber: '',
+                      total: '',
+                    },
+                  );
+                  return (
+                    <tr key={ab.id} className="hover:bg-muted/40">
+                      <td className="py-3 pr-3 font-mono font-bold text-foreground">
+                        {ab.phone}
+                      </td>
+                      <td className="py-3 pr-3 text-foreground">
+                        {ab.customerName || 'Unknown'} · {ab.address || '-'}
+                      </td>
+                      <td className="py-3 pr-3">
+                        <StatusBadge status={ab.status} />
+                      </td>
+                      <td className="py-3 text-right">
+                        <div className="flex justify-end gap-2">
+                          <Button asChild variant="outline" size="sm">
+                            <a href={`tel:${ab.phone}`}>
+                              <Phone className="h-4 w-4 text-blue-600" /> Call
+                            </a>
+                          </Button>
+                          <Button asChild variant="outline" size="sm">
+                            <a href={waRecovery} target="_blank" rel="noreferrer">
+                              <MessageCircle className="h-4 w-4 text-emerald-600" /> WhatsApp
+                            </a>
+                          </Button>
+                          {ab.status !== 'CONVERTED' && (
+                            <Button
+                              type="button"
+                              variant="brand"
+                              size="sm"
+                              onClick={() => convertAbandoned(ab.id)}
+                            >
+                              Convert to Order
+                            </Button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <p className="text-sm text-muted-foreground">
+                30-day cancellation reason attribution &amp; moderator confirmation rates
+              </p>
+              <Button type="button" variant="outline" size="sm" onClick={loadOpsAnalytics}>
+                <RefreshCw className="h-4 w-4" /> Refresh Insights
+              </Button>
+            </div>
+            <div className="grid gap-4 lg:grid-cols-2">
+              <section className="rounded-xl border border-border bg-card p-5 shadow-xs">
+                <h3 className="mb-3 text-base font-bold text-foreground">
+                  Cancellation Reasons Breakdown (Last 30 Days)
+                </h3>
+                {!opsAnalytics || opsAnalytics.cancelReasons.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">
+                    No cancelled orders recorded in the last 30 days.
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    {opsAnalytics.cancelReasons.map((r) => (
+                      <div key={r.code} className="space-y-1">
+                        <div className="flex items-center justify-between text-sm">
+                          <span className="font-semibold text-foreground">
+                            {r.labelBn} ({r.labelEn})
+                          </span>
+                          <span className="font-mono font-bold text-foreground">
+                            {r.count} ({r.sharePct}%)
+                          </span>
+                        </div>
+                        <div className="h-2.5 overflow-hidden rounded-full bg-muted">
+                          <div
+                            className="h-full rounded-full bg-rose-500"
+                            style={{ width: `${Math.min(100, r.sharePct)}%` }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              <section className="rounded-xl border border-border bg-card p-5 shadow-xs">
+                <h3 className="mb-3 text-base font-bold text-foreground">
+                  Moderator Performance Leaderboard (30 Days)
+                </h3>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead className="border-b border-border text-sm uppercase text-muted-foreground">
+                      <tr>
+                        <th className="py-2 pr-3">Moderator</th>
+                        <th className="py-2 pr-3 text-right">Assigned</th>
+                        <th className="py-2 pr-3 text-right">Confirm %</th>
+                        <th className="py-2 pr-3 text-right">Delivery %</th>
+                        <th className="py-2 text-right">Delivered Rev</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border/70">
+                      {(opsAnalytics?.moderatorPerformance || []).map((m) => (
+                        <tr key={m.userId}>
+                          <td className="py-2.5 pr-3 font-semibold text-foreground">
+                            {m.fullName}
+                          </td>
+                          <td className="py-2.5 pr-3 text-right font-mono">
+                            {m.totalAssigned}
+                          </td>
+                          <td className="py-2.5 pr-3 text-right font-mono font-bold text-blue-700 dark:text-blue-400">
+                            {m.confirmRatePct}%
+                          </td>
+                          <td className="py-2.5 pr-3 text-right font-mono font-bold text-emerald-700 dark:text-emerald-400">
+                            {m.deliveryRatePct}%
+                          </td>
+                          <td className="py-2.5 text-right font-mono font-bold">
+                            {formatBdt(m.deliveredRevenuePoisha)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            </div>
           </div>
         )}
       </div>
@@ -1152,15 +1812,19 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                 <Sparkles className="h-4 w-4 text-teal-600 dark:text-teal-400" />
                 Smart Paste-to-Order (Bangla / English WhatsApp)
               </span>
-              <Badge variant="outline">Auto-detects Phone, Dhaka ৳70/৳120 &amp; SKU</Badge>
+              <Badge variant="outline">
+                Auto-detects Phone, Dhaka ৳70/৳120 &amp; SKU
+              </Badge>
             </div>
             <div className="flex flex-col gap-2 sm:flex-row">
               <Textarea
                 rows={2}
                 value={smartPasteText}
                 onChange={(e) => setSmartPasteText(e.target.value)}
-                placeholder={'Paste raw customer chat: e.g.\nনাম: রাশেদ করিম\nফোন: ০১৭১১-২২৩৩৪৪\nঠিকানা: উত্তরা সেক্টর ৭, ঢাকা'}
-                className="min-h-[60px] flex-1 bg-background text-sm"
+                placeholder={
+                  'Paste raw customer chat: e.g.\nনাম: রাশেদ করিম\nফোন: ০১৭১১-২২৩৩৪৪\nঠিকানা: উত্তরা সেক্টর ৭, ঢাকা'
+                }
+                className="min-h-15 flex-1 bg-background text-sm"
               />
               <Button
                 type="button"
@@ -1181,7 +1845,9 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                   if (parsed.customerAddress) setMAddress(parsed.customerAddress);
                   setMDeliveryBdt(parsed.deliveryChargeBdt);
                   if (parsed.matchedVariantId) {
-                    const matched = variants.find((v) => v.id === parsed.matchedVariantId);
+                    const matched = variants.find(
+                      (v) => v.id === parsed.matchedVariantId,
+                    );
                     if (matched) {
                       setMItems([
                         {
@@ -1246,9 +1912,12 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                 )}
               </div>
               <p className="mt-1 text-sm text-muted-foreground">
-                Past Orders: <strong>{mPhonePreview.stats.totalOrders}</strong> · Delivered:{' '}
-                <strong>{mPhonePreview.stats.deliveredCount}</strong> · Returned:{' '}
-                <strong className="text-rose-600">{mPhonePreview.stats.returnedCount}</strong>
+                Past Orders: <strong>{mPhonePreview.stats.totalOrders}</strong> ·
+                Delivered: <strong>{mPhonePreview.stats.deliveredCount}</strong> ·
+                Returned:{' '}
+                <strong className="text-rose-600">
+                  {mPhonePreview.stats.returnedCount}
+                </strong>
                 {mPhonePreview.fraudCache?.successRatePct != null &&
                   ` · BDCourier: ${mPhonePreview.fraudCache.successRatePct}%`}
               </p>
@@ -1262,6 +1931,43 @@ export function OrdersClient({ businessId }: { businessId: string }) {
               onChange={(e) => setMName(e.target.value)}
               placeholder="Customer Full Name *"
             />
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <Label className="mb-1.5 block">District (Auto Shipping Zone)</Label>
+                <AppSelect
+                  value={mDistrict}
+                  onValueChange={(val) => {
+                    setMDistrict(val);
+                    const upas = getUpazilasForDistrict(val);
+                    const nextUpa = upas[0] || '';
+                    setMUpazila(nextUpa);
+                    recomputeManualShippingAndWeight(val, nextUpa, mItems);
+                  }}
+                  options={BD_DISTRICTS.map((d) => ({
+                    value: d.name,
+                    label: d.name,
+                  }))}
+                />
+              </div>
+              <div>
+                <Label className="mb-1.5 block">Upazila / Thana</Label>
+                <AppSelect
+                  value={mUpazila}
+                  onValueChange={(val) => {
+                    setMUpazila(val);
+                    recomputeManualShippingAndWeight(mDistrict, val, mItems);
+                  }}
+                  options={
+                    getUpazilasForDistrict(mDistrict).length > 0
+                      ? getUpazilasForDistrict(mDistrict).map((u) => ({
+                          value: u,
+                          label: u,
+                        }))
+                      : [{ value: '', label: 'Select Upazila...' }]
+                  }
+                />
+              </div>
+            </div>
             <Textarea
               required
               rows={2}
@@ -1303,20 +2009,20 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                     value={it.variantId || ''}
                     onValueChange={(val) => {
                       const found = variants.find((v) => v.id === val);
-                      setMItems((prev) =>
-                        prev.map((row, rIdx) =>
-                          rIdx === idx && found
-                            ? {
-                                variantId: found.id,
-                                sku: found.sku,
-                                title: found.product.name,
-                                variantLabel: found.variantName,
-                                quantity: row.quantity,
-                                unitPriceBdt: poishaToBdt(found.retailPricePoisha),
-                              }
-                            : row,
-                        ),
+                      const nextItems = mItems.map((row, rIdx) =>
+                        rIdx === idx && found
+                          ? {
+                              variantId: found.id,
+                              sku: found.sku,
+                              title: found.product.name,
+                              variantLabel: found.variantName,
+                              quantity: row.quantity,
+                              unitPriceBdt: poishaToBdt(found.retailPricePoisha),
+                            }
+                          : row,
                       );
+                      setMItems(nextItems);
+                      recomputeManualShippingAndWeight(mDistrict, mUpazila, nextItems);
                     }}
                     options={[
                       { value: '', label: 'Custom SKU...' },
@@ -1331,13 +2037,13 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                   type="number"
                   min={1}
                   value={it.quantity}
-                  onChange={(e) =>
-                    setMItems((prev) =>
-                      prev.map((r, rIdx) =>
-                        rIdx === idx ? { ...r, quantity: Number(e.target.value) } : r,
-                      ),
-                    )
-                  }
+                  onChange={(e) => {
+                    const nextItems = mItems.map((r, rIdx) =>
+                      rIdx === idx ? { ...r, quantity: Number(e.target.value) } : r,
+                    );
+                    setMItems(nextItems);
+                    recomputeManualShippingAndWeight(mDistrict, mUpazila, nextItems);
+                  }}
                   className="col-span-2 font-mono"
                 />
                 <Input
@@ -1357,7 +2063,9 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                   type="button"
                   variant="ghost"
                   size="icon-sm"
-                  onClick={() => setMItems((prev) => prev.filter((_, rIdx) => rIdx !== idx))}
+                  onClick={() =>
+                    setMItems((prev) => prev.filter((_, rIdx) => rIdx !== idx))
+                  }
                   className="col-span-1 text-rose-500 hover:bg-rose-50 hover:text-rose-700"
                 >
                   <Trash2 className="h-4 w-4" />
@@ -1366,7 +2074,7 @@ export function OrdersClient({ businessId }: { businessId: string }) {
             ))}
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <div>
               <Label className="mb-1.5 block">Delivery Charge (৳)</Label>
               <Input
@@ -1397,6 +2105,95 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                 className="font-mono"
               />
             </div>
+            <div>
+              <Label className="mb-1.5 block">Parcel Weight (g)</Label>
+              <Input
+                type="number"
+                min={0}
+                value={mWeightGrams}
+                onChange={(e) => setMWeightGrams(Number(e.target.value))}
+                className="font-mono"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div>
+              <Label className="mb-1.5 block">Payment Method</Label>
+              <AppSelect
+                value={mPaymentMethod}
+                onValueChange={setMPaymentMethod}
+                options={[
+                  { value: 'COD', label: 'Cash on Delivery (COD)' },
+                  { value: 'BKASH', label: 'bKash' },
+                  { value: 'NAGAD', label: 'Nagad' },
+                  { value: 'BANK', label: 'Bank Transfer' },
+                  { value: 'SSLCOMMERZ', label: 'SSLCommerz' },
+                ]}
+              />
+            </div>
+            <div>
+              <Label className="mb-1.5 block">Transaction ID (Optional)</Label>
+              <Input
+                value={mTransactionId}
+                onChange={(e) => setMTransactionId(e.target.value)}
+                placeholder="e.g., BKS92A8F1"
+                className="font-mono"
+              />
+            </div>
+            <div>
+              <Label className="mb-1.5 block">Coupon Code (Optional)</Label>
+              <div className="flex gap-1.5">
+                <Input
+                  value={mCouponCode}
+                  onChange={(e) => setMCouponCode(e.target.value.toUpperCase())}
+                  placeholder="e.g., EID10"
+                  className="font-mono uppercase"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={async () => {
+                    if (!mCouponCode.trim()) return;
+                    try {
+                      const res = await apiRequest<{
+                        valid: boolean;
+                        reason?: string | null;
+                        discountBdt: number;
+                        freeShipping: boolean;
+                      }>(`/businesses/${businessId}/coupons/validate`, {
+                        method: 'POST',
+                        body: {
+                          code: mCouponCode.trim(),
+                          subtotalBdt: manualSubtotalBdt,
+                          deliveryChargeBdt: Number(mDeliveryBdt),
+                          customerPhone: mPhone || undefined,
+                        },
+                      });
+                      if (!res.valid) {
+                        toast.error(res.reason || 'Coupon is not valid');
+                        return;
+                      }
+                      if (res.freeShipping) {
+                        setMDeliveryBdt(0);
+                        toast.success(`Coupon ${mCouponCode} applied: Free Shipping!`);
+                      } else {
+                        setMDiscountBdt(res.discountBdt);
+                        toast.success(
+                          `Coupon ${mCouponCode} applied: ৳${res.discountBdt} off`,
+                        );
+                      }
+                    } catch (err) {
+                      toast.error(
+                        err instanceof Error ? err.message : 'Coupon check failed',
+                      );
+                    }
+                  }}
+                >
+                  Apply
+                </Button>
+              </div>
+            </div>
           </div>
 
           <Input
@@ -1408,7 +2205,9 @@ export function OrdersClient({ businessId }: { businessId: string }) {
           <div className="flex items-center justify-between rounded-xl bg-slate-900 p-4 text-white">
             <div>
               <p className="text-xs text-slate-400">Grand Total</p>
-              <p className="font-mono text-xl font-extrabold">৳{manualTotalBdt.toLocaleString('en-IN')}</p>
+              <p className="font-mono text-xl font-extrabold">
+                ৳{manualTotalBdt.toLocaleString('en-IN')}
+              </p>
             </div>
             <div className="text-right">
               <p className="text-xs text-teal-300">Collectible COD</p>
@@ -1433,7 +2232,9 @@ export function OrdersClient({ businessId }: { businessId: string }) {
       <SlideOver
         open={Boolean(detailOrder)}
         onClose={() => setDetailOrder(null)}
-        title={detailOrder ? `${detailOrder.orderNumber} — ${detailOrder.customerName}` : ''}
+        title={
+          detailOrder ? `${detailOrder.orderNumber} — ${detailOrder.customerName}` : ''
+        }
         subtitle={
           detailOrder
             ? `${detailOrder.normalizedPhone} · ${detailOrder.source} · ${new Date(detailOrder.createdAt).toLocaleString()}`
@@ -1443,7 +2244,7 @@ export function OrdersClient({ businessId }: { businessId: string }) {
       >
         {detailOrder && (
           <div className="space-y-4 text-sm">
-            {/* Drawer Sub-Tabs */}
+            {/* Drawer Sub-Tabs & Quick Contact Strip */}
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
               <Tabs
                 value={detailTab}
@@ -1455,34 +2256,123 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                   <TabsTrigger value="EDIT">{t.orders.editOrder}</TabsTrigger>
                 </TabsList>
               </Tabs>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => copyWhatsAppSummary(detailOrder)}
-              >
-                <Copy className="h-4 w-4" /> WhatsApp Copy
-              </Button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button asChild variant="outline" size="sm">
+                  <a href={`tel:${detailOrder.normalizedPhone}`}>
+                    <Phone className="h-4 w-4 text-blue-600" /> Call
+                  </a>
+                </Button>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button type="button" variant="outline" size="sm">
+                      <MessageCircle className="h-4 w-4 text-emerald-600" />
+                      WhatsApp
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-60">
+                    <DropdownMenuLabel>Send Bangla Template</DropdownMenuLabel>
+                    <DropdownMenuSeparator />
+                    {(
+                      [
+                        ['Confirm Message', opSettings.whatsappTemplates.confirmBn],
+                        ['No-Answer Follow-up', opSettings.whatsappTemplates.noAnswerBn],
+                        ['Advance Payment Request', opSettings.whatsappTemplates.advancePaymentBn],
+                      ] as const
+                    ).map(([label, tpl]) => (
+                      <DropdownMenuItem key={label} asChild>
+                        <a
+                          href={buildWhatsAppUrl(detailOrder.normalizedPhone, tpl, {
+                            name: detailOrder.customerName,
+                            orderNumber: detailOrder.orderNumber,
+                            total: poishaToBdt(detailOrder.totalPoisha),
+                            businessName,
+                          })}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          <MessageCircle className="h-4 w-4 text-emerald-600" />
+                          <span>{label}</span>
+                        </a>
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => copyWhatsAppSummary(detailOrder)}
+                >
+                  <Copy className="h-4 w-4" /> Summary
+                </Button>
+              </div>
             </div>
 
             {detailTab === 'OVERVIEW' && (
               <div className="space-y-4">
                 <div className="grid gap-3 rounded-xl border border-border bg-muted/40 p-4 sm:grid-cols-2">
                   <div>
-                    <p className="text-xs font-semibold uppercase text-muted-foreground">Status &amp; Courier</p>
-                    <div className="mt-1.5 flex items-center gap-2">
+                    <p className="text-sm font-semibold uppercase text-muted-foreground">
+                      Status &amp; Courier
+                    </p>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2">
                       <StatusBadge status={detailOrder.status} />
                       <StatusBadge status={detailOrder.fraudStatus} />
+                      <Badge variant="outline">{detailOrder.paymentStatus}</Badge>
                     </div>
-                    <p className="mt-2 text-foreground">{detailOrder.customerAddress}</p>
+                    <div className="mt-2 flex items-start gap-1.5">
+                      <p className="flex-1 text-foreground">
+                        {detailOrder.customerAddress}
+                        {detailOrder.upazila || detailOrder.district
+                          ? ` (${[detailOrder.upazila, detailOrder.district].filter(Boolean).join(', ')})`
+                          : ''}
+                      </p>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        title="Copy address"
+                        onClick={() => {
+                          navigator.clipboard.writeText(detailOrder.customerAddress);
+                          toast.success('Copied address');
+                        }}
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
                     {detailOrder.shipment?.trackingCode && (
-                      <p className="mt-1 font-mono font-bold text-teal-700 dark:text-teal-400">
-                        {detailOrder.shipment.provider}: {detailOrder.shipment.trackingCode}
+                      <div className="mt-1.5 flex items-center gap-1.5">
+                        <p className="font-mono font-bold text-teal-700 dark:text-teal-400">
+                          {detailOrder.shipment.provider}:{' '}
+                          {detailOrder.shipment.trackingCode}
+                        </p>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          title="Copy tracking code"
+                          onClick={() => {
+                            navigator.clipboard.writeText(
+                              detailOrder.shipment?.trackingCode || '',
+                            );
+                            toast.success('Copied tracking code');
+                          }}
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    )}
+                    {detailOrder.transactionId && (
+                      <p className="mt-1 font-mono text-sm text-muted-foreground">
+                        TrxID: {detailOrder.transactionId}
                       </p>
                     )}
                   </div>
                   <div className="text-right font-mono">
-                    <p className="text-xs uppercase text-muted-foreground">Order Financials</p>
+                    <p className="text-sm uppercase text-muted-foreground">
+                      Order Financials
+                    </p>
                     <p className="mt-1 text-lg font-extrabold text-foreground">
                       Total: {formatBdt(detailOrder.totalPoisha)}
                     </p>
@@ -1493,12 +2383,63 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                     <p className="font-bold text-teal-700 dark:text-teal-400">
                       COD Payable: {formatBdt(detailOrder.codAmountPoisha)}
                     </p>
+                    {detailOrder.parcelWeightGrams && (
+                      <p className="mt-1 text-sm text-muted-foreground">
+                        Weight: {(detailOrder.parcelWeightGrams / 1000).toFixed(2)} kg
+                      </p>
+                    )}
                   </div>
                 </div>
 
-                {/* Quick Status Transitions */}
+                {/* Quick Status Transitions & 1-Click Confirm & Book */}
                 <div className="flex flex-wrap gap-2">
-                  {(['CONFIRMED', 'PACKING', 'FOLLOW_UP', 'CANCELLED'] as const).map((st) => (
+                  {(detailOrder.status === 'PENDING' ||
+                    detailOrder.status === 'FOLLOW_UP') && (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button
+                          type="button"
+                          variant="brand"
+                          size="sm"
+                          disabled={confirmBusyId === detailOrder.id}
+                        >
+                          <CheckCircle2 className="h-4 w-4" />
+                          {t.orders.confirmAndBook}
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="start" className="w-56">
+                        <DropdownMenuItem
+                          onClick={() => confirmAndDispatchOrder(detailOrder, 'STEADFAST')}
+                        >
+                          <Truck className="h-4 w-4 text-teal-600" />
+                          Confirm &amp; Book Steadfast
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onClick={() => confirmAndDispatchOrder(detailOrder, 'PATHAO')}
+                        >
+                          <Truck className="h-4 w-4 text-indigo-600" />
+                          Confirm &amp; Book Pathao
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onClick={() => confirmAndDispatchOrder(detailOrder, 'REDX')}
+                        >
+                          <Truck className="h-4 w-4 text-rose-600" />
+                          Confirm &amp; Book RedX
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem
+                          onClick={() =>
+                            confirmAndDispatchOrder(detailOrder, undefined, true)
+                          }
+                        >
+                          <CheckCircle2 className="h-4 w-4" />
+                          Confirm Only
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  )}
+                  {(['CONFIRMED', 'PACKING', 'FOLLOW_UP'] as const).map((st) => (
                     <Button
                       key={st}
                       type="button"
@@ -1512,13 +2453,32 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                   {!detailOrder.shipment?.trackingCode && (
                     <Button
                       type="button"
-                      variant="brand"
+                      variant="outline"
                       size="sm"
                       onClick={() => setDispatchOrder(detailOrder)}
                     >
                       <Truck className="h-4 w-4" /> Dispatch Courier
                     </Button>
                   )}
+                  {detailOrder.status !== 'CANCELLED' &&
+                    detailOrder.status !== 'DELIVERED' && (
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        size="sm"
+                        onClick={() =>
+                          setCancelTarget({
+                            orderId: detailOrder.id,
+                            businessId,
+                            orderNumber: detailOrder.orderNumber,
+                            customerName: detailOrder.customerName,
+                            customerPhone: detailOrder.normalizedPhone,
+                          })
+                        }
+                      >
+                        <Ban className="h-4 w-4" /> Cancel with Reason
+                      </Button>
+                    )}
                 </div>
 
                 {/* Items List */}
@@ -1526,7 +2486,10 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                   <p className="mb-2 font-bold text-foreground">Line Items</p>
                   <div className="divide-y divide-border/70">
                     {detailOrder.items.map((it) => (
-                      <div key={it.id} className="flex items-center justify-between py-2.5">
+                      <div
+                        key={it.id}
+                        className="flex items-center justify-between py-2.5"
+                      >
                         <div>
                           <p className="font-semibold text-foreground">{it.title}</p>
                           <p className="font-mono text-xs text-muted-foreground">
@@ -1537,7 +2500,9 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                           <span className="text-muted-foreground">
                             {formatBdt(it.unitPricePoisha)} × {it.quantity} ={' '}
                           </span>
-                          <strong className="text-foreground">{formatBdt(it.lineTotalPoisha)}</strong>
+                          <strong className="text-foreground">
+                            {formatBdt(it.lineTotalPoisha)}
+                          </strong>
                         </div>
                       </div>
                     ))}
@@ -1545,7 +2510,10 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                 </div>
 
                 {/* Moderator Call Tag & Note Logger */}
-                <form onSubmit={handleAddNote} className="space-y-3 rounded-xl border border-border bg-muted/40 p-4">
+                <form
+                  onSubmit={handleAddNote}
+                  className="space-y-3 rounded-xl border border-border bg-muted/40 p-4"
+                >
                   <p className="flex items-center gap-1.5 font-bold text-foreground">
                     <MessageSquarePlus className="h-4 w-4 text-teal-600" />
                     Log Moderator Call Note
@@ -1583,13 +2551,17 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                   <div className="space-y-2">
                     <p className="font-bold text-foreground">Moderator Call Timeline</p>
                     {detailOrder.notes.map((n) => (
-                      <div key={n.id} className="rounded-lg border border-border bg-card p-3">
+                      <div
+                        key={n.id}
+                        className="rounded-lg border border-border bg-card p-3"
+                      >
                         <div className="flex items-center justify-between">
                           <Badge variant="secondary" className="font-mono">
                             {n.callTag || 'NOTE'}
                           </Badge>
                           <span className="text-xs text-muted-foreground">
-                            {n.author?.fullName || 'System'} · {new Date(n.createdAt).toLocaleString()}
+                            {n.author?.fullName || 'System'} ·{' '}
+                            {new Date(n.createdAt).toLocaleString()}
                           </span>
                         </div>
                         <p className="mt-1.5 text-foreground">{n.content}</p>
@@ -1633,7 +2605,9 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                 {customerProfile.fraudCache?.rawCourierData && (
                   <div className="rounded-xl border border-border p-4">
                     <div className="mb-2.5 flex items-center justify-between">
-                      <span className="font-bold text-foreground">BDCourier Cross-Courier Ratio</span>
+                      <span className="font-bold text-foreground">
+                        BDCourier Cross-Courier Ratio
+                      </span>
                       <Button
                         type="button"
                         variant="link"
@@ -1648,21 +2622,34 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                       {Object.entries(customerProfile.fraudCache.rawCourierData)
                         .filter(([k, v]) => k !== 'summary' && v && typeof v === 'object')
                         .map(([courier, stats]) => {
-                          const total = Number(stats.total_parcel ?? stats.total_parcels ?? stats.total ?? 0);
-                          const ok = Number(stats.success_parcel ?? stats.total_delivered ?? stats.delivered ?? 0);
+                          const total = Number(
+                            stats.total_parcel ?? stats.total_parcels ?? stats.total ?? 0,
+                          );
+                          const ok = Number(
+                            stats.success_parcel ??
+                              stats.total_delivered ??
+                              stats.delivered ??
+                              0,
+                          );
                           if (total === 0) return null;
                           const pct = Math.round((ok / total) * 100);
                           return (
                             <div key={courier} className="rounded-lg bg-muted/50 p-3">
                               <div className="flex justify-between font-mono text-sm">
-                                <span className="font-bold uppercase text-foreground">{courier}</span>
+                                <span className="font-bold uppercase text-foreground">
+                                  {courier}
+                                </span>
                                 <span>
                                   {ok}/{total} ({pct}%)
                                 </span>
                               </div>
                               <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-muted">
                                 <div
-                                  className={pct >= 75 ? 'h-full bg-teal-600' : 'h-full bg-rose-500'}
+                                  className={
+                                    pct >= 75
+                                      ? 'h-full bg-teal-600'
+                                      : 'h-full bg-rose-500'
+                                  }
                                   style={{ width: `${pct}%` }}
                                 />
                               </div>
@@ -1681,7 +2668,8 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                         : 'Not on Fraud Blacklist'}
                     </p>
                     <p className="text-sm text-rose-700 dark:text-rose-300">
-                      Also has {customerProfile.stats.otherBusinessesOrderCount} order(s) in sister businesses.
+                      Also has {customerProfile.stats.otherBusinessesOrderCount} order(s)
+                      in sister businesses.
                     </p>
                   </div>
                   <Button
@@ -1689,7 +2677,10 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                     variant="destructive"
                     size="sm"
                     onClick={() =>
-                      handleBlacklistCustomer(detailOrder.normalizedPhone, detailOrder.customerName)
+                      handleBlacklistCustomer(
+                        detailOrder.normalizedPhone,
+                        detailOrder.customerName,
+                      )
                     }
                   >
                     <Ban className="h-4 w-4" /> Blacklist Phone
@@ -1697,19 +2688,28 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                 </div>
 
                 <div>
-                  <p className="mb-2 font-bold text-foreground">Order History in This Business</p>
+                  <p className="mb-2 font-bold text-foreground">
+                    Order History in This Business
+                  </p>
                   <div className="divide-y divide-border/70 rounded-xl border border-border">
                     {customerProfile.orders.map((ord) => (
-                      <div key={ord.id} className="flex items-center justify-between px-3.5 py-2.5">
+                      <div
+                        key={ord.id}
+                        className="flex items-center justify-between px-3.5 py-2.5"
+                      >
                         <div>
-                          <span className="font-mono font-bold text-foreground">{ord.orderNumber}</span>
+                          <span className="font-mono font-bold text-foreground">
+                            {ord.orderNumber}
+                          </span>
                           <span className="ml-2 text-muted-foreground">
                             {ord.items.map((i) => `${i.title} ×${i.quantity}`).join(', ')}
                           </span>
                         </div>
                         <div className="flex items-center gap-2">
                           <StatusBadge status={ord.status} />
-                          <span className="font-mono font-bold">{formatBdt(ord.totalPoisha)}</span>
+                          <span className="font-mono font-bold">
+                            {formatBdt(ord.totalPoisha)}
+                          </span>
                         </div>
                       </div>
                     ))}
@@ -1736,6 +2736,38 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                       value={editPhone}
                       onChange={(e) => setEditPhone(e.target.value)}
                       className="font-mono"
+                    />
+                  </div>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <Label className="mb-1.5 block">District</Label>
+                    <AppSelect
+                      value={editDistrict}
+                      onValueChange={(val) => {
+                        setEditDistrict(val);
+                        const upas = getUpazilasForDistrict(val);
+                        setEditUpazila(upas[0] || '');
+                      }}
+                      options={[
+                        { value: '', label: 'Select District...' },
+                        ...BD_DISTRICTS.map((d) => ({ value: d.name, label: d.name })),
+                      ]}
+                    />
+                  </div>
+                  <div>
+                    <Label className="mb-1.5 block">Upazila</Label>
+                    <AppSelect
+                      value={editUpazila}
+                      onValueChange={setEditUpazila}
+                      options={
+                        getUpazilasForDistrict(editDistrict).length > 0
+                          ? getUpazilasForDistrict(editDistrict).map((u) => ({
+                              value: u,
+                              label: u,
+                            }))
+                          : [{ value: '', label: 'Select Upazila...' }]
+                      }
                     />
                   </div>
                 </div>
@@ -1768,7 +2800,9 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                 {!detailOrder.stockDeducted ? (
                   <div className="space-y-2.5 rounded-xl border border-border bg-muted/40 p-3.5">
                     <div className="flex items-center justify-between">
-                      <span className="font-bold text-foreground">Upsell / Edit Order Items</span>
+                      <span className="font-bold text-foreground">
+                        Upsell / Edit Order Items
+                      </span>
                       <Button
                         type="button"
                         size="sm"
@@ -1811,7 +2845,9 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                           onChange={(e) =>
                             setEditItems((prev) =>
                               prev.map((r, rIdx) =>
-                                rIdx === idx ? { ...r, quantity: Number(e.target.value) } : r,
+                                rIdx === idx
+                                  ? { ...r, quantity: Number(e.target.value) }
+                                  : r,
                               ),
                             )
                           }
@@ -1824,7 +2860,9 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                           onChange={(e) =>
                             setEditItems((prev) =>
                               prev.map((r, rIdx) =>
-                                rIdx === idx ? { ...r, unitPriceBdt: Number(e.target.value) } : r,
+                                rIdx === idx
+                                  ? { ...r, unitPriceBdt: Number(e.target.value) }
+                                  : r,
                               ),
                             )
                           }
@@ -1846,11 +2884,12 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                   </div>
                 ) : (
                   <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
-                    Stock has already been physically deducted for courier dispatch — line items are locked.
+                    Stock has already been physically deducted for courier dispatch — line
+                    items are locked.
                   </p>
                 )}
 
-                <div className="grid grid-cols-3 gap-3">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                   <div>
                     <Label className="mb-1.5 block">Delivery (৳)</Label>
                     <Input
@@ -1881,9 +2920,73 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                       className="font-mono"
                     />
                   </div>
+                  <div>
+                    <Label className="mb-1.5 block">Weight (g)</Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      value={editWeightGrams}
+                      onChange={(e) => setEditWeightGrams(Number(e.target.value))}
+                      className="font-mono"
+                    />
+                  </div>
                 </div>
 
-                <div className="flex justify-end pt-2">
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div>
+                    <Label className="mb-1.5 block">Payment Status</Label>
+                    <AppSelect
+                      value={editPaymentStatus}
+                      onValueChange={setEditPaymentStatus}
+                      options={[
+                        { value: 'UNPAID', label: 'UNPAID' },
+                        { value: 'PARTIAL', label: 'PARTIAL' },
+                        { value: 'PAID', label: 'PAID' },
+                        { value: 'REFUNDED', label: 'REFUNDED' },
+                      ]}
+                    />
+                  </div>
+                  <div>
+                    <Label className="mb-1.5 block">Transaction ID</Label>
+                    <Input
+                      value={editTransactionId}
+                      onChange={(e) => setEditTransactionId(e.target.value)}
+                      placeholder="bKash / Nagad TrxID"
+                      className="font-mono"
+                    />
+                  </div>
+                  <div>
+                    <Label className="mb-1.5 block">Coupon Code</Label>
+                    <Input
+                      value={editCouponCode}
+                      onChange={(e) => setEditCouponCode(e.target.value.toUpperCase())}
+                      className="font-mono uppercase"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap justify-between gap-2 pt-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      const sub = editItems.reduce(
+                        (s, i) => s + i.unitPriceBdt * i.quantity,
+                        0,
+                      );
+                      const res = calculateShippingChargeBdt({
+                        district: editDistrict,
+                        upazila: editUpazila,
+                        subtotalBdt: sub,
+                        businessDefaults: opSettings,
+                      });
+                      setEditDeliveryBdt(res.chargeBdt);
+                      toast.info(`Zone ${res.zone}: delivery set to ৳${res.chargeBdt}`);
+                    }}
+                  >
+                    Recalculate Zone Delivery
+                  </Button>
                   <Button type="submit" variant="brand">
                     Save Order Changes
                   </Button>
@@ -1931,7 +3034,11 @@ export function OrdersClient({ businessId }: { businessId: string }) {
             />
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="outline" onClick={() => setDispatchOrder(null)}>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setDispatchOrder(null)}
+            >
               Cancel
             </Button>
             <Button type="submit" variant="brand">
@@ -1974,7 +3081,11 @@ export function OrdersClient({ businessId }: { businessId: string }) {
             />
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="outline" onClick={() => setBulkDispatchOpen(false)}>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setBulkDispatchOpen(false)}
+            >
               Cancel
             </Button>
             <Button type="submit" variant="brand" disabled={bulkBusy}>
@@ -1989,7 +3100,10 @@ export function OrdersClient({ businessId }: { businessId: string }) {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 print:static print:block print:bg-white print:p-0">
           <div className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl print:max-h-none print:rounded-none print:shadow-none">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-6 py-4 no-print">
-              <Tabs value={printMode} onValueChange={(v) => setPrintMode(v as 'STICKERS' | 'PICKLIST')}>
+              <Tabs
+                value={printMode}
+                onValueChange={(v) => setPrintMode(v as 'STICKERS' | 'PICKLIST')}
+              >
                 <TabsList>
                   <TabsTrigger value="STICKERS">
                     4×6 Thermal Stickers ({printPayload.orders.length})
@@ -2000,10 +3114,20 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                 </TabsList>
               </Tabs>
               <div className="flex gap-2">
-                <Button type="button" variant="outline" size="sm" onClick={() => setPrintPayload(null)}>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setPrintPayload(null)}
+                >
                   Close
                 </Button>
-                <Button type="button" variant="brand" size="sm" onClick={() => window.print()}>
+                <Button
+                  type="button"
+                  variant="brand"
+                  size="sm"
+                  onClick={() => window.print()}
+                >
                   <Printer className="h-4 w-4" /> Print Now
                 </Button>
               </div>
@@ -2018,7 +3142,8 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                     </h3>
                     <p className="text-xs text-slate-500">
                       {printPayload.orders.length} Orders · Generated{' '}
-                      {new Date(printPayload.generatedAt).toLocaleString()} (Bundles auto-expanded)
+                      {new Date(printPayload.generatedAt).toLocaleString()} (Bundles
+                      auto-expanded)
                     </p>
                   </div>
                   <table className="w-full text-left text-xs">
@@ -2074,8 +3199,12 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                         </p>
                       )}
                       <div className="my-3 text-sm">
-                        <p className="font-extrabold text-slate-900">{ord.customerName}</p>
-                        <p className="font-mono font-bold text-slate-800">{ord.normalizedPhone}</p>
+                        <p className="font-extrabold text-slate-900">
+                          {ord.customerName}
+                        </p>
+                        <p className="font-mono font-bold text-slate-800">
+                          {ord.normalizedPhone}
+                        </p>
                         <p className="mt-1 text-xs leading-snug text-slate-700">
                           {ord.customerAddress}
                         </p>
@@ -2095,6 +3224,11 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                           <span>Total</span>
                           <span className="font-mono">{formatBdt(ord.totalPoisha)}</span>
                         </div>
+                        {opSettings.invoiceFooterNote && (
+                          <p className="mt-2 border-t border-dashed border-slate-300 pt-1 text-[11px] text-slate-600">
+                            {opSettings.invoiceFooterNote}
+                          </p>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -2104,6 +3238,34 @@ export function OrdersClient({ businessId }: { businessId: string }) {
           </div>
         </div>
       )}
+
+      <CancelOrderModal
+        target={cancelTarget}
+        onClose={() => setCancelTarget(null)}
+        onConfirmCancel={async ({
+          target,
+          cancelReasonCode,
+          cancelReasonNote,
+          addToBlacklist,
+        }) => {
+          await changeStatus(target.orderId, 'CANCELLED', {
+            cancelReasonCode,
+            cancelReasonNote: cancelReasonNote || undefined,
+          });
+          if (addToBlacklist) {
+            await apiRequest('/fraud', {
+              method: 'POST',
+              body: {
+                businessId: target.businessId,
+                phone: target.customerPhone,
+                customerName: target.customerName,
+                severity: 'BLOCKED',
+                reason: cancelReasonNote || `Cancelled (${cancelReasonCode})`,
+              },
+            }).catch(() => {});
+          }
+        }}
+      />
     </AppShell>
   );
 }

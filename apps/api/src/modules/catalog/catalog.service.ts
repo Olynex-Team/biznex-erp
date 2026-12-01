@@ -1,14 +1,19 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma, ProductSourcingMode } from '@biznex/database';
+import { Prisma, ProductSourcingMode, StockMovementType } from '@biznex/database';
 import { bdtToPoisha } from '@biznex/shared';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
+import { WebhookDispatcherService } from '../../common/webhooks/webhook-dispatcher.service';
 import { AuthenticatedUser } from '../../common/auth/auth.decorators';
+import { parseCatalogCsv } from './catalog-csv.util';
 import {
+  BulkImportCatalogDto,
+  BulkUpdateVariantsDto,
   CreateProductDto,
   CreateVariantInputDto,
   UpdateProductDto,
@@ -29,6 +34,7 @@ export class CatalogService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
+    private readonly webhooks: WebhookDispatcherService,
   ) {}
 
   async listProducts(
@@ -134,6 +140,7 @@ export class CatalogService {
             sourcingMode: true,
             isBundle: true,
             trackExpiry: true,
+            deliveryRates: true,
           },
         },
         stockLevels: {
@@ -188,6 +195,8 @@ export class CatalogService {
           name: dto.name.trim(),
           slug,
           category: dto.category?.trim() || null,
+          collections: (dto.collections || []).map((c) => c.trim()).filter(Boolean),
+          tags: (dto.tags || []).map((t) => t.trim()).filter(Boolean),
           description: dto.description?.trim() || null,
           sourcingMode:
             (dto.sourcingMode as ProductSourcingMode) ||
@@ -196,6 +205,16 @@ export class CatalogService {
           trackExpiry: Boolean(dto.trackExpiry),
           lowStockAlertAt: dto.lowStockAlertAt ?? 10,
           imageUrl: dto.imageUrl?.trim() || null,
+          galleryUrls: (dto.galleryUrls || []).map((u) => u.trim()).filter(Boolean),
+          deliveryRates: dto.deliveryRates
+            ? (dto.deliveryRates as Prisma.InputJsonValue)
+            : Prisma.JsonNull,
+          packageTiers: dto.packageTiers
+            ? (dto.packageTiers as Prisma.InputJsonValue)
+            : Prisma.JsonNull,
+          optionDefinitions: dto.optionDefinitions
+            ? (dto.optionDefinitions as Prisma.InputJsonValue)
+            : Prisma.JsonNull,
         },
       });
 
@@ -213,6 +232,10 @@ export class CatalogService {
               ? (v.attributes as Prisma.InputJsonValue)
               : Prisma.JsonNull,
             retailPricePoisha: retailPoisha,
+            compareAtPricePoisha:
+              v.compareAtPriceBdt !== undefined
+                ? bdtToPoisha(v.compareAtPriceBdt)
+                : null,
             posPricePoisha:
               v.posPriceBdt !== undefined
                 ? bdtToPoisha(v.posPriceBdt)
@@ -259,6 +282,13 @@ export class CatalogService {
       },
     });
 
+    void this.webhooks.broadcast(user.organizationId, businessId, 'catalog.updated', {
+      action: 'PRODUCT_CREATED',
+      productId: created.id,
+      name: created.name,
+      variantSkus: created.variants.map((v) => v.sku),
+    });
+
     return created;
   }
 
@@ -296,6 +326,10 @@ export class CatalogService {
           ? (dto.attributes as Prisma.InputJsonValue)
           : Prisma.JsonNull,
         retailPricePoisha: retailPoisha,
+        compareAtPricePoisha:
+          dto.compareAtPriceBdt !== undefined
+            ? bdtToPoisha(dto.compareAtPriceBdt)
+            : null,
         posPricePoisha:
           dto.posPriceBdt !== undefined
             ? bdtToPoisha(dto.posPriceBdt)
@@ -323,13 +357,19 @@ export class CatalogService {
       throw new NotFoundException('Variant not found.');
     }
 
-    return this.prisma.client.productVariant.update({
+    const updated = await this.prisma.client.productVariant.update({
       where: { id: variantId },
       data: {
         ...(dto.variantName !== undefined ? { variantName: dto.variantName.trim() } : {}),
         ...(dto.barcode !== undefined ? { barcode: dto.barcode.trim() || null } : {}),
+        ...(dto.attributes !== undefined
+          ? { attributes: dto.attributes as Prisma.InputJsonValue }
+          : {}),
         ...(dto.retailPriceBdt !== undefined
           ? { retailPricePoisha: bdtToPoisha(dto.retailPriceBdt) }
+          : {}),
+        ...(dto.compareAtPriceBdt !== undefined
+          ? { compareAtPricePoisha: bdtToPoisha(dto.compareAtPriceBdt) }
           : {}),
         ...(dto.posPriceBdt !== undefined
           ? { posPricePoisha: bdtToPoisha(dto.posPriceBdt) }
@@ -340,9 +380,19 @@ export class CatalogService {
         ...(dto.defaultCostBdt !== undefined
           ? { defaultCostPoisha: bdtToPoisha(dto.defaultCostBdt) }
           : {}),
+        ...(dto.weightGrams !== undefined ? { weightGrams: dto.weightGrams } : {}),
         ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
       },
     });
+
+    void this.webhooks.broadcast(user.organizationId, businessId, 'catalog.updated', {
+      action: 'VARIANT_UPDATED',
+      productId: updated.productId,
+      variantId: updated.id,
+      sku: updated.sku,
+    });
+
+    return updated;
   }
 
   async updateProduct(
@@ -361,6 +411,12 @@ export class CatalogService {
       data: {
         ...(dto.name !== undefined ? { name: dto.name.trim() } : {}),
         ...(dto.category !== undefined ? { category: dto.category.trim() || null } : {}),
+        ...(dto.collections !== undefined
+          ? { collections: dto.collections.map((c) => c.trim()).filter(Boolean) }
+          : {}),
+        ...(dto.tags !== undefined
+          ? { tags: dto.tags.map((t) => t.trim()).filter(Boolean) }
+          : {}),
         ...(dto.description !== undefined
           ? { description: dto.description.trim() || null }
           : {}),
@@ -372,6 +428,18 @@ export class CatalogService {
           ? { lowStockAlertAt: dto.lowStockAlertAt }
           : {}),
         ...(dto.imageUrl !== undefined ? { imageUrl: dto.imageUrl.trim() || null } : {}),
+        ...(dto.galleryUrls !== undefined
+          ? { galleryUrls: dto.galleryUrls.map((u) => u.trim()).filter(Boolean) }
+          : {}),
+        ...(dto.deliveryRates !== undefined
+          ? { deliveryRates: dto.deliveryRates as Prisma.InputJsonValue }
+          : {}),
+        ...(dto.packageTiers !== undefined
+          ? { packageTiers: dto.packageTiers as Prisma.InputJsonValue }
+          : {}),
+        ...(dto.optionDefinitions !== undefined
+          ? { optionDefinitions: dto.optionDefinitions as Prisma.InputJsonValue }
+          : {}),
         ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
       },
       include: { variants: true },
@@ -387,6 +455,276 @@ export class CatalogService {
       after: { name: updated.name, category: updated.category, isActive: updated.isActive },
     });
 
+    void this.webhooks.broadcast(user.organizationId, businessId, 'catalog.updated', {
+      action: 'PRODUCT_UPDATED',
+      productId: updated.id,
+      name: updated.name,
+      variantSkus: updated.variants.map((v) => v.sku),
+    });
+
     return updated;
+  }
+
+  /**
+   * Bulk price / weight / cost update across multiple SKUs in one atomic transaction.
+   */
+  async bulkUpdateVariants(
+    user: AuthenticatedUser,
+    businessId: string,
+    dto: BulkUpdateVariantsDto,
+  ) {
+    const updatedCount = await this.prisma.client.$transaction(async (tx) => {
+      let count = 0;
+      for (const item of dto.updates) {
+        const res = await tx.productVariant.updateMany({
+          where: {
+            id: item.variantId,
+            organizationId: user.organizationId,
+            businessId,
+          },
+          data: {
+            ...(item.variantName !== undefined ? { variantName: item.variantName.trim() } : {}),
+            ...(item.barcode !== undefined ? { barcode: item.barcode.trim() || null } : {}),
+            ...(item.retailPriceBdt !== undefined
+              ? { retailPricePoisha: bdtToPoisha(item.retailPriceBdt) }
+              : {}),
+            ...(item.compareAtPriceBdt !== undefined
+              ? { compareAtPricePoisha: bdtToPoisha(item.compareAtPriceBdt) }
+              : {}),
+            ...(item.posPriceBdt !== undefined
+              ? { posPricePoisha: bdtToPoisha(item.posPriceBdt) }
+              : {}),
+            ...(item.wholesalePriceBdt !== undefined
+              ? { wholesalePricePoisha: bdtToPoisha(item.wholesalePriceBdt) }
+              : {}),
+            ...(item.defaultCostBdt !== undefined
+              ? { defaultCostPoisha: bdtToPoisha(item.defaultCostBdt) }
+              : {}),
+            ...(item.weightGrams !== undefined ? { weightGrams: item.weightGrams } : {}),
+            ...(item.isActive !== undefined ? { isActive: item.isActive } : {}),
+          },
+        });
+        count += res.count;
+      }
+      return count;
+    });
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      action: 'VARIANTS_BULK_UPDATED',
+      entityType: 'ProductVariant',
+      after: { updatedCount },
+    });
+
+    void this.webhooks.broadcast(user.organizationId, businessId, 'catalog.updated', {
+      action: 'VARIANTS_BULK_UPDATED',
+      updatedCount,
+    });
+
+    return { updatedCount };
+  }
+
+  /**
+   * Bulk CSV catalog importer: creates Products + Variants and optional Opening Stock batches in default warehouse.
+   */
+  async bulkImportCatalog(
+    user: AuthenticatedUser,
+    businessId: string,
+    dto: BulkImportCatalogDto,
+  ) {
+    if (!dto.csvText || !dto.csvText.trim()) {
+      throw new BadRequestException('csvText is required for catalog import.');
+    }
+
+    const { rows, skipped } = parseCatalogCsv(dto.csvText);
+    if (rows.length === 0) {
+      throw new BadRequestException(
+        skipped[0]?.reason || 'No valid product rows found in CSV.',
+      );
+    }
+
+    const existingVariants = await this.prisma.client.productVariant.findMany({
+      where: {
+        businessId,
+        sku: { in: rows.map((r) => r.sku) },
+      },
+      select: { sku: true },
+    });
+    const existingSkuSet = new Set(existingVariants.map((v) => v.sku));
+    const skippedSkus: string[] = [];
+
+    const byProductName = new Map<string, typeof rows>();
+    for (const row of rows) {
+      if (existingSkuSet.has(row.sku)) {
+        skippedSkus.push(row.sku);
+        continue;
+      }
+      existingSkuSet.add(row.sku);
+      const list = byProductName.get(row.productName) || [];
+      list.push(row);
+      byProductName.set(row.productName, list);
+    }
+
+    const result = await this.prisma.client.$transaction(async (tx) => {
+      const warehouse = await tx.warehouse.findFirst({
+        where: { organizationId: user.organizationId, businessId, isActive: true },
+        orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
+      });
+      if (!warehouse) {
+        throw new BadRequestException('Default warehouse not found for this business.');
+      }
+
+      let createdProducts = 0;
+      let createdVariants = 0;
+      let openingStockUnits = 0;
+
+      for (const [productName, groupRows] of byProductName.entries()) {
+        const first = groupRows[0]!;
+        let product = await tx.product.findFirst({
+          where: {
+            organizationId: user.organizationId,
+            businessId,
+            name: { equals: productName, mode: 'insensitive' },
+          },
+        });
+
+        if (!product) {
+          let slug = slugify(productName);
+          const slugTaken = await tx.product.findUnique({
+            where: { businessId_slug: { businessId, slug } },
+          });
+          if (slugTaken) {
+            slug = `${slug}-${Date.now().toString().slice(-4)}`;
+          }
+          product = await tx.product.create({
+            data: {
+              organizationId: user.organizationId,
+              businessId,
+              name: productName,
+              slug,
+              category: first.category ?? null,
+              sourcingMode: (first.sourcingMode as ProductSourcingMode) || ProductSourcingMode.PURCHASED,
+              imageUrl: first.imageUrl ?? null,
+            },
+          });
+          createdProducts += 1;
+        }
+
+        for (const r of groupRows) {
+          const retailPoisha = bdtToPoisha(r.retailPriceBdt);
+          const variant = await tx.productVariant.create({
+            data: {
+              organizationId: user.organizationId,
+              businessId,
+              productId: product.id,
+              sku: r.sku,
+              barcode: r.barcode ?? null,
+              variantName: r.variantName,
+              attributes: r.attributes
+                ? (r.attributes as Prisma.InputJsonValue)
+                : Prisma.JsonNull,
+              retailPricePoisha: retailPoisha,
+              compareAtPricePoisha:
+                r.compareAtPriceBdt !== undefined
+                  ? bdtToPoisha(r.compareAtPriceBdt)
+                  : null,
+              posPricePoisha:
+                r.posPriceBdt !== undefined ? bdtToPoisha(r.posPriceBdt) : retailPoisha,
+              wholesalePricePoisha:
+                r.wholesalePriceBdt !== undefined
+                  ? bdtToPoisha(r.wholesalePriceBdt)
+                  : retailPoisha,
+              defaultCostPoisha: bdtToPoisha(r.defaultCostBdt ?? 0),
+              weightGrams: r.weightGrams ?? null,
+            },
+          });
+          createdVariants += 1;
+
+          if (r.openingStockQty && r.openingStockQty > 0) {
+            const unitCostPoisha = bdtToPoisha(r.defaultCostBdt ?? 0);
+            const batchCode = `IMP-${r.sku}-${Date.now().toString().slice(-5)}`;
+            const batch = await tx.stockBatch.create({
+              data: {
+                organizationId: user.organizationId,
+                businessId,
+                warehouseId: warehouse.id,
+                variantId: variant.id,
+                batchCode,
+                sourceType: 'OPENING',
+                unitCostPoisha,
+                initialQuantity: r.openingStockQty,
+                remainingQuantity: r.openingStockQty,
+              },
+            });
+
+            const level = await tx.stockLevel.upsert({
+              where: {
+                warehouseId_variantId: {
+                  warehouseId: warehouse.id,
+                  variantId: variant.id,
+                },
+              },
+              update: {
+                quantityOnHand: { increment: r.openingStockQty },
+              },
+              create: {
+                organizationId: user.organizationId,
+                businessId,
+                warehouseId: warehouse.id,
+                variantId: variant.id,
+                quantityOnHand: r.openingStockQty,
+              },
+            });
+
+            await tx.stockMovement.create({
+              data: {
+                organizationId: user.organizationId,
+                businessId,
+                warehouseId: warehouse.id,
+                variantId: variant.id,
+                batchId: batch.id,
+                movementType: StockMovementType.IN_RECEIPT,
+                quantityDelta: r.openingStockQty,
+                balanceAfter: level.quantityOnHand,
+                unitCostPoisha,
+                totalCostPoisha: unitCostPoisha * BigInt(r.openingStockQty),
+                referenceType: 'CATALOG_IMPORT',
+                referenceId: batch.batchCode,
+                note: `Opening stock via CSV import (${r.sku})`,
+                createdById: user.id,
+              },
+            });
+            openingStockUnits += r.openingStockQty;
+          }
+        }
+      }
+
+      return { createdProducts, createdVariants, openingStockUnits };
+    });
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      action: 'CATALOG_CSV_IMPORTED',
+      entityType: 'Product',
+      after: {
+        ...result,
+        skippedSkusCount: skippedSkus.length,
+      },
+    });
+
+    void this.webhooks.broadcast(user.organizationId, businessId, 'catalog.updated', {
+      action: 'CATALOG_CSV_IMPORTED',
+      ...result,
+    });
+
+    return {
+      ...result,
+      skippedSkus,
+      skippedRows: skipped,
+    };
   }
 }

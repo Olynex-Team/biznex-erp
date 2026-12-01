@@ -13,6 +13,7 @@ import { bdtToPoisha } from '@biznex/shared';
 import { randomBytes } from 'node:crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
+import { WebhookDispatcherService } from '../../common/webhooks/webhook-dispatcher.service';
 import { AuthenticatedUser } from '../../common/auth/auth.decorators';
 import { LedgerService } from '../ledger/ledger.service';
 import {
@@ -42,6 +43,7 @@ export class InventoryService {
     private readonly prisma: PrismaService,
     private readonly ledger: LedgerService,
     private readonly audit: AuditService,
+    private readonly webhooks: WebhookDispatcherService,
   ) {}
 
   async getDefaultWarehouse(
@@ -346,6 +348,22 @@ export class InventoryService {
       },
     });
 
+    const available = Math.max(
+      0,
+      result.level.quantityOnHand - result.level.quantityAllocated,
+    );
+    void this.webhooks.broadcast(
+      user.organizationId,
+      businessId,
+      'stock.updated',
+      {
+        variantId: variant.id,
+        sku: variant.sku,
+        quantityAvailable: available,
+        quantityOnHand: result.level.quantityOnHand,
+      },
+    );
+
     return result;
   }
 
@@ -480,6 +498,18 @@ export class InventoryService {
         ],
       });
     }
+
+    void this.webhooks.broadcast(
+      user.organizationId,
+      businessId,
+      'stock.updated',
+      {
+        variantId: variant.id,
+        sku: variant.sku,
+        quantityAvailable: Math.max(0, result.balanceAfter),
+        action: dto.action,
+      },
+    );
 
     return result;
   }

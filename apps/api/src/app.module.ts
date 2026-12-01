@@ -5,6 +5,7 @@ import { PrismaModule } from './common/prisma/prisma.module';
 import { LoggingModule } from './common/logging/logging.module';
 import { CryptoModule } from './common/crypto/crypto.module';
 import { AuditModule } from './common/audit/audit.module';
+import { WebhooksModule } from './common/webhooks/webhooks.module';
 import { HealthModule } from './modules/health/health.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { BusinessesModule } from './modules/businesses/businesses.module';
@@ -15,6 +16,9 @@ import { MotherModule } from './modules/mother/mother.module';
 import { CatalogModule } from './modules/catalog/catalog.module';
 import { InventoryModule } from './modules/inventory/inventory.module';
 import { OrdersModule } from './modules/orders/orders.module';
+import { CustomersModule } from './modules/customers/customers.module';
+import { CouponsModule } from './modules/coupons/coupons.module';
+import { NotificationsModule } from './modules/notifications/notifications.module';
 import { ConnectModule } from './modules/connect/connect.module';
 import { CouriersModule } from './modules/couriers/couriers.module';
 import { MarketingModule } from './modules/marketing/marketing.module';
@@ -43,6 +47,7 @@ import { MobileModule } from './modules/mobile/mobile.module';
     PrismaModule,
     CryptoModule,
     AuditModule,
+    WebhooksModule,
     HealthModule,
     AuthModule,
     BusinessesModule,
@@ -53,6 +58,9 @@ import { MobileModule } from './modules/mobile/mobile.module';
     CatalogModule,
     InventoryModule,
     OrdersModule,
+    CustomersModule,
+    CouponsModule,
+    NotificationsModule,
     ConnectModule,
     CouriersModule,
     MarketingModule,

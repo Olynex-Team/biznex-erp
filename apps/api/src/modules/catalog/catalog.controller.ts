@@ -18,6 +18,8 @@ import { PermissionsGuard } from '../../common/auth/permissions.guard';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CatalogService } from './catalog.service';
 import {
+  BulkImportCatalogDto,
+  BulkUpdateVariantsDto,
   CreateProductDto,
   CreateVariantInputDto,
   UpdateProductDto,
@@ -94,6 +96,28 @@ export class CatalogController {
     @Body() dto: UpdateProductDto,
   ) {
     return this.catalogService.updateProduct(user, businessId, productId, dto);
+  }
+
+  @Patch('variants/bulk')
+  @RequirePermissions('catalog:write')
+  @ApiOperation({ summary: 'Bulk update pricing, cost, or weight across multiple SKU variants' })
+  bulkUpdateVariants(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Body() dto: BulkUpdateVariantsDto,
+  ) {
+    return this.catalogService.bulkUpdateVariants(user, businessId, dto);
+  }
+
+  @Post('import')
+  @RequirePermissions('catalog:write')
+  @ApiOperation({ summary: 'Bulk import products, variants & optional opening stock from CSV' })
+  importCsv(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Body() dto: BulkImportCatalogDto,
+  ) {
+    return this.catalogService.bulkImportCatalog(user, businessId, dto);
   }
 
   @Patch('variants/:variantId')

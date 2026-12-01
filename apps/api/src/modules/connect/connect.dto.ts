@@ -3,6 +3,7 @@ import { Type } from 'class-transformer';
 import {
   ArrayMinSize,
   IsArray,
+  IsBoolean,
   IsInt,
   IsNumber,
   IsObject,
@@ -143,6 +144,27 @@ export class ConnectIngestOrderDto {
   @Min(0)
   advancePaidBdt?: number;
 
+  @ApiPropertyOptional({ default: 'UNPAID' })
+  @IsOptional()
+  @IsString()
+  paymentStatus?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  transactionId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  couponCode?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  parcelWeightGrams?: number;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
@@ -209,4 +231,49 @@ export class ConnectReturnRequestDto {
   @IsOptional()
   @IsString()
   customerPhone?: string;
+}
+
+export class ConnectFraudCheckDto {
+  @ApiProperty({ example: '01712345678' })
+  @IsString()
+  phone: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  forceRefresh?: boolean;
+}
+
+export class ConnectValidateCouponDto {
+  @ApiProperty({ example: 'EID10' })
+  @IsString()
+  code: string;
+
+  @ApiProperty({ example: 1800 })
+  @IsNumber()
+  @Min(0)
+  subtotalBdt: number;
+
+  @ApiPropertyOptional({ example: 120 })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  deliveryChargeBdt?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  customerPhone?: string;
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  productIds?: string[];
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  categories?: string[];
 }

@@ -4,6 +4,7 @@ import {
   Controller,
   Get,
   NotFoundException,
+  Param,
   Post,
   Query,
   Req,
@@ -13,12 +14,15 @@ import { ApiHeader, ApiOperation, ApiTags } from '@nestjs/swagger';
 import {
   OrderSource,
   PaymentMethod,
+  PaymentStatus,
   Prisma,
   ReturnInspectionStatus,
 } from '@biznex/database';
-import { normalizeBdPhone } from '@biznex/shared';
+import { normalizeBdPhone, poishaToBdt } from '@biznex/shared';
 import type { Request } from 'express';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { CouponsService } from '../coupons/coupons.service';
+import { CouriersService } from '../couriers/couriers.service';
 import { OrdersService } from '../orders/orders.service';
 import {
   ConnectedWebsiteContext,
@@ -26,8 +30,10 @@ import {
 } from './connect.guard';
 import {
   ConnectAbandonedDto,
+  ConnectFraudCheckDto,
   ConnectIngestOrderDto,
   ConnectReturnRequestDto,
+  ConnectValidateCouponDto,
 } from './connect.dto';
 import {
   parseShopifyOrderPayload,
@@ -35,6 +41,43 @@ import {
 } from './storefront.adapters';
 
 type RequestWithSite = Request & { websiteContext: ConnectedWebsiteContext };
+
+interface VariantWithStockInput {
+  stockLevels: Array<{ quantityOnHand: number; quantityAllocated: number }>;
+  bundleComponents: Array<{
+    quantity: number;
+    componentVariant: {
+      stockLevels: Array<{ quantityOnHand: number; quantityAllocated: number }>;
+    };
+  }>;
+}
+
+function computeSellableStock(
+  product: { isBundle: boolean; sourcingMode: string },
+  variant: VariantWithStockInput,
+): number {
+  if (product.sourcingMode === 'SERVICE') {
+    return 999999;
+  }
+  if (product.isBundle && variant.bundleComponents.length > 0) {
+    return Math.min(
+      ...variant.bundleComponents.map((c) => {
+        const onHand = c.componentVariant.stockLevels.reduce(
+          (s, l) => s + l.quantityOnHand,
+          0,
+        );
+        const alloc = c.componentVariant.stockLevels.reduce(
+          (s, l) => s + l.quantityAllocated,
+          0,
+        );
+        return Math.floor(Math.max(0, onHand - alloc) / Math.max(1, c.quantity));
+      }),
+    );
+  }
+  const onHand = variant.stockLevels.reduce((s, l) => s + l.quantityOnHand, 0);
+  const alloc = variant.stockLevels.reduce((s, l) => s + l.quantityAllocated, 0);
+  return Math.max(0, onHand - alloc);
+}
 
 @ApiTags('Website Connector Public API')
 @ApiHeader({ name: 'X-Biznex-Api-Key', required: true })
@@ -44,6 +87,8 @@ export class ConnectController {
   constructor(
     private readonly prisma: PrismaService,
     private readonly ordersService: OrdersService,
+    private readonly couponsService: CouponsService,
+    private readonly couriersService: CouriersService,
   ) {}
 
   @Post('orders')
@@ -57,6 +102,9 @@ export class ConnectController {
   ) {
     const ctx = req.websiteContext;
     const method = (dto.paymentMethod || 'COD').toUpperCase() as PaymentMethod;
+    const payStatus = dto.paymentStatus
+      ? (dto.paymentStatus.toUpperCase() as PaymentStatus)
+      : undefined;
 
     const { order, deduplicated } = await this.ordersService.createOrderInternal({
       organizationId: ctx.organizationId,
@@ -86,6 +134,13 @@ export class ConnectController {
       paymentMethod: Object.values(PaymentMethod).includes(method)
         ? method
         : PaymentMethod.COD,
+      paymentStatus:
+        payStatus && Object.values(PaymentStatus).includes(payStatus)
+          ? payStatus
+          : undefined,
+      transactionId: dto.transactionId,
+      couponCode: dto.couponCode,
+      parcelWeightGrams: dto.parcelWeightGrams,
       advancePaidBdt: dto.advancePaidBdt ?? 0,
       attribution: dto.attribution,
     });
@@ -182,34 +237,216 @@ export class ConnectController {
     return {
       businessId: ctx.businessId,
       items: variants.map((v) => {
-        let available = 0;
-        if (v.product.sourcingMode === 'SERVICE') {
-          available = 999999;
-        } else if (v.product.isBundle && v.bundleComponents.length > 0) {
-          available = Math.min(
-            ...v.bundleComponents.map((c) => {
-              const onHand = c.componentVariant.stockLevels.reduce(
-                (s, l) => s + l.quantityOnHand,
-                0,
-              );
-              const alloc = c.componentVariant.stockLevels.reduce(
-                (s, l) => s + l.quantityAllocated,
-                0,
-              );
-              return Math.floor(Math.max(0, onHand - alloc) / Math.max(1, c.quantity));
-            }),
-          );
-        } else {
-          const onHand = v.stockLevels.reduce((s, l) => s + l.quantityOnHand, 0);
-          const alloc = v.stockLevels.reduce((s, l) => s + l.quantityAllocated, 0);
-          available = Math.max(0, onHand - alloc);
-        }
+        const available = computeSellableStock(v.product, v);
         return {
           sku: v.sku,
           quantityAvailable: available,
           inStock: available > 0,
         };
       }),
+    };
+  }
+
+  @Get('catalog/products')
+  @ApiOperation({
+    summary:
+      'Fetch active storefront catalog products with variants, pricing, shipping tiers, and live stock',
+  })
+  async getCatalogProducts(
+    @Req() req: RequestWithSite,
+    @Query('search') search?: string,
+    @Query('category') category?: string,
+    @Query('collection') collection?: string,
+    @Query('limit') limitRaw?: string,
+  ) {
+    const ctx = req.websiteContext;
+    const limit = Math.min(200, Math.max(1, Number(limitRaw || 100)));
+
+    const products = await this.prisma.client.product.findMany({
+      where: {
+        organizationId: ctx.organizationId,
+        businessId: ctx.businessId,
+        isActive: true,
+        ...(category ? { category: { equals: category, mode: 'insensitive' } } : {}),
+        ...(collection ? { collections: { has: collection } } : {}),
+        ...(search
+          ? {
+              OR: [
+                { name: { contains: search, mode: 'insensitive' } },
+                { slug: { contains: search, mode: 'insensitive' } },
+                {
+                  variants: {
+                    some: {
+                      isActive: true,
+                      sku: { contains: search, mode: 'insensitive' },
+                    },
+                  },
+                },
+              ],
+            }
+          : {}),
+      },
+      include: {
+        variants: {
+          where: { isActive: true },
+          orderBy: { createdAt: 'asc' },
+          include: {
+            stockLevels: {
+              select: { quantityOnHand: true, quantityAllocated: true },
+            },
+            bundleComponents: {
+              include: {
+                componentVariant: {
+                  include: {
+                    stockLevels: {
+                      select: { quantityOnHand: true, quantityAllocated: true },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      orderBy: { updatedAt: 'desc' },
+      take: limit,
+    });
+
+    return {
+      businessId: ctx.businessId,
+      count: products.length,
+      products: products.map((p) => ({
+        id: p.id,
+        name: p.name,
+        slug: p.slug,
+        category: p.category,
+        description: p.description,
+        imageUrl: p.imageUrl,
+        galleryUrls: p.galleryUrls,
+        collections: p.collections,
+        tags: p.tags,
+        deliveryRates: p.deliveryRates,
+        packageTiers: p.packageTiers,
+        optionDefinitions: p.optionDefinitions,
+        sourcingMode: p.sourcingMode,
+        isBundle: p.isBundle,
+        variants: p.variants.map((v) => {
+          const quantityAvailable = computeSellableStock(p, v);
+          return {
+            id: v.id,
+            sku: v.sku,
+            barcode: v.barcode,
+            variantName: v.variantName,
+            attributes: v.attributes,
+            retailPriceBdt: poishaToBdt(v.retailPricePoisha),
+            compareAtPriceBdt: v.compareAtPricePoisha
+              ? poishaToBdt(v.compareAtPricePoisha)
+              : null,
+            weightGrams: v.weightGrams,
+            quantityAvailable,
+            inStock: quantityAvailable > 0,
+          };
+        }),
+      })),
+    };
+  }
+
+  @Post('fraud/check')
+  @ApiOperation({
+    summary:
+      'Run cached or live BDCourier + cross-brand blacklist fraud check for a customer phone',
+  })
+  async checkFraud(
+    @Req() req: RequestWithSite,
+    @Body() dto: ConnectFraudCheckDto,
+  ) {
+    const ctx = req.websiteContext;
+    return this.couriersService.checkCustomerFraudForOrganization(
+      ctx.organizationId,
+      ctx.businessId,
+      dto.phone,
+      Boolean(dto.forceRefresh),
+    );
+  }
+
+  @Post('coupons/validate')
+  @ApiOperation({
+    summary: 'Validate a promotional coupon code against ERP rules before checkout',
+  })
+  async validateCoupon(
+    @Req() req: RequestWithSite,
+    @Body() dto: ConnectValidateCouponDto,
+  ) {
+    const ctx = req.websiteContext;
+    return this.couponsService.validateCoupon(ctx.organizationId, ctx.businessId, dto);
+  }
+
+  @Get('orders/:ref/track')
+  @ApiOperation({
+    summary: 'Track live order lifecycle & courier consignment by orderNumber or externalOrderId',
+  })
+  async trackOrder(
+    @Req() req: RequestWithSite,
+    @Param('ref') refRaw: string,
+  ) {
+    const ctx = req.websiteContext;
+    const ref = refRaw.trim();
+    const order = await this.prisma.client.order.findFirst({
+      where: {
+        organizationId: ctx.organizationId,
+        businessId: ctx.businessId,
+        OR: [{ orderNumber: ref }, { externalOrderId: ref }],
+      },
+      include: {
+        items: {
+          select: {
+            sku: true,
+            title: true,
+            variantLabel: true,
+            quantity: true,
+            unitPricePoisha: true,
+            lineTotalPoisha: true,
+          },
+        },
+        shipment: {
+          select: {
+            provider: true,
+            consignmentId: true,
+            trackingCode: true,
+            trackingUrl: true,
+            status: true,
+            providerStatus: true,
+            dispatchedAt: true,
+            deliveredAt: true,
+            lastSyncedAt: true,
+          },
+        },
+      },
+    });
+    if (!order) {
+      throw new NotFoundException(`Order "${ref}" not found for this business.`);
+    }
+
+    return {
+      orderNumber: order.orderNumber,
+      externalOrderId: order.externalOrderId,
+      status: order.status,
+      paymentStatus: order.paymentStatus,
+      paymentMethod: order.paymentMethod,
+      totalBdt: poishaToBdt(order.totalPoisha),
+      deliveryChargeBdt: poishaToBdt(order.deliveryChargePoisha),
+      discountBdt: poishaToBdt(order.discountPoisha),
+      createdAt: order.createdAt,
+      updatedAt: order.updatedAt,
+      items: order.items.map((item) => ({
+        sku: item.sku,
+        title: item.title,
+        variantLabel: item.variantLabel,
+        quantity: item.quantity,
+        unitPriceBdt: poishaToBdt(item.unitPricePoisha),
+        lineTotalBdt: poishaToBdt(item.lineTotalPoisha),
+      })),
+      shipment: order.shipment,
     };
   }
 

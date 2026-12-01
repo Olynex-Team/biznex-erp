@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { signWebhookPayload } from '../../common/webhooks/webhook-signature.util';
 import {
   parseShopifyOrderPayload,
   parseWooCommerceOrderPayload,
@@ -71,5 +72,13 @@ describe('WooCommerce & Shopify Storefront Webhook Adapters', () => {
     expect(parsed.items[0]!.variantLabel).toBe('Gloss Black');
     expect(parsed.attribution?.utmSource).toBe('meta');
     expect(parsed.attribution?.fbclid).toBe('fb123');
+  });
+
+  it('generates HMAC webhook headers in sha256=<hex> format for connected storefronts', () => {
+    const payload = JSON.stringify({ event: 'order.dispatched', trackingCode: 'SF-123' });
+    const sig = signWebhookPayload(payload, 'whsec_khamari_test_key');
+
+    expect(sig.startsWith('sha256=')).toBe(true);
+    expect(sig.length).toBe('sha256='.length + 64);
   });
 });

@@ -36,7 +36,7 @@ export default function RootLayout({
       suppressHydrationWarning
       className={`${inter.variable} ${hindSiliguri.variable}`}
     >
-      <body className="min-h-screen bg-background text-foreground antialiased">
+      <body suppressHydrationWarning className="min-h-screen bg-background text-foreground antialiased">
         <ThemeProvider>
           <LocaleProvider>
             {children}

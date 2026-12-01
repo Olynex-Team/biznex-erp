@@ -1,8 +1,10 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
   ArrayMinSize,
   IsArray,
+  IsBoolean,
   IsEnum,
   IsInt,
   IsNumber,
@@ -70,6 +72,49 @@ export class BulkDispatchOrdersDto {
   @IsOptional()
   @IsString()
   note?: string;
+}
+
+export class ConfirmAndDispatchOrderDto {
+  @ApiPropertyOptional({ enum: CourierProviderDto })
+  @IsOptional()
+  @IsEnum(CourierProviderDto)
+  provider?: CourierProviderDto;
+
+  @ApiPropertyOptional({ example: 100 })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  estimatedDeliveryFeeBdt?: number;
+
+  @ApiPropertyOptional({ example: 100 })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  codFeeBps?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  note?: string;
+
+  @ApiPropertyOptional({ default: false })
+  @IsOptional()
+  @IsBoolean()
+  skipCourierBooking?: boolean;
+}
+
+export class BatchFraudCheckDto {
+  @ApiProperty({ type: [String] })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(30)
+  @IsString({ each: true })
+  phones: string[];
+
+  @ApiPropertyOptional({ default: false })
+  @IsOptional()
+  @IsBoolean()
+  force?: boolean;
 }
 
 export class ImportCodCsvDto {

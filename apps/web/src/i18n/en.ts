@@ -25,6 +25,8 @@ export interface Messages {
   };
   nav: {
     motherDashboard: string;
+    unifiedOrders: string;
+    motherCustomers: string;
     createBusiness: string;
     hqExpenses: string;
     billing: string;
@@ -42,10 +44,13 @@ export interface Messages {
   workspaceNav: {
     overview: string;
     orders: string;
+    customers: string;
     offlinePos: string;
     catalog: string;
     inventory: string;
     couriers: string;
+    coupons: string;
+    smsAutomation: string;
     adSpend: string;
     profitability: string;
     expenses: string;
@@ -82,6 +87,11 @@ export interface Messages {
     warehousePicklist: string;
     customer360: string;
     editOrder: string;
+    syncAllCouriers: string;
+    batchFraudCheck: string;
+    confirmAndBook: string;
+    cancelReasonTitle: string;
+    opsInsights: string;
   };
   pos: {
     title: string;
@@ -125,6 +135,8 @@ export const enMessages: Messages = {
   },
   nav: {
     motherDashboard: 'Mother Dashboard',
+    unifiedOrders: 'All-Businesses Orders',
+    motherCustomers: 'All Customers CRM',
     createBusiness: 'Create Business',
     hqExpenses: 'Mother HQ Expenses',
     billing: 'SaaS Plans & Devices',
@@ -142,10 +154,13 @@ export const enMessages: Messages = {
   workspaceNav: {
     overview: 'Business Overview',
     orders: 'Orders & Fraud',
+    customers: 'Customers CRM',
     offlinePos: 'Offline Quick POS',
     catalog: 'Catalog & Bundles',
     inventory: 'Stock & Warehouses',
     couriers: 'Couriers & COD',
+    coupons: 'Coupons & Promos',
+    smsAutomation: 'SMS Automation',
     adSpend: 'Ad Spend & ROAS',
     profitability: 'Real Profit Engine',
     expenses: 'Rent & Expenses',
@@ -182,6 +197,11 @@ export const enMessages: Messages = {
     warehousePicklist: 'Picklist',
     customer360: 'Customer 360 & Fraud',
     editOrder: 'Edit & Upsell',
+    syncAllCouriers: 'Sync All Couriers',
+    batchFraudCheck: 'Batch Fraud Check',
+    confirmAndBook: 'Confirm & Book',
+    cancelReasonTitle: 'Select Cancellation Reason',
+    opsInsights: 'Ops & Cancel Insights',
   },
   pos: {
     title: 'Offline Quick POS Counter',

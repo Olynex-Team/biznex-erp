@@ -19,12 +19,17 @@ import {
   applyBasisPoints,
   BalancedJournalLineInput,
   bdtToPoisha,
+  calculateParcelWeightGrams,
+  hasPermission,
   normalizeBdPhone,
+  parseOperationalSettings,
   poishaToBdt,
+  UserRole,
 } from '@biznex/shared';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { CredentialVaultService } from '../../common/crypto/credential-vault.service';
 import { AuditService } from '../../common/audit/audit.service';
+import { WebhookDispatcherService } from '../../common/webhooks/webhook-dispatcher.service';
 import { AuthenticatedUser } from '../../common/auth/auth.decorators';
 import { OrdersService } from '../orders/orders.service';
 import { InventoryService } from '../inventory/inventory.service';
@@ -33,6 +38,8 @@ import {
   bookWithPathao,
   bookWithRedx,
   bookWithSteadfast,
+  checkPathaoLiveStatus,
+  checkRedxLiveStatus,
   checkSteadfastLiveStatus,
   normalizeCourierStatus,
   queryBDCourierFraud,
@@ -40,6 +47,7 @@ import {
 import {
   BulkDispatchOrdersDto,
   CompleteReturnInspectionDto,
+  ConfirmAndDispatchOrderDto,
   DispatchOrderDto,
   ImportCodCsvDto,
   SettleCodPayoutDto,
@@ -61,6 +69,7 @@ export class CouriersService {
     private readonly inventory: InventoryService,
     private readonly ledger: LedgerService,
     private readonly audit: AuditService,
+    private readonly webhooks: WebhookDispatcherService,
   ) {}
 
   private async getDecryptedProviderSecrets(
@@ -123,7 +132,12 @@ export class CouriersService {
   ) {
     const order = await this.prisma.client.order.findFirst({
       where: { id: orderId, organizationId: user.organizationId, businessId },
-      include: { items: true, shipment: true },
+      include: {
+        items: {
+          include: { variant: { select: { weightGrams: true } } },
+        },
+        shipment: true,
+      },
     });
     if (!order) throw new NotFoundException('Order not found.');
 
@@ -184,16 +198,36 @@ export class CouriersService {
           );
         }
 
+        const totalWeightGrams =
+          order.parcelWeightGrams && order.parcelWeightGrams > 0
+            ? order.parcelWeightGrams
+            : calculateParcelWeightGrams(
+                order.items.map((i) => ({
+                  weightGrams: i.variant?.weightGrams ?? null,
+                  quantity: i.quantity,
+                })),
+              );
+        const weightKg = Math.max(0.5, Math.round((totalWeightGrams / 1000) * 100) / 100);
+
+        const geoParts = [order.upazila, order.district]
+          .filter((p): p is string => Boolean(p && p.trim()))
+          .filter((p) => !order.customerAddress.toLowerCase().includes(p.toLowerCase()));
+        const fullAddress =
+          geoParts.length > 0
+            ? `${order.customerAddress}, ${geoParts.join(', ')}`
+            : order.customerAddress;
+
         const bookingPayload = {
           invoice: order.orderNumber,
           recipientName: order.customerName,
           recipientPhone: order.normalizedPhone,
-          recipientAddress: order.customerAddress,
+          recipientAddress: fullAddress,
           codAmountBdt: poishaToBdt(order.codAmountPoisha),
           note: dto.note || order.customerNote || undefined,
           itemDescription: order.items
             .map((i) => `${i.title} x${i.quantity}`)
             .join(', '),
+          weightKg,
         };
 
         const booked =
@@ -254,6 +288,22 @@ export class CouriersService {
         },
       );
 
+      void this.webhooks.broadcast(
+        user.organizationId,
+        businessId,
+        'order.dispatched',
+        {
+          orderId: order.id,
+          orderNumber: order.orderNumber,
+          externalOrderId: order.externalOrderId,
+          status: OrderStatus.DISPATCHED,
+          courierProvider: provider,
+          consignmentId,
+          trackingCode,
+          trackingUrl: trackingUrl ?? null,
+        },
+      );
+
       return shipment;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -302,10 +352,46 @@ export class CouriersService {
       );
     }
 
+    if (shipment.provider === CourierProvider.PATHAO) {
+      const secrets = await this.getDecryptedProviderSecrets(
+        user.organizationId,
+        businessId,
+        IntegrationProvider.PATHAO,
+      );
+      if (!secrets) {
+        throw new BadRequestException('Pathao credentials missing from vault.');
+      }
+      const live = await checkPathaoLiveStatus(secrets, shipment.consignmentId);
+      return this.applyNormalizedShipmentTransition(
+        user,
+        shipment.id,
+        live.providerStatus,
+        live.normalizedStatus as ShipmentStatus,
+      );
+    }
+
+    if (shipment.provider === CourierProvider.REDX) {
+      const secrets = await this.getDecryptedProviderSecrets(
+        user.organizationId,
+        businessId,
+        IntegrationProvider.REDX,
+      );
+      if (!secrets) {
+        throw new BadRequestException('RedX credentials missing from vault.');
+      }
+      const live = await checkRedxLiveStatus(secrets, shipment.consignmentId);
+      return this.applyNormalizedShipmentTransition(
+        user,
+        shipment.id,
+        live.providerStatus,
+        live.normalizedStatus as ShipmentStatus,
+      );
+    }
+
     return {
       shipment,
       skipped: true,
-      reason: `Manual or webhook-driven status updates active for ${shipment.provider}.`,
+      reason: `Manual rider status updates apply to ${shipment.provider}.`,
     };
   }
 
@@ -441,6 +527,20 @@ export class CouriersService {
     rawPhone: string,
     forceRefresh = false,
   ) {
+    return this.checkCustomerFraudForOrganization(
+      user.organizationId,
+      businessId,
+      rawPhone,
+      forceRefresh,
+    );
+  }
+
+  async checkCustomerFraudForOrganization(
+    organizationId: string,
+    businessId: string,
+    rawPhone: string,
+    forceRefresh = false,
+  ) {
     const normalizedPhone = normalizeBdPhone(rawPhone);
     if (!normalizedPhone) {
       throw new BadRequestException('Invalid Bangladesh phone number.');
@@ -449,7 +549,7 @@ export class CouriersService {
     const [blacklistMatches, cached] = await Promise.all([
       this.prisma.client.fraudBlacklistEntry.findMany({
         where: {
-          organizationId: user.organizationId,
+          organizationId,
           normalizedPhone,
           isActive: true,
         },
@@ -458,7 +558,7 @@ export class CouriersService {
       this.prisma.client.fraudScoreCache.findUnique({
         where: {
           organizationId_normalizedPhone: {
-            organizationId: user.organizationId,
+            organizationId,
             normalizedPhone,
           },
         },
@@ -475,7 +575,7 @@ export class CouriersService {
 
     if (!cacheFresh) {
       const secrets = await this.getDecryptedProviderSecrets(
-        user.organizationId,
+        organizationId,
         businessId,
         IntegrationProvider.BDCOURIER,
       );
@@ -484,7 +584,7 @@ export class CouriersService {
         score = await this.prisma.client.fraudScoreCache.upsert({
           where: {
             organizationId_normalizedPhone: {
-              organizationId: user.organizationId,
+              organizationId,
               normalizedPhone,
             },
           },
@@ -497,7 +597,7 @@ export class CouriersService {
             checkedAt: new Date(),
           },
           create: {
-            organizationId: user.organizationId,
+            organizationId,
             normalizedPhone,
             totalParcels: live.totalParcels,
             totalDelivered: live.totalDelivered,
@@ -1109,5 +1209,245 @@ export class CouriersService {
     });
 
     return { dryRun: false, preview, settlement };
+  }
+
+  /**
+   * High-velocity 1-Click Confirm & Book Courier action (with graceful confirmation fallback if courier fails).
+   */
+  async confirmAndDispatchOrder(
+    user: AuthenticatedUser,
+    businessId: string,
+    orderId: string,
+    dto: ConfirmAndDispatchOrderDto,
+  ) {
+    const [order, business] = await Promise.all([
+      this.prisma.client.order.findFirst({
+        where: { id: orderId, organizationId: user.organizationId, businessId },
+        include: { shipment: true },
+      }),
+      this.prisma.client.business.findFirst({
+        where: { id: businessId, organizationId: user.organizationId },
+        select: { operationalSettings: true },
+      }),
+    ]);
+
+    if (!order) throw new NotFoundException('Order not found.');
+    const settings = parseOperationalSettings(business?.operationalSettings);
+
+    let updatedOrder = order;
+    if (
+      order.status === OrderStatus.PENDING ||
+      order.status === OrderStatus.FOLLOW_UP
+    ) {
+      updatedOrder = (await this.ordersService.updateStatus(
+        user,
+        user.organizationId,
+        businessId,
+        orderId,
+        {
+          status: OrderStatus.CONFIRMED as unknown as never,
+          note: dto.note || 'Order confirmed',
+        },
+      )) as unknown as typeof order;
+    }
+
+    if (dto.skipCourierBooking) {
+      return {
+        order: updatedOrder,
+        shipment: null,
+        courierBooked: false,
+        warning: null,
+      };
+    }
+
+    const chosenProvider =
+      (dto.provider as CourierProvider | undefined) ||
+      (settings.defaultCourier as CourierProvider);
+
+    try {
+      const shipment = await this.dispatchOrder(user, businessId, orderId, {
+        provider: chosenProvider as unknown as ConfirmAndDispatchOrderDto['provider'] & never,
+        estimatedDeliveryFeeBdt: dto.estimatedDeliveryFeeBdt,
+        codFeeBps: dto.codFeeBps,
+        note: dto.note,
+      });
+      const reloaded = await this.prisma.client.order.findUnique({
+        where: { id: orderId },
+        include: { items: true, shipment: true },
+      });
+      return {
+        order: reloaded ?? updatedOrder,
+        shipment,
+        courierBooked: true,
+        warning: null,
+      };
+    } catch (err) {
+      const warning =
+        err instanceof Error ? err.message : 'Courier booking failed after confirmation';
+      const reloaded = await this.prisma.client.order.findUnique({
+        where: { id: orderId },
+        include: { items: true, shipment: true },
+      });
+      return {
+        order: reloaded ?? updatedOrder,
+        shipment: null,
+        courierBooked: false,
+        warning,
+      };
+    }
+  }
+
+  /**
+   * Sync all active non-terminal courier shipments for a business (max 100 per pass, chunks of 5).
+   */
+  async syncAllActiveShipments(user: AuthenticatedUser, businessId: string) {
+    const activeShipments = await this.prisma.client.shipment.findMany({
+      where: {
+        organizationId: user.organizationId,
+        businessId,
+        consignmentId: { not: null },
+        provider: { in: [CourierProvider.STEADFAST, CourierProvider.PATHAO, CourierProvider.REDX] },
+        status: {
+          in: [
+            ShipmentStatus.BOOKED,
+            ShipmentStatus.IN_TRANSIT,
+            ShipmentStatus.RETURN_IN_TRANSIT,
+          ],
+        },
+      },
+      orderBy: { lastSyncedAt: 'asc' },
+      take: 100,
+    });
+
+    let updatedCount = 0;
+    let skippedCount = 0;
+    let failedCount = 0;
+    const errors: Array<{ shipmentId: string; consignmentId: string | null; error: string }> = [];
+
+    for (let i = 0; i < activeShipments.length; i += 5) {
+      const chunk = activeShipments.slice(i, i + 5);
+      const settled = await Promise.allSettled(
+        chunk.map((sh) => this.syncShipmentStatus(user, businessId, sh.id)),
+      );
+      settled.forEach((res, idx) => {
+        const sh = chunk[idx]!;
+        if (res.status === 'fulfilled') {
+          if (res.value.skipped) skippedCount += 1;
+          else updatedCount += 1;
+        } else {
+          failedCount += 1;
+          errors.push({
+            shipmentId: sh.id,
+            consignmentId: sh.consignmentId,
+            error:
+              res.reason instanceof Error
+                ? res.reason.message
+                : 'Courier status check failed',
+          });
+        }
+      });
+    }
+
+    return {
+      totalChecked: activeShipments.length,
+      updatedCount,
+      skippedCount,
+      failedCount,
+      errors: errors.slice(0, 10),
+    };
+  }
+
+  /**
+   * Unified Multi-Business Sync All Active Couriers across accessible businesses.
+   */
+  async syncAllAccessibleBusinessShipments(
+    user: AuthenticatedUser,
+    targetBusinessId?: string,
+  ) {
+    let businessIds: string[];
+    if (user.isSuperAdmin) {
+      const list = await this.prisma.client.business.findMany({
+        where: {
+          organizationId: user.organizationId,
+          isActive: true,
+          ...(targetBusinessId && targetBusinessId !== 'ALL'
+            ? { id: targetBusinessId }
+            : {}),
+        },
+        select: { id: true },
+      });
+      businessIds = list.map((b) => b.id);
+    } else {
+      const allowed = user.memberships
+        .filter((m) => hasPermission(m.role as UserRole, 'orders:dispatch'))
+        .map((m) => m.businessId);
+      businessIds =
+        targetBusinessId && targetBusinessId !== 'ALL'
+          ? allowed.filter((id) => id === targetBusinessId)
+          : allowed;
+    }
+
+    let totalChecked = 0;
+    let updatedCount = 0;
+    let skippedCount = 0;
+    let failedCount = 0;
+
+    for (const bizId of businessIds) {
+      const res = await this.syncAllActiveShipments(user, bizId);
+      totalChecked += res.totalChecked;
+      updatedCount += res.updatedCount;
+      skippedCount += res.skippedCount;
+      failedCount += res.failedCount;
+    }
+
+    return {
+      businessesSynced: businessIds.length,
+      totalChecked,
+      updatedCount,
+      skippedCount,
+      failedCount,
+    };
+  }
+
+  /**
+   * Batch Fraud Check across up to 25 unique BD phone numbers from the current Orders view.
+   */
+  async batchCheckCustomerFraud(
+    user: AuthenticatedUser,
+    businessId: string,
+    phones: string[],
+    force = false,
+  ) {
+    const uniqueNormalized = [
+      ...new Set(
+        phones
+          .map((p) => normalizeBdPhone(p))
+          .filter((p): p is string => Boolean(p)),
+      ),
+    ].slice(0, 25);
+
+    const results: Record<
+      string,
+      Awaited<ReturnType<CouriersService['checkCustomerFraud']>>
+    > = {};
+    let checkedCount = 0;
+
+    for (let i = 0; i < uniqueNormalized.length; i += 4) {
+      const chunk = uniqueNormalized.slice(i, i + 4);
+      const settled = await Promise.allSettled(
+        chunk.map((phone) =>
+          this.checkCustomerFraud(user, businessId, phone, force),
+        ),
+      );
+      settled.forEach((res, idx) => {
+        const phone = chunk[idx]!;
+        if (res.status === 'fulfilled') {
+          results[phone] = res.value;
+          checkedCount += 1;
+        }
+      });
+    }
+
+    return { checkedCount, results };
   }
 }

@@ -17,8 +17,10 @@ import { PermissionsGuard } from '../../common/auth/permissions.guard';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CouriersService } from './couriers.service';
 import {
+  BatchFraudCheckDto,
   BulkDispatchOrdersDto,
   CompleteReturnInspectionDto,
+  ConfirmAndDispatchOrderDto,
   DispatchOrderDto,
   ImportCodCsvDto,
   SettleCodPayoutDto,
@@ -76,6 +78,69 @@ export class CouriersController {
     @Body() dto: BulkDispatchOrdersDto,
   ) {
     return this.couriersService.bulkDispatchOrders(user, businessId, dto);
+  }
+
+  @Post('businesses/:businessId/orders/:orderId/confirm-and-dispatch')
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @ApiBearerAuth()
+  @RequirePermissions('orders:confirm')
+  @ApiOperation({
+    summary:
+      '1-Click Confirm & Book Courier (Steadfast / Pathao / RedX / Manual) with safe confirmation fallback',
+  })
+  confirmAndDispatch(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('orderId') orderId: string,
+    @Body() dto: ConfirmAndDispatchOrderDto,
+  ) {
+    return this.couriersService.confirmAndDispatchOrder(
+      user,
+      businessId,
+      orderId,
+      dto,
+    );
+  }
+
+  @Post('businesses/:businessId/couriers/sync-all')
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @ApiBearerAuth()
+  @RequirePermissions('orders:dispatch')
+  @ApiOperation({ summary: 'Sync live courier status for all active in-transit parcels' })
+  syncAll(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+  ) {
+    return this.couriersService.syncAllActiveShipments(user, businessId);
+  }
+
+  @Post('unified/orders/sync-all-couriers')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Sync active courier parcels across all accessible businesses' })
+  syncAllUnified(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query('businessId') businessId?: string,
+  ) {
+    return this.couriersService.syncAllAccessibleBusinessShipments(user, businessId);
+  }
+
+  @Post('businesses/:businessId/couriers/fraud-check/batch')
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @ApiBearerAuth()
+  @RequirePermissions('fraud:read')
+  @ApiOperation({ summary: 'Batch check BDCourier delivery success rates for up to 25 phones' })
+  batchFraudCheck(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Body() dto: BatchFraudCheckDto,
+  ) {
+    return this.couriersService.batchCheckCustomerFraud(
+      user,
+      businessId,
+      dto.phones,
+      Boolean(dto.force),
+    );
   }
 
   @Post('businesses/:businessId/couriers/shipments/:shipmentId/sync')

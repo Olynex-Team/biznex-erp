@@ -15,10 +15,12 @@ import {
   BUSINESS_TEMPLATES,
   BusinessFeatureFlagsSchema,
   DEFAULT_BD_CHART_OF_ACCOUNTS,
+  parseOperationalSettings,
 } from '@biznex/shared';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { CredentialVaultService } from '../../common/crypto/credential-vault.service';
 import { AuditService } from '../../common/audit/audit.service';
+import { WebhookDispatcherService } from '../../common/webhooks/webhook-dispatcher.service';
 import { AuthenticatedUser } from '../../common/auth/auth.decorators';
 import { SaasService } from '../saas/saas.service';
 import {
@@ -27,6 +29,8 @@ import {
   SaveCredentialDto,
   UpdateBusinessDto,
   UpdateFeatureFlagsDto,
+  UpdateOperationalSettingsDto,
+  UpdateWebsiteConnectorDto,
 } from './businesses.dto';
 
 @Injectable()
@@ -35,6 +39,7 @@ export class BusinessesService {
     private readonly prisma: PrismaService,
     private readonly vault: CredentialVaultService,
     private readonly audit: AuditService,
+    private readonly webhooks: WebhookDispatcherService,
     private readonly saas: SaasService,
   ) {}
 
@@ -264,7 +269,64 @@ export class BusinessesService {
     if (!business) {
       throw new NotFoundException('Business workspace not found.');
     }
-    return business;
+    return {
+      ...business,
+      operationalSettings: parseOperationalSettings(business.operationalSettings),
+    };
+  }
+
+  async updateOperationalSettings(
+    user: AuthenticatedUser,
+    businessId: string,
+    dto: UpdateOperationalSettingsDto,
+  ) {
+    const existing = await this.prisma.client.business.findFirst({
+      where: { id: businessId, organizationId: user.organizationId },
+    });
+    if (!existing) {
+      throw new NotFoundException('Business workspace not found.');
+    }
+
+    const current = parseOperationalSettings(existing.operationalSettings);
+    const merged = parseOperationalSettings({
+      ...current,
+      ...dto,
+      whatsappTemplates: {
+        ...current.whatsappTemplates,
+        ...(dto.whatsappTemplates ?? {}),
+      },
+      smsRules: {
+        ...current.smsRules,
+        ...(dto.smsRules ?? {}),
+        templates: {
+          ...current.smsRules.templates,
+          ...(typeof dto.smsRules?.templates === 'object' && dto.smsRules.templates
+            ? (dto.smsRules.templates as Record<string, unknown>)
+            : {}),
+        },
+      },
+    });
+
+    const updated = await this.prisma.client.business.update({
+      where: { id: businessId },
+      data: { operationalSettings: merged as Prisma.InputJsonValue },
+    });
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      action: 'BUSINESS_OPERATIONAL_SETTINGS_UPDATED',
+      entityType: 'Business',
+      entityId: businessId,
+      before: current,
+      after: merged,
+    });
+
+    return {
+      ...updated,
+      operationalSettings: merged,
+    };
   }
 
   async updateFeatureFlags(
@@ -506,5 +568,95 @@ export class BusinessesService {
       });
     }
     return staff;
+  }
+
+  async updateConnector(
+    user: AuthenticatedUser,
+    businessId: string,
+    connectorId: string,
+    dto: UpdateWebsiteConnectorDto,
+  ) {
+    const existing = await this.prisma.client.websiteConnector.findFirst({
+      where: {
+        id: connectorId,
+        organizationId: user.organizationId,
+        businessId,
+      },
+    });
+    if (!existing) {
+      throw new NotFoundException('Website connector not found.');
+    }
+
+    const updated = await this.prisma.client.websiteConnector.update({
+      where: { id: connectorId },
+      data: {
+        ...(dto.name !== undefined ? { name: dto.name.trim() } : {}),
+        ...(dto.webhookUrl !== undefined
+          ? { webhookUrl: dto.webhookUrl.trim() || null }
+          : {}),
+        ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
+      },
+      select: {
+        id: true,
+        name: true,
+        platform: true,
+        domain: true,
+        apiKeyPrefix: true,
+        webhookUrl: true,
+        isActive: true,
+        lastEventAt: true,
+        createdAt: true,
+      },
+    });
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      action: 'WEBSITE_CONNECTOR_UPDATED',
+      entityType: 'WebsiteConnector',
+      entityId: updated.id,
+      after: {
+        name: updated.name,
+        webhookUrl: updated.webhookUrl,
+        isActive: updated.isActive,
+      },
+    });
+
+    return updated;
+  }
+
+  async listConnectorDeliveries(
+    user: AuthenticatedUser,
+    businessId: string,
+    connectorId?: string,
+    limit = 40,
+  ) {
+    return this.webhooks.listDeliveries(
+      user.organizationId,
+      businessId,
+      connectorId,
+      limit,
+    );
+  }
+
+  async replayConnectorDelivery(
+    user: AuthenticatedUser,
+    businessId: string,
+    logId: string,
+  ) {
+    return this.webhooks.replayDelivery(user.organizationId, businessId, logId);
+  }
+
+  async testConnectorWebhook(
+    user: AuthenticatedUser,
+    businessId: string,
+    connectorId: string,
+  ) {
+    return this.webhooks.sendTestPing(
+      user.organizationId,
+      businessId,
+      connectorId,
+    );
   }
 }

@@ -102,6 +102,7 @@ export async function bookWithSteadfast(
         recipient_address: payload.recipientAddress,
         cod_amount: Math.round(payload.codAmountBdt),
         note: payload.note || '',
+        ...(payload.itemDescription ? { item_description: payload.itemDescription } : {}),
       }),
       signal: AbortSignal.timeout(15_000),
     },
@@ -305,6 +306,102 @@ export async function bookWithRedx(
     providerStatus: 'pickup-pending',
     deliveryFeeBdt: Number(data.delivery_charge || 0),
     raw: data,
+  };
+}
+
+export async function checkPathaoLiveStatus(
+  secrets: Record<string, string>,
+  consignmentId: string,
+): Promise<CourierLiveStatusResponse> {
+  const baseUrl = (
+    secrets.baseUrl || 'https://api-hermes.pathao.com'
+  ).replace(/\/+$/, '');
+  const clientId = secrets.clientId || secrets.apiKey;
+  const clientSecret = secrets.clientSecret || secrets.secretKey;
+  const username = secrets.username;
+  const password = secrets.password;
+
+  if (!clientId || !clientSecret || !username || !password) {
+    throw new Error('Pathao credentials missing in vault.');
+  }
+
+  const tokenRes = await loggedFetch(
+    courierLogger,
+    `${baseUrl}/aladdin/api/v1/issue-token`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_id: clientId,
+        client_secret: clientSecret,
+        username,
+        password,
+        grant_type: 'password',
+      }),
+      signal: AbortSignal.timeout(12_000),
+    },
+    { provider: 'PATHAO', target: 'issue-token' },
+  );
+  const tokenJson = (await tokenRes.json().catch(() => ({}))) as {
+    access_token?: string;
+  };
+  if (!tokenRes.ok || !tokenJson.access_token) {
+    throw new Error(`Pathao token auth failed (${tokenRes.status}).`);
+  }
+
+  const res = await loggedFetch(
+    courierLogger,
+    `${baseUrl}/aladdin/api/v1/orders/${encodeURIComponent(consignmentId)}/info`,
+    {
+      headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+      signal: AbortSignal.timeout(12_000),
+    },
+    { provider: 'PATHAO', target: 'order-info' },
+  );
+  const data = (await res.json().catch(() => ({}))) as {
+    data?: Record<string, unknown>;
+  };
+  const d = data.data || (data as Record<string, unknown>);
+  const rawStatus = String(d.order_status || d.order_status_slug || 'Pending');
+  return {
+    provider: CourierProvider.PATHAO,
+    providerStatus: rawStatus,
+    normalizedStatus: normalizeCourierStatus(rawStatus),
+    raw: data as Record<string, unknown>,
+  };
+}
+
+export async function checkRedxLiveStatus(
+  secrets: Record<string, string>,
+  trackingId: string,
+): Promise<CourierLiveStatusResponse> {
+  const baseUrl = (
+    secrets.baseUrl || 'https://openapi.redx.com.bd/v1.0.0-beta'
+  ).replace(/\/+$/, '');
+  const token = secrets.apiKey || secrets.token;
+  if (!token) {
+    throw new Error('RedX credentials require apiKey/token in vault.');
+  }
+
+  const res = await loggedFetch(
+    courierLogger,
+    `${baseUrl}/parcel/info/${encodeURIComponent(trackingId)}`,
+    {
+      headers: { 'API-ACCESS-TOKEN': `Bearer ${token}` },
+      signal: AbortSignal.timeout(12_000),
+    },
+    { provider: 'REDX', target: 'parcel-info' },
+  );
+  const data = (await res.json().catch(() => ({}))) as {
+    parcel?: Record<string, unknown>;
+  };
+  const parcel = data.parcel || (data as Record<string, unknown>);
+  const rawStatus = String(parcel.status || 'pickup-pending');
+  return {
+    provider: CourierProvider.REDX,
+    providerStatus: rawStatus,
+    normalizedStatus: normalizeCourierStatus(rawStatus),
+    raw: data as Record<string, unknown>,
   };
 }
 

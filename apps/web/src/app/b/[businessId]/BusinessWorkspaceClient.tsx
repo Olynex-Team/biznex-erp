@@ -9,6 +9,7 @@ import {
   Boxes,
   CheckCircle2,
   ClipboardList,
+  Code2,
   Copy,
   Download,
   Factory,
@@ -17,8 +18,12 @@ import {
   LayoutDashboard,
   Megaphone,
   Package,
+  Pencil,
   Receipt,
+  RefreshCw,
+  RotateCcw,
   Search,
+  Send,
   ShoppingCart,
   Sliders,
   Store,
@@ -26,6 +31,7 @@ import {
   Truck,
   UserCheck,
   Wallet,
+  Webhook,
   Wrench,
 } from 'lucide-react';
 import {
@@ -44,7 +50,14 @@ import {
   YAxis,
 } from 'recharts';
 import { toast } from 'sonner';
-import { BusinessFeatureFlags, formatBdt, poishaToBdt } from '@biznex/shared';
+import {
+  BusinessFeatureFlags,
+  BusinessOperationalSettings,
+  DEFAULT_OPERATIONAL_SETTINGS,
+  formatBdt,
+  parseOperationalSettings,
+  poishaToBdt,
+} from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
 import { SmartInsightsPanel } from '@/components/SmartInsightsPanel';
 import {
@@ -54,11 +67,13 @@ import {
   Input,
   KpiCard,
   Label,
+  Modal,
   PageHeader,
   Switch,
   Tabs,
   TabsList,
   TabsTrigger,
+  Textarea,
   exportToCsv,
 } from '@/components/ui';
 import { apiRequest } from '@/lib/api';
@@ -74,6 +89,7 @@ interface BusinessDetail {
   address?: string | null;
   buildingInfo?: string | null;
   featureFlags: BusinessFeatureFlags;
+  operationalSettings?: BusinessOperationalSettings;
   warehouses: Array<{ id: string; name: string; code: string; isDefault: boolean }>;
   websiteConnectors: Array<{
     id: string;
@@ -81,7 +97,9 @@ interface BusinessDetail {
     platform?: 'CUSTOM' | 'WOOCOMMERCE' | 'SHOPIFY';
     domain: string;
     apiKeyPrefix: string;
+    webhookUrl?: string | null;
     isActive: boolean;
+    lastEventAt?: string | null;
   }>;
   integrationCredentials: Array<{
     id: string;
@@ -187,6 +205,25 @@ interface TrialBalance {
   }>;
 }
 
+interface WebhookDeliveryLogItem {
+  id: string;
+  connectorId: string;
+  eventName: string;
+  targetUrl: string;
+  status: 'SUCCESS' | 'FAILED';
+  httpStatus: number | null;
+  responseSnippet: string | null;
+  durationMs: number | null;
+  attemptCount: number;
+  createdAt: string;
+  connector?: {
+    id: string;
+    name: string;
+    domain: string;
+    platform?: string;
+  };
+}
+
 type WorkspaceTab = 'OVERVIEW' | 'INTEGRATIONS' | 'SETTINGS' | 'COA';
 
 const PIE_COLORS = ['#0d9488', '#0f172a', '#f59e0b', '#6366f1', '#ec4899', '#ef4444'];
@@ -222,6 +259,8 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
   const [pathaoPassword, setPathaoPassword] = useState('');
   const [pathaoStoreId, setPathaoStoreId] = useState('');
   const [redxArea, setRedxArea] = useState('Dhaka');
+  const [smsSenderId, setSmsSenderId] = useState('');
+  const [smsApiUrl, setSmsApiUrl] = useState('https://bulksmsbd.net/api/smsapi');
 
   // Storefront connector state
   const [newConnDomain, setNewConnDomain] = useState('');
@@ -233,6 +272,20 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
     platform?: string;
   } | null>(null);
 
+  // Webhook delivery telemetry & connector management modals
+  const [deliveries, setDeliveries] = useState<WebhookDeliveryLogItem[]>([]);
+  const [deliveriesLoading, setDeliveriesLoading] = useState(false);
+  const [deliveryConnectorFilter, setDeliveryConnectorFilter] = useState('ALL');
+  const [replayingLogId, setReplayingLogId] = useState<string | null>(null);
+  const [pingingConnId, setPingingConnId] = useState<string | null>(null);
+  const [editConn, setEditConn] = useState<BusinessDetail['websiteConnectors'][number] | null>(null);
+  const [editConnName, setEditConnName] = useState('');
+  const [editConnWebhook, setEditConnWebhook] = useState('');
+  const [editConnActive, setEditConnActive] = useState(true);
+  const [savingConn, setSavingConn] = useState(false);
+  const [snippetConn, setSnippetConn] = useState<BusinessDetail['websiteConnectors'][number] | null>(null);
+  const [snippetFramework, setSnippetFramework] = useState<'NEXTJS' | 'EXPRESS'>('NEXTJS');
+
   // Business profile edit state
   const [pName, setPName] = useState('');
   const [pPrefix, setPPrefix] = useState('');
@@ -241,6 +294,12 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
   const [pAddress, setPAddress] = useState('');
   const [pBuilding, setPBuilding] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
+
+  // Operational rules, shipping zones & WhatsApp templates
+  const [opSettings, setOpSettings] = useState<BusinessOperationalSettings>(
+    DEFAULT_OPERATIONAL_SETTINGS,
+  );
+  const [savingOpSettings, setSavingOpSettings] = useState(false);
 
   useEffect(() => {
     const qTab = searchParams.get('tab')?.toUpperCase();
@@ -272,6 +331,7 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
       setPEmail(detail.email || '');
       setPAddress(detail.address || '');
       setPBuilding(detail.buildingInfo || '');
+      setOpSettings(parseOperationalSettings(detail.operationalSettings));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to load business');
     }
@@ -280,6 +340,30 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
   useEffect(() => {
     load(months);
   }, [businessId, months]);
+
+  async function loadDeliveries(connectorFilter = deliveryConnectorFilter) {
+    setDeliveriesLoading(true);
+    try {
+      const qs = new URLSearchParams({ limit: '40' });
+      if (connectorFilter && connectorFilter !== 'ALL') {
+        qs.set('connectorId', connectorFilter);
+      }
+      const rows = await apiRequest<WebhookDeliveryLogItem[]>(
+        `/businesses/${businessId}/connectors/deliveries?${qs.toString()}`,
+      );
+      setDeliveries(rows);
+    } catch {
+      setDeliveries([]);
+    } finally {
+      setDeliveriesLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (activeTab === 'INTEGRATIONS') {
+      void loadDeliveries(deliveryConnectorFilter);
+    }
+  }, [activeTab, businessId, deliveryConnectorFilter]);
 
   async function toggleFlag(key: keyof BusinessFeatureFlags) {
     if (!biz) return;
@@ -320,6 +404,23 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
     }
   }
 
+  async function saveOperationalSettings(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingOpSettings(true);
+    try {
+      await apiRequest(`/businesses/${businessId}/operational-settings`, {
+        method: 'PATCH',
+        body: opSettings,
+      });
+      toast.success('Operations, shipping zones & WhatsApp rules saved');
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to save operational rules');
+    } finally {
+      setSavingOpSettings(false);
+    }
+  }
+
   async function saveCourierCredential(e: React.FormEvent) {
     e.preventDefault();
     try {
@@ -337,7 +438,13 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                 apiKey: apiKeyInput,
                 defaultDeliveryArea: redxArea || 'Dhaka',
               }
-            : { apiKey: apiKeyInput, ...(secretKeyInput ? { secretKey: secretKeyInput } : {}) };
+            : provider === 'SMS_GATEWAY'
+              ? {
+                  apiKey: apiKeyInput,
+                  senderId: smsSenderId,
+                  apiUrl: smsApiUrl || 'https://bulksmsbd.net/api/smsapi',
+                }
+              : { apiKey: apiKeyInput, ...(secretKeyInput ? { secretKey: secretKeyInput } : {}) };
 
       await apiRequest(`/businesses/${businessId}/credentials`, {
         method: 'POST',
@@ -377,6 +484,76 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to generate key');
+    }
+  }
+
+  function openEditConnector(wc: BusinessDetail['websiteConnectors'][number]) {
+    setEditConn(wc);
+    setEditConnName(wc.name);
+    setEditConnWebhook(wc.webhookUrl || '');
+    setEditConnActive(wc.isActive);
+  }
+
+  async function saveConnectorUpdate(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editConn) return;
+    setSavingConn(true);
+    try {
+      await apiRequest(`/businesses/${businessId}/connectors/${editConn.id}`, {
+        method: 'PATCH',
+        body: {
+          name: editConnName,
+          webhookUrl: editConnWebhook,
+          isActive: editConnActive,
+        },
+      });
+      toast.success('Storefront connector updated');
+      setEditConn(null);
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to update connector');
+    } finally {
+      setSavingConn(false);
+    }
+  }
+
+  async function sendConnectorPing(connectorId: string) {
+    setPingingConnId(connectorId);
+    try {
+      const res = await apiRequest<WebhookDeliveryLogItem>(
+        `/businesses/${businessId}/connectors/${connectorId}/test`,
+        { method: 'POST', body: {} },
+      );
+      if (res.status === 'SUCCESS') {
+        toast.success(`Test ping delivered (HTTP ${res.httpStatus ?? 200} in ${res.durationMs ?? 0}ms)`);
+      } else {
+        toast.error(`Test ping failed: ${res.responseSnippet || 'Unreachable'}`);
+      }
+      await Promise.all([load(), loadDeliveries(deliveryConnectorFilter)]);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Webhook test ping failed');
+    } finally {
+      setPingingConnId(null);
+    }
+  }
+
+  async function replayWebhookLog(logId: string) {
+    setReplayingLogId(logId);
+    try {
+      const res = await apiRequest<WebhookDeliveryLogItem>(
+        `/businesses/${businessId}/connectors/deliveries/${logId}/replay`,
+        { method: 'POST', body: {} },
+      );
+      if (res.status === 'SUCCESS') {
+        toast.success(`Replayed webhook (HTTP ${res.httpStatus ?? 200} in ${res.durationMs ?? 0}ms)`);
+      } else {
+        toast.error(`Replay failed: ${res.responseSnippet || 'Error'}`);
+      }
+      await loadDeliveries(deliveryConnectorFilter);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Replay failed');
+    } finally {
+      setReplayingLogId(null);
     }
   }
 
@@ -810,7 +987,9 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                           : 'API Key / Bearer Token *'
                     }
                   />
-                  {provider !== 'BDCOURIER' && provider !== 'REDX' && (
+                  {provider !== 'BDCOURIER' &&
+                    provider !== 'REDX' &&
+                    provider !== 'SMS_GATEWAY' && (
                     <Input
                       type="password"
                       value={secretKeyInput}
@@ -821,6 +1000,21 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                           : 'Secret Key (encrypted at rest)'
                       }
                     />
+                  )}
+                  {provider === 'SMS_GATEWAY' && (
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <Input
+                        required
+                        value={smsSenderId}
+                        onChange={(e) => setSmsSenderId(e.target.value)}
+                        placeholder="Sender ID (e.g. 8809617612345) *"
+                      />
+                      <Input
+                        value={smsApiUrl}
+                        onChange={(e) => setSmsApiUrl(e.target.value)}
+                        placeholder="BulkSMSBD API URL"
+                      />
+                    </div>
                   )}
                   {provider === 'PATHAO' && (
                     <div className="grid gap-2 sm:grid-cols-3">
@@ -937,20 +1131,176 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                     </div>
                   </div>
                 )}
-                <ul className="mt-4 space-y-2 text-sm">
+                <ul className="mt-4 space-y-2.5 text-sm">
                   {biz.websiteConnectors.map((wc) => (
                     <li
                       key={wc.id}
-                      className="flex items-center justify-between rounded-lg border border-border bg-muted/40 px-3.5 py-2.5"
+                      className="flex flex-col gap-2.5 rounded-lg border border-border bg-muted/40 p-3.5 sm:flex-row sm:items-center sm:justify-between"
                     >
-                      <span className="font-semibold text-foreground">{wc.domain}</span>
-                      <span className="font-mono text-xs text-muted-foreground">
-                        {wc.platform || 'CUSTOM'} · {wc.apiKeyPrefix}...
-                      </span>
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="truncate font-semibold text-foreground">{wc.domain}</span>
+                          <Badge variant={wc.isActive ? 'success' : 'secondary'}>
+                            {wc.isActive ? 'ACTIVE' : 'PAUSED'}
+                          </Badge>
+                          <Badge variant="outline">
+                            {wc.platform || 'CUSTOM'} · {wc.apiKeyPrefix}…
+                          </Badge>
+                        </div>
+                        <p className="truncate text-sm text-muted-foreground">
+                          Webhook: {wc.webhookUrl || 'Not configured'}
+                          {wc.lastEventAt
+                            ? ` · Last event ${new Date(wc.lastEventAt).toLocaleString()}`
+                            : ''}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => openEditConnector(wc)}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          <span>Edit</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={!wc.webhookUrl || pingingConnId === wc.id}
+                          onClick={() => void sendConnectorPing(wc.id)}
+                        >
+                          <Send className="h-3.5 w-3.5" />
+                          <span>{pingingConnId === wc.id ? 'Sending...' : 'Test Ping'}</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => {
+                            setSnippetConn(wc);
+                            setSnippetFramework('NEXTJS');
+                          }}
+                        >
+                          <Code2 className="h-3.5 w-3.5" />
+                          <span>Setup</span>
+                        </Button>
+                      </div>
                     </li>
                   ))}
+                  {biz.websiteConnectors.length === 0 && (
+                    <li className="rounded-lg border border-dashed border-border p-4 text-center text-sm text-muted-foreground">
+                      No storefront connectors configured yet. Generate a key above to link Khamari Agro, Axvoro BD, or WooCommerce.
+                    </li>
+                  )}
                 </ul>
               </form>
+
+              <section className="rounded-xl border border-border bg-card p-6 shadow-xs lg:col-span-2">
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Webhook className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+                    <div>
+                      <h2 className="text-base font-bold text-foreground">
+                        Outbound Webhook Delivery Telemetry
+                      </h2>
+                      <p className="text-sm text-muted-foreground">
+                        HMAC-SHA256 signed real-time events (`order.status_changed`, `order.dispatched`, `stock.updated`, `catalog.updated`, `coupon.updated`)
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="w-56">
+                      <AppSelect
+                        value={deliveryConnectorFilter}
+                        onValueChange={setDeliveryConnectorFilter}
+                        options={[
+                          { value: 'ALL', label: 'All Storefront Connectors' },
+                          ...biz.websiteConnectors.map((wc) => ({
+                            value: wc.id,
+                            label: wc.domain,
+                          })),
+                        ]}
+                      />
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={deliveriesLoading}
+                      onClick={() => void loadDeliveries(deliveryConnectorFilter)}
+                    >
+                      <RefreshCw className={`h-4 w-4 ${deliveriesLoading ? 'animate-spin' : ''}`} />
+                      <span>Refresh</span>
+                    </Button>
+                  </div>
+                </div>
+
+                {deliveries.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">
+                    No webhook delivery attempts recorded yet. Configure a connector webhook URL and click &ldquo;Test Ping&rdquo; or update an order status.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-sm">
+                      <thead className="border-b border-border bg-muted/50 text-sm text-muted-foreground">
+                        <tr>
+                          <th className="px-3.5 py-2.5 font-semibold">Event</th>
+                          <th className="px-3.5 py-2.5 font-semibold">Target</th>
+                          <th className="px-3.5 py-2.5 font-semibold">Status</th>
+                          <th className="px-3.5 py-2.5 font-semibold">HTTP / Latency</th>
+                          <th className="px-3.5 py-2.5 font-semibold">Attempts</th>
+                          <th className="px-3.5 py-2.5 font-semibold">Response</th>
+                          <th className="px-3.5 py-2.5 font-semibold">Time</th>
+                          <th className="px-3.5 py-2.5 text-right font-semibold">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border/70">
+                        {deliveries.map((d) => (
+                          <tr key={d.id} className="hover:bg-muted/30">
+                            <td className="px-3.5 py-2.5 font-mono font-semibold text-foreground">
+                              {d.eventName}
+                            </td>
+                            <td className="max-w-xs truncate px-3.5 py-2.5 text-muted-foreground">
+                              {d.connector?.domain || d.targetUrl}
+                            </td>
+                            <td className="px-3.5 py-2.5">
+                              <Badge variant={d.status === 'SUCCESS' ? 'success' : 'destructive'}>
+                                {d.status}
+                              </Badge>
+                            </td>
+                            <td className="px-3.5 py-2.5 font-mono text-foreground">
+                              {d.httpStatus ?? 'ERR'} · {d.durationMs ?? 0}ms
+                            </td>
+                            <td className="px-3.5 py-2.5 font-mono text-muted-foreground">
+                              #{d.attemptCount}
+                            </td>
+                            <td className="max-w-xs truncate px-3.5 py-2.5 text-muted-foreground">
+                              {d.responseSnippet || '—'}
+                            </td>
+                            <td className="whitespace-nowrap px-3.5 py-2.5 text-muted-foreground">
+                              {new Date(d.createdAt).toLocaleString()}
+                            </td>
+                            <td className="px-3.5 py-2.5 text-right">
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={replayingLogId === d.id}
+                                onClick={() => void replayWebhookLog(d.id)}
+                              >
+                                <RotateCcw className="h-3.5 w-3.5" />
+                                <span>{replayingLogId === d.id ? 'Replaying...' : 'Replay'}</span>
+                              </Button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
             </section>
           )}
 
@@ -1014,6 +1364,243 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                 <Button type="submit" disabled={savingProfile} className="mt-5">
                   {savingProfile ? 'Saving...' : 'Save Business Profile'}
                 </Button>
+              </form>
+
+              <form
+                onSubmit={saveOperationalSettings}
+                className="rounded-xl border border-border bg-card p-6 shadow-xs"
+              >
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-bold text-foreground">
+                      Operations, Shipping Zones, Fraud Guard &amp; WhatsApp Rules
+                    </h2>
+                    <p className="text-sm text-muted-foreground">
+                      Defaults used across Orders Desk, Courier Auto-Booking, and Storefront sync
+                    </p>
+                  </div>
+                  <Button type="submit" variant="brand" disabled={savingOpSettings}>
+                    {savingOpSettings ? 'Saving Rules...' : 'Save Operational Rules'}
+                  </Button>
+                </div>
+
+                <div className="grid gap-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
+                  <div className="space-y-1.5">
+                    <Label>Default Courier Partner</Label>
+                    <AppSelect
+                      value={opSettings.defaultCourier}
+                      onValueChange={(v) =>
+                        setOpSettings((prev) => ({
+                          ...prev,
+                          defaultCourier: v as BusinessOperationalSettings['defaultCourier'],
+                        }))
+                      }
+                      options={[
+                        { value: 'STEADFAST', label: 'Steadfast Courier' },
+                        { value: 'PATHAO', label: 'Pathao Courier' },
+                        { value: 'REDX', label: 'RedX Courier' },
+                        { value: 'MANUAL', label: 'Manual / Own Rider' },
+                      ]}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Inside Dhaka Charge (৳)</Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      value={opSettings.defaultInsideDhakaBdt}
+                      onChange={(e) =>
+                        setOpSettings((prev) => ({
+                          ...prev,
+                          defaultInsideDhakaBdt: Number(e.target.value),
+                        }))
+                      }
+                      className="font-mono"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Sub-Dhaka (Gazipur/Narayanganj) (৳)</Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      value={opSettings.defaultSubDhakaBdt}
+                      onChange={(e) =>
+                        setOpSettings((prev) => ({
+                          ...prev,
+                          defaultSubDhakaBdt: Number(e.target.value),
+                        }))
+                      }
+                      className="font-mono"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Outside Dhaka Charge (৳)</Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      value={opSettings.defaultOutsideDhakaBdt}
+                      onChange={(e) =>
+                        setOpSettings((prev) => ({
+                          ...prev,
+                          defaultOutsideDhakaBdt: Number(e.target.value),
+                        }))
+                      }
+                      className="font-mono"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Free Shipping Min Order (৳, 0 = off)</Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      value={opSettings.freeShippingMinOrderBdt}
+                      onChange={(e) =>
+                        setOpSettings((prev) => ({
+                          ...prev,
+                          freeShippingMinOrderBdt: Number(e.target.value),
+                        }))
+                      }
+                      className="font-mono"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Duplicate Detection Window (Hours)</Label>
+                    <Input
+                      type="number"
+                      min={1}
+                      max={720}
+                      value={opSettings.duplicateWindowHours}
+                      onChange={(e) =>
+                        setOpSettings((prev) => ({
+                          ...prev,
+                          duplicateWindowHours: Number(e.target.value),
+                        }))
+                      }
+                      className="font-mono"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Auto-Risk BDCourier Threshold (%)</Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={opSettings.fraudAutoRiskThresholdPct}
+                      onChange={(e) =>
+                        setOpSettings((prev) => ({
+                          ...prev,
+                          fraudAutoRiskThresholdPct: Number(e.target.value),
+                        }))
+                      }
+                      className="font-mono"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between rounded-xl border border-border bg-muted/40 p-3.5">
+                    <div>
+                      <p className="text-sm font-semibold text-foreground">
+                        Auto-Book Courier on Confirm
+                      </p>
+                      <p className="text-sm text-muted-foreground">
+                        Use default courier on 1-click confirm
+                      </p>
+                    </div>
+                    <Switch
+                      checked={opSettings.autoBookCourierOnConfirm}
+                      onCheckedChange={(v) =>
+                        setOpSettings((prev) => ({
+                          ...prev,
+                          autoBookCourierOnConfirm: Boolean(v),
+                        }))
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div className="mt-4 space-y-1.5">
+                  <Label>Thermal Sticker / Invoice Footer Note</Label>
+                  <Input
+                    value={opSettings.invoiceFooterNote}
+                    onChange={(e) =>
+                      setOpSettings((prev) => ({
+                        ...prev,
+                        invoiceFooterNote: e.target.value,
+                      }))
+                    }
+                    placeholder="e.g., পণ্য হাতে পেয়ে চেক করে রিসিভ করুন। হেল্পলাইন: 017XXXXXXXX"
+                  />
+                </div>
+
+                <div className="mt-5 border-t border-border pt-4">
+                  <p className="mb-3 text-sm font-bold text-foreground">
+                    WhatsApp Moderator Templates (Variables: {'{name}'}, {'{orderNumber}'}, {'{total}'}, {'{businessName}'})
+                  </p>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <Label>Order Confirmation (Bangla)</Label>
+                      <Textarea
+                        rows={2}
+                        value={opSettings.whatsappTemplates.confirmBn}
+                        onChange={(e) =>
+                          setOpSettings((prev) => ({
+                            ...prev,
+                            whatsappTemplates: {
+                              ...prev.whatsappTemplates,
+                              confirmBn: e.target.value,
+                            },
+                          }))
+                        }
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>No Answer Follow-Up (Bangla)</Label>
+                      <Textarea
+                        rows={2}
+                        value={opSettings.whatsappTemplates.noAnswerBn}
+                        onChange={(e) =>
+                          setOpSettings((prev) => ({
+                            ...prev,
+                            whatsappTemplates: {
+                              ...prev.whatsappTemplates,
+                              noAnswerBn: e.target.value,
+                            },
+                          }))
+                        }
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>Advance Payment Request (Bangla)</Label>
+                      <Textarea
+                        rows={2}
+                        value={opSettings.whatsappTemplates.advancePaymentBn}
+                        onChange={(e) =>
+                          setOpSettings((prev) => ({
+                            ...prev,
+                            whatsappTemplates: {
+                              ...prev.whatsappTemplates,
+                              advancePaymentBn: e.target.value,
+                            },
+                          }))
+                        }
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>Abandoned Checkout Recovery (Bangla)</Label>
+                      <Textarea
+                        rows={2}
+                        value={opSettings.whatsappTemplates.abandonedBn}
+                        onChange={(e) =>
+                          setOpSettings((prev) => ({
+                            ...prev,
+                            whatsappTemplates: {
+                              ...prev.whatsappTemplates,
+                              abandonedBn: e.target.value,
+                            },
+                          }))
+                        }
+                      />
+                    </div>
+                  </div>
+                </div>
               </form>
 
               <section className="rounded-xl border border-border bg-card p-6 shadow-xs">
@@ -1132,6 +1719,118 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
               </div>
             </section>
           )}
+
+          {/* Edit Website Connector Modal */}
+          <Modal
+            open={Boolean(editConn)}
+            onClose={() => setEditConn(null)}
+            title="Edit Storefront Connector"
+            subtitle={editConn ? `${editConn.domain} (${editConn.apiKeyPrefix}…)` : undefined}
+            size="md"
+          >
+            <form onSubmit={saveConnectorUpdate} className="space-y-4">
+              <div className="space-y-1.5">
+                <Label>Connector Name</Label>
+                <Input
+                  required
+                  value={editConnName}
+                  onChange={(e) => setEditConnName(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label>Outbound Webhook URL</Label>
+                <Input
+                  value={editConnWebhook}
+                  onChange={(e) => setEditConnWebhook(e.target.value)}
+                  placeholder="https://storefront.example.com/api/webhooks/biznex"
+                />
+              </div>
+              <div className="flex items-center justify-between rounded-lg border border-border bg-muted/40 px-3.5 py-2.5">
+                <div>
+                  <p className="text-sm font-semibold text-foreground">Connector Active</p>
+                  <p className="text-sm text-muted-foreground">
+                    Allow inbound API requests and outbound HMAC webhook broadcasts
+                  </p>
+                </div>
+                <Switch
+                  checked={editConnActive}
+                  onCheckedChange={setEditConnActive}
+                  aria-label="Toggle connector active"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <Button type="button" variant="outline" onClick={() => setEditConn(null)}>
+                  Cancel
+                </Button>
+                <Button type="submit" variant="brand" disabled={savingConn}>
+                  {savingConn ? 'Saving...' : 'Save Connector'}
+                </Button>
+              </div>
+            </form>
+          </Modal>
+
+          {/* Storefront Integration Snippet Modal */}
+          <Modal
+            open={Boolean(snippetConn)}
+            onClose={() => setSnippetConn(null)}
+            title="Two-Way Storefront Bridge Setup"
+            subtitle={snippetConn ? `${snippetConn.domain} · API Prefix ${snippetConn.apiKeyPrefix}…` : undefined}
+            size="lg"
+          >
+            <div className="space-y-4 text-sm">
+              <Tabs
+                value={snippetFramework}
+                onValueChange={(v) => setSnippetFramework(v as 'NEXTJS' | 'EXPRESS')}
+              >
+                <TabsList>
+                  <TabsTrigger value="NEXTJS">Next.js (Khamari Agro)</TabsTrigger>
+                  <TabsTrigger value="EXPRESS">Express.js (Axvoro BD)</TabsTrigger>
+                </TabsList>
+              </Tabs>
+
+              {snippetFramework === 'NEXTJS' ? (
+                <div className="space-y-3">
+                  <p className="text-muted-foreground">
+                    Add these environment variables in your Next.js storefront `.env.local` (already wired in `src/lib/biznex.ts`, `src/actions/orderActions.ts`, and `/api/webhooks/biznex`):
+                  </p>
+                  <pre className="overflow-x-auto rounded-lg border border-border bg-slate-950 p-3.5 font-mono text-sm text-emerald-300">
+{`BIZNEX_API_URL=http://localhost:4000
+BIZNEX_API_KEY=${snippetConn?.apiKeyPrefix || 'bzn_live_xxx'}<full_key_from_creation>
+BIZNEX_WEBHOOK_SECRET=<webhook_secret_from_creation>
+
+# Webhook Callback URL to configure on this connector:
+# https://your-khamari-domain.com/api/webhooks/biznex`}
+                  </pre>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <p className="text-muted-foreground">
+                    Add these environment variables in `axvoro-bd-server/.env` (already wired in `src/app/lib/biznex.ts`, `order.service.ts`, and `POST /api/webhooks/biznex`):
+                  </p>
+                  <pre className="overflow-x-auto rounded-lg border border-border bg-slate-950 p-3.5 font-mono text-sm text-sky-300">
+{`BIZNEX_API_URL=http://localhost:4000
+BIZNEX_API_KEY=${snippetConn?.apiKeyPrefix || 'bzn_live_xxx'}<full_key_from_creation>
+BIZNEX_WEBHOOK_SECRET=<webhook_secret_from_creation>
+
+# Webhook Callback URL to configure on this connector:
+# https://api.axvorobd.com/api/webhooks/biznex`}
+                  </pre>
+                </div>
+              )}
+
+              <div className="rounded-lg border border-border bg-muted/40 p-3.5 space-y-1.5">
+                <p className="font-semibold text-foreground">Available Two-Way Bridge Endpoints (`X-Biznex-Api-Key`)</p>
+                <ul className="space-y-1 font-mono text-sm text-muted-foreground">
+                  <li>POST /connect/orders — Push online orders (idempotent)</li>
+                  <li>GET /connect/catalog/products — Fetch active products, SKUs &amp; live stock</li>
+                  <li>GET /connect/catalog/stock?skus=SKU1,SKU2 — Live sellable stock</li>
+                  <li>POST /connect/fraud/check — BDCourier + cross-brand blacklist score</li>
+                  <li>POST /connect/coupons/validate — Validate ERP promo codes</li>
+                  <li>GET /connect/orders/:ref/track — Live status &amp; courier tracking</li>
+                </ul>
+              </div>
+            </div>
+          </Modal>
         </div>
       )}
     </AppShell>

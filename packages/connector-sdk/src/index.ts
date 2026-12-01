@@ -45,6 +45,10 @@ export interface IngestOrderInput {
   deliveryChargeBdt: number;
   discountBdt?: number;
   paymentMethod?: 'COD' | 'BKASH' | 'NAGAD' | 'EPS' | 'SSLCOMMERZ' | 'BANK';
+  paymentStatus?: 'UNPAID' | 'PARTIAL' | 'PAID' | 'REFUNDED';
+  transactionId?: string;
+  couponCode?: string;
+  parcelWeightGrams?: number;
   advancePaidBdt?: number;
   note?: string;
   customerIp?: string;
@@ -75,6 +79,105 @@ export interface StockQueryResponse {
     quantityAvailable: number;
     inStock: boolean;
   }>;
+}
+
+export interface CatalogProductVariantDto {
+  id: string;
+  sku: string;
+  barcode: string | null;
+  variantName: string;
+  attributes: Record<string, unknown> | null;
+  retailPriceBdt: number;
+  compareAtPriceBdt: number | null;
+  weightGrams: number | null;
+  quantityAvailable: number;
+  inStock: boolean;
+}
+
+export interface CatalogProductDto {
+  id: string;
+  name: string;
+  slug: string;
+  category: string | null;
+  description: string | null;
+  imageUrl: string | null;
+  galleryUrls: string[];
+  collections: string[];
+  tags: string[];
+  deliveryRates: Record<string, unknown> | null;
+  packageTiers: unknown[] | null;
+  optionDefinitions: unknown[] | null;
+  sourcingMode: string;
+  isBundle: boolean;
+  variants: CatalogProductVariantDto[];
+}
+
+export interface CatalogProductsResponse {
+  businessId: string;
+  count: number;
+  products: CatalogProductDto[];
+}
+
+export interface FraudCheckResponse {
+  normalizedPhone: string;
+  riskStatus: 'SAFE' | 'WARNING' | 'RISK' | 'BLOCKED';
+  totalParcels: number;
+  totalDelivered: number;
+  totalCancelled: number;
+  successRatePct: number | null;
+  blacklistMatches: Array<Record<string, unknown>>;
+  providerNote: string | null;
+  checkedAt: string | null;
+}
+
+export interface ValidateCouponInput {
+  code: string;
+  subtotalBdt: number;
+  deliveryChargeBdt?: number;
+  customerPhone?: string;
+  productIds?: string[];
+  categories?: string[];
+}
+
+export interface ValidateCouponResponse {
+  valid: boolean;
+  reason: string | null;
+  discountBdt: number;
+  freeShipping: boolean;
+  effectiveShippingDiscountBdt: number;
+  coupon: Record<string, unknown> | null;
+}
+
+export interface OrderTrackingResponse {
+  orderNumber: string;
+  externalOrderId: string | null;
+  status: string;
+  paymentStatus: string;
+  paymentMethod: string;
+  totalBdt: number;
+  deliveryChargeBdt: number;
+  discountBdt: number;
+  createdAt: string;
+  updatedAt: string;
+  items: Array<{
+    sku: string;
+    title: string;
+    variantLabel: string | null;
+    quantity: number;
+    unitPriceBdt: number;
+    lineTotalBdt: number;
+  }>;
+  shipment: {
+    provider: string;
+    consignmentId: string | null;
+    trackingCode: string | null;
+    trackingUrl: string | null;
+    status: string;
+    providerStatus: string | null;
+    dispatchedAt: string | null;
+    deliveredAt: string | null;
+    lastSyncedAt: string | null;
+  } | null;
 }
 
 function createSdkRequestId(): string {
@@ -232,6 +335,46 @@ export class BiznexConnectorClient {
   getStock(skus: string[]) {
     const qs = encodeURIComponent(skus.join(','));
     return this.request<StockQueryResponse>('GET', `/connect/catalog/stock?skus=${qs}`);
+  }
+
+  getCatalogProducts(params?: {
+    search?: string;
+    category?: string;
+    collection?: string;
+    limit?: number;
+  }) {
+    const qs = new URLSearchParams();
+    if (params?.search) qs.set('search', params.search);
+    if (params?.category) qs.set('category', params.category);
+    if (params?.collection) qs.set('collection', params.collection);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return this.request<CatalogProductsResponse>(
+      'GET',
+      `/connect/catalog/products${suffix}`,
+    );
+  }
+
+  checkFraud(phone: string, forceRefresh = false) {
+    return this.request<FraudCheckResponse>('POST', '/connect/fraud/check', {
+      phone,
+      forceRefresh,
+    });
+  }
+
+  validateCoupon(payload: ValidateCouponInput) {
+    return this.request<ValidateCouponResponse>(
+      'POST',
+      '/connect/coupons/validate',
+      payload,
+    );
+  }
+
+  trackOrder(orderReference: string) {
+    return this.request<OrderTrackingResponse>(
+      'GET',
+      `/connect/orders/${encodeURIComponent(orderReference)}/track`,
+    );
   }
 
   submitReturn(payload: {

@@ -42,6 +42,8 @@ import {
   TrendingUp,
   Languages,
   Keyboard,
+  MessageSquare,
+  Tag,
 } from 'lucide-react';
 import type { BusinessFeatureFlags } from '@biznex/shared';
 import { apiRequest, clearStoredTokens, getStoredTokens } from '@/lib/api';
@@ -192,6 +194,8 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
   const motherLinks = useMemo(
     () => [
       { href: '/mother', label: t.nav.motherDashboard, icon: LayoutDashboard },
+      { href: '/mother/orders', label: t.nav.unifiedOrders, icon: ShoppingCart },
+      { href: '/mother/customers', label: t.nav.motherCustomers, icon: Users },
       { href: '/mother/businesses/new', label: t.nav.createBusiness, icon: PlusCircle },
       { href: '/mother/hq-expenses', label: t.nav.hqExpenses, icon: Receipt },
       { href: '/mother/billing', label: t.nav.billing, icon: CreditCard },
@@ -211,6 +215,7 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
         items: [
           { href: `/b/${id}`, label: t.workspaceNav.overview, icon: LayoutDashboard, enabled: true },
           { href: `/b/${id}/orders`, label: t.workspaceNav.orders, icon: ShoppingCart, enabled: true },
+          { href: `/b/${id}/customers`, label: t.workspaceNav.customers, icon: Users, enabled: true },
           { href: `/b/${id}/pos`, label: t.workspaceNav.offlinePos, icon: Store, enabled: Boolean(flags?.offlinePos) },
           { href: `/b/${id}/couriers`, label: t.workspaceNav.couriers, icon: Truck, enabled: Boolean(flags?.courierCod) },
           { href: `/b/${id}/b2b`, label: t.workspaceNav.b2bDealers, icon: Handshake, enabled: Boolean(flags?.b2bDealers) },
@@ -236,6 +241,8 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
         title: t.workspaceGroups.financeAnalytics,
         items: [
           { href: `/b/${id}/marketing`, label: t.workspaceNav.adSpend, icon: Megaphone, enabled: true },
+          { href: `/b/${id}/coupons`, label: t.workspaceNav.coupons, icon: Tag, enabled: true },
+          { href: `/b/${id}/sms`, label: t.workspaceNav.smsAutomation, icon: MessageSquare, enabled: true },
           { href: `/b/${id}/profitability`, label: t.workspaceNav.profitability, icon: TrendingUp, enabled: true },
           { href: `/b/${id}/expenses`, label: t.workspaceNav.expenses, icon: Receipt, enabled: true },
           { href: `/b/${id}/accounting`, label: t.workspaceNav.accounting, icon: BookOpen, enabled: true },
@@ -386,7 +393,19 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
                 >
                   <LayoutDashboard className="h-4 w-4 text-teal-600 dark:text-teal-400" />
                   <span className="flex-1">Mother Dashboard (All)</span>
-                  {!activeBusinessId && <Check className="h-4 w-4 text-teal-600" />}
+                  {pathname === '/mother' && <Check className="h-4 w-4 text-teal-600" />}
+                </DropdownMenuItem>
+              )}
+              {(user.isSuperAdmin || user.businesses.length > 1) && (
+                <DropdownMenuItem
+                  onClick={() => {
+                    setMobileOpen(false);
+                    router.push('/mother/orders');
+                  }}
+                >
+                  <ShoppingCart className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+                  <span className="flex-1">{t.nav.unifiedOrders}</span>
+                  {pathname === '/mother/orders' && <Check className="h-4 w-4 text-teal-600" />}
                 </DropdownMenuItem>
               )}
               {user.businesses.length > 0 && <DropdownMenuSeparator />}

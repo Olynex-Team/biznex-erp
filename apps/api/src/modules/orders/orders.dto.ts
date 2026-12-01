@@ -48,6 +48,13 @@ export enum PaymentMethodDto {
   MIXED = 'MIXED',
 }
 
+export enum PaymentStatusDto {
+  UNPAID = 'UNPAID',
+  PARTIAL = 'PARTIAL',
+  PAID = 'PAID',
+  REFUNDED = 'REFUNDED',
+}
+
 export class OrderItemInputDto {
   @ApiPropertyOptional()
   @IsOptional()
@@ -150,6 +157,27 @@ export class CreateManualOrderDto {
   @IsOptional()
   @IsString()
   utmCampaign?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  transactionId?: string;
+
+  @ApiPropertyOptional({ enum: PaymentStatusDto })
+  @IsOptional()
+  @IsEnum(PaymentStatusDto)
+  paymentStatus?: PaymentStatusDto;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  couponCode?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  parcelWeightGrams?: number;
 }
 
 export class PosPaymentSplitDto {
@@ -237,6 +265,16 @@ export class UpdateOrderStatusDto {
   @IsNumber()
   @Min(0)
   returnFeeBdt?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  cancelReasonCode?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  cancelReasonNote?: string;
 }
 
 export class AddOrderNoteDto {
@@ -304,6 +342,27 @@ export class UpdateOrderDto {
   @IsString()
   assignedToId?: string | null;
 
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  transactionId?: string;
+
+  @ApiPropertyOptional({ enum: PaymentStatusDto })
+  @IsOptional()
+  @IsEnum(PaymentStatusDto)
+  paymentStatus?: PaymentStatusDto;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  couponCode?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  parcelWeightGrams?: number;
+
   @ApiPropertyOptional({ type: [OrderItemInputDto] })
   @IsOptional()
   @IsArray()
@@ -328,6 +387,16 @@ export class BulkUpdateOrderStatusDto {
   @IsOptional()
   @IsString()
   note?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  cancelReasonCode?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  cancelReasonNote?: string;
 }
 
 export class OrderPicklistDto {

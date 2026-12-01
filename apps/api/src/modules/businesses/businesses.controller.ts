@@ -5,6 +5,7 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
@@ -22,6 +23,8 @@ import {
   SaveCredentialDto,
   UpdateBusinessDto,
   UpdateFeatureFlagsDto,
+  UpdateOperationalSettingsDto,
+  UpdateWebsiteConnectorDto,
 } from './businesses.dto';
 
 @ApiTags('Businesses')
@@ -96,6 +99,20 @@ export class BusinessesController {
     return this.businessesService.updateFeatureFlags(user, businessId, dto);
   }
 
+  @Patch(':businessId/operational-settings')
+  @RequirePermissions('business:manage_settings')
+  @ApiOperation({
+    summary:
+      'Update business shipping zones, default courier, fraud guard, WhatsApp & SMS rules',
+  })
+  updateOperationalSettings(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Body() dto: UpdateOperationalSettingsDto,
+  ) {
+    return this.businessesService.updateOperationalSettings(user, businessId, dto);
+  }
+
   @Post(':businessId/credentials')
   @RequirePermissions('business:manage_integrations')
   @ApiOperation({ summary: 'Save encrypted courier / BDCourier / gateway credentials (AES-256-GCM)' })
@@ -116,5 +133,82 @@ export class BusinessesController {
     @Body() dto: CreateWebsiteConnectorDto,
   ) {
     return this.businessesService.createConnector(user, businessId, dto);
+  }
+
+  @Get(':businessId/connectors/deliveries')
+  @RequirePermissions('business:manage_integrations')
+  @ApiOperation({ summary: 'List outbound webhook delivery logs for this business' })
+  listConnectorDeliveries(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Query('connectorId') connectorId?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.businessesService.listConnectorDeliveries(
+      user,
+      businessId,
+      connectorId || undefined,
+      limit ? Number(limit) : 40,
+    );
+  }
+
+  @Post(':businessId/connectors/deliveries/:logId/replay')
+  @RequirePermissions('business:manage_integrations')
+  @ApiOperation({ summary: 'Replay a previous outbound webhook delivery' })
+  replayConnectorDelivery(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('logId') logId: string,
+  ) {
+    return this.businessesService.replayConnectorDelivery(user, businessId, logId);
+  }
+
+  @Get(':businessId/connectors/:connectorId/deliveries')
+  @RequirePermissions('business:manage_integrations')
+  @ApiOperation({ summary: 'List outbound webhook delivery logs for a specific connector' })
+  listSingleConnectorDeliveries(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('connectorId') connectorId: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.businessesService.listConnectorDeliveries(
+      user,
+      businessId,
+      connectorId,
+      limit ? Number(limit) : 40,
+    );
+  }
+
+  @Patch(':businessId/connectors/:connectorId')
+  @RequirePermissions('business:manage_integrations')
+  @ApiOperation({ summary: 'Update storefront connector webhook URL or active state' })
+  updateConnector(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('connectorId') connectorId: string,
+    @Body() dto: UpdateWebsiteConnectorDto,
+  ) {
+    return this.businessesService.updateConnector(
+      user,
+      businessId,
+      connectorId,
+      dto,
+    );
+  }
+
+  @Post(':businessId/connectors/:connectorId/test')
+  @RequirePermissions('business:manage_integrations')
+  @ApiOperation({ summary: 'Send a signed test ping webhook to the storefront connector' })
+  testConnectorWebhook(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('connectorId') connectorId: string,
+  ) {
+    return this.businessesService.testConnectorWebhook(
+      user,
+      businessId,
+      connectorId,
+    );
   }
 }

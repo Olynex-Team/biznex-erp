@@ -61,6 +61,12 @@ export class CreateVariantInputDto {
   @Min(0)
   retailPriceBdt: number;
 
+  @ApiPropertyOptional({ example: 1450, description: 'Compare-at / MRP price in BDT' })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  compareAtPriceBdt?: number;
+
   @ApiPropertyOptional({ example: 1050, description: 'Showroom POS price in BDT' })
   @IsOptional()
   @IsNumber()
@@ -135,6 +141,39 @@ export class CreateProductDto {
   @IsString()
   imageUrl?: string;
 
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  collections?: string[];
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  tags?: string[];
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  galleryUrls?: string[];
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsObject()
+  deliveryRates?: Record<string, unknown>;
+
+  @ApiPropertyOptional({ type: [Object] })
+  @IsOptional()
+  @IsArray()
+  packageTiers?: Array<Record<string, unknown>>;
+
+  @ApiPropertyOptional({ type: [Object] })
+  @IsOptional()
+  @IsArray()
+  optionDefinitions?: Array<Record<string, unknown>>;
+
   @ApiProperty({ type: [CreateVariantInputDto] })
   @IsArray()
   @ArrayMinSize(1)
@@ -156,9 +195,20 @@ export class UpdateVariantDto {
 
   @ApiPropertyOptional()
   @IsOptional()
+  @IsObject()
+  attributes?: Record<string, string>;
+
+  @ApiPropertyOptional()
+  @IsOptional()
   @IsNumber()
   @Min(0)
   retailPriceBdt?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  compareAtPriceBdt?: number;
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -177,6 +227,12 @@ export class UpdateVariantDto {
   @IsNumber()
   @Min(0)
   defaultCostBdt?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  weightGrams?: number;
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -222,8 +278,63 @@ export class UpdateProductDto {
   @IsString()
   imageUrl?: string;
 
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  collections?: string[];
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  tags?: string[];
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  galleryUrls?: string[];
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsObject()
+  deliveryRates?: Record<string, unknown>;
+
+  @ApiPropertyOptional({ type: [Object] })
+  @IsOptional()
+  @IsArray()
+  packageTiers?: Array<Record<string, unknown>>;
+
+  @ApiPropertyOptional({ type: [Object] })
+  @IsOptional()
+  @IsArray()
+  optionDefinitions?: Array<Record<string, unknown>>;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+}
+
+export class BulkUpdateVariantItemDto extends UpdateVariantDto {
+  @ApiProperty()
+  @IsUUID()
+  variantId: string;
+}
+
+export class BulkUpdateVariantsDto {
+  @ApiProperty({ type: [BulkUpdateVariantItemDto] })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ValidateNested({ each: true })
+  @Type(() => BulkUpdateVariantItemDto)
+  updates: BulkUpdateVariantItemDto[];
+}
+
+export class BulkImportCatalogDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  csvText?: string;
 }

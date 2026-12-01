@@ -3,9 +3,11 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   AbandonedStatus,
+  CourierProvider,
   FraudRiskStatus,
   JournalSourceType,
   OrderSource,
@@ -17,17 +19,21 @@ import {
 import {
   BalancedJournalLineInput,
   bdtToPoisha,
+  calculateParcelWeightGrams,
+  getCancelReasonLabel,
+  hasPermission,
   normalizeBdPhone,
+  parseOperationalSettings,
+  UserRole,
 } from '@biznex/shared';
-import { createHmac, randomBytes } from 'node:crypto';
-import { loggedFetch } from '@biznex/logger';
-import { apiNestLogger } from '../../common/logging/logging.module';
+import { randomBytes } from 'node:crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
-import { CredentialVaultService } from '../../common/crypto/credential-vault.service';
+import { WebhookDispatcherService } from '../../common/webhooks/webhook-dispatcher.service';
 import { AuthenticatedUser } from '../../common/auth/auth.decorators';
 import { InventoryService } from '../inventory/inventory.service';
 import { LedgerService } from '../ledger/ledger.service';
+import { SmsService } from '../notifications/sms.service';
 import {
   AddOrderNoteDto,
   BulkUpdateOrderStatusDto,
@@ -55,9 +61,63 @@ export class OrdersService {
     private readonly prisma: PrismaService,
     private readonly inventory: InventoryService,
     private readonly ledger: LedgerService,
-    private readonly vault: CredentialVaultService,
     private readonly audit: AuditService,
+    private readonly webhooks: WebhookDispatcherService,
+    @Optional() private readonly smsService?: SmsService,
   ) {}
+
+  private async hydrateOrdersWithCachedFraud<
+    T extends { businessId: string; normalizedPhone: string },
+  >(organizationId: string, orders: T[]) {
+    const phones = [...new Set(orders.map((o) => o.normalizedPhone).filter(Boolean))];
+    if (phones.length === 0) {
+      return orders.map((o) => ({ ...o, cachedFraud: null }));
+    }
+
+    const [scores, blacklist] = await Promise.all([
+      this.prisma.client.fraudScoreCache.findMany({
+        where: { organizationId, normalizedPhone: { in: phones } },
+      }),
+      this.prisma.client.fraudBlacklistEntry.findMany({
+        where: { organizationId, normalizedPhone: { in: phones }, isActive: true },
+        select: { normalizedPhone: true, businessId: true, severity: true, reason: true },
+      }),
+    ]);
+
+    const scoreMap = new Map(scores.map((s) => [s.normalizedPhone, s]));
+    const blacklistMap = new Map<
+      string,
+      Array<{ businessId: string | null; severity: string; reason: string }>
+    >();
+    for (const b of blacklist) {
+      const list = blacklistMap.get(b.normalizedPhone) || [];
+      list.push(b);
+      blacklistMap.set(b.normalizedPhone, list);
+    }
+
+    return orders.map((o) => {
+      const sc = scoreMap.get(o.normalizedPhone);
+      const blMatches = (blacklistMap.get(o.normalizedPhone) || []).filter(
+        (b) => b.businessId === null || b.businessId === o.businessId,
+      );
+      return {
+        ...o,
+        cachedFraud:
+          sc || blMatches.length > 0
+            ? {
+                totalParcels: sc?.totalParcels ?? 0,
+                totalDelivered: sc?.totalDelivered ?? 0,
+                totalCancelled: sc?.totalCancelled ?? 0,
+                successRatePct: sc?.successRatePct ?? null,
+                checkedAt: sc?.checkedAt ?? null,
+                blacklisted: blMatches.length > 0,
+                blacklistSeverity: blMatches[0]?.severity ?? null,
+                blacklistReason: blMatches[0]?.reason ?? null,
+              }
+            : null,
+      };
+    });
+  }
 
   async listOrders(
     organizationId: string,
@@ -70,6 +130,11 @@ export class OrdersService {
       fraudStatus?: string;
       dateFilter?: string;
       search?: string;
+      productId?: string;
+      sku?: string;
+      assignedToId?: string;
+      paymentStatus?: string;
+      courierProvider?: string;
     },
   ) {
     const page = Math.max(1, Number(query.page || 1));
@@ -85,6 +150,21 @@ export class OrdersService {
     }
     if (query.fraudStatus && query.fraudStatus !== 'ALL') {
       where.fraudStatus = query.fraudStatus as FraudRiskStatus;
+    }
+    if (query.paymentStatus && query.paymentStatus !== 'ALL') {
+      where.paymentStatus = query.paymentStatus as PaymentStatus;
+    }
+    if (query.assignedToId && query.assignedToId !== 'ALL') {
+      where.assignedToId =
+        query.assignedToId === 'UNASSIGNED' ? null : query.assignedToId;
+    }
+    if (query.courierProvider && query.courierProvider !== 'ALL') {
+      where.shipment = { provider: query.courierProvider as CourierProvider };
+    }
+    if (query.productId && query.productId !== 'ALL') {
+      where.items = { some: { variant: { productId: query.productId } } };
+    } else if (query.sku && query.sku !== 'ALL') {
+      where.items = { some: { sku: query.sku } };
     }
 
     if (query.dateFilter && query.dateFilter !== 'ALL') {
@@ -113,12 +193,13 @@ export class OrdersService {
         { customerPhone: { contains: search } },
         ...(normalized ? [{ normalizedPhone: { contains: normalized } }] : []),
         { customerAddress: { contains: search, mode: 'insensitive' } },
+        { transactionId: { contains: search, mode: 'insensitive' } },
         { shipment: { trackingCode: { contains: search, mode: 'insensitive' } } },
         { shipment: { consignmentId: { contains: search, mode: 'insensitive' } } },
       ];
     }
 
-    const [items, total, statusGroups] = await Promise.all([
+    const [rawItems, total, statusGroups] = await Promise.all([
       this.prisma.client.order.findMany({
         where,
         include: {
@@ -142,6 +223,8 @@ export class OrdersService {
         _count: { _all: true },
       }),
     ]);
+
+    const items = await this.hydrateOrdersWithCachedFraud(organizationId, rawItems);
 
     const funnelCounts: Record<string, number> = {};
     for (const g of statusGroups) {
@@ -206,6 +289,10 @@ export class OrdersService {
     deliveryChargeBdt: number;
     discountBdt: number;
     paymentMethod: PaymentMethod;
+    paymentStatus?: PaymentStatus;
+    transactionId?: string;
+    couponCode?: string;
+    parcelWeightGrams?: number;
     advancePaidBdt: number;
     attribution?: {
       utmSource?: string;
@@ -257,7 +344,16 @@ export class OrdersService {
     const byId = new Map(matchedVariants.map((v) => [v.id, v]));
     const bySku = new Map(matchedVariants.map((v) => [v.sku, v]));
 
-    // Anti-fraud check: Blacklist (Business + Mother Global) + BDCourier cache + 24h Duplicate Guard
+    // Anti-fraud & business operational rules: Blacklist + BDCourier cache + configurable Duplicate Guard
+    const businessRecord = await this.prisma.client.business.findFirst({
+      where: { id: params.businessId },
+      select: { operationalSettings: true },
+    });
+    const opSettings = parseOperationalSettings(businessRecord?.operationalSettings);
+    const dupCutoff = new Date(
+      Date.now() - Math.max(1, opSettings.duplicateWindowHours) * 60 * 60 * 1000,
+    );
+
     const [blacklistMatches, cachedScore, recentDuplicate] = await Promise.all([
       this.prisma.client.fraudBlacklistEntry.findMany({
         where: {
@@ -279,7 +375,7 @@ export class OrdersService {
           businessId: params.businessId,
           normalizedPhone,
           status: { notIn: [OrderStatus.CANCELLED] },
-          createdAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) },
+          createdAt: { gte: dupCutoff },
         },
         select: { id: true, orderNumber: true },
       }),
@@ -300,8 +396,11 @@ export class OrdersService {
       cachedScore.totalParcels >= 3 &&
       cachedScore.successRatePct !== null
     ) {
-      if (cachedScore.successRatePct < 55) fraudStatus = FraudRiskStatus.RISK;
-      else if (cachedScore.successRatePct < 80) fraudStatus = FraudRiskStatus.WARNING;
+      if (cachedScore.successRatePct < opSettings.fraudAutoRiskThresholdPct) {
+        fraudStatus = FraudRiskStatus.RISK;
+      } else if (cachedScore.successRatePct < 80) {
+        fraudStatus = FraudRiskStatus.WARNING;
+      }
     }
 
     // Calculate financials in integer poisha
@@ -342,12 +441,26 @@ export class OrdersService {
     const codAmountPoisha =
       totalPoisha > advancePaidPoisha ? totalPoisha - advancePaidPoisha : 0n;
 
+    const computedWeightGrams =
+      params.parcelWeightGrams && params.parcelWeightGrams > 0
+        ? params.parcelWeightGrams
+        : calculateParcelWeightGrams(
+            params.items.map((item) => {
+              const upperSku = item.sku.trim().toUpperCase();
+              const matched =
+                (item.variantId ? byId.get(item.variantId) : undefined) ||
+                bySku.get(upperSku);
+              return { weightGrams: matched?.weightGrams ?? null, quantity: item.quantity };
+            }),
+          );
+
     const paymentStatus: PaymentStatus =
-      advancePaidPoisha >= totalPoisha && totalPoisha > 0n
+      params.paymentStatus ||
+      (advancePaidPoisha >= totalPoisha && totalPoisha > 0n
         ? PaymentStatus.PAID
         : advancePaidPoisha > 0n
           ? PaymentStatus.PARTIAL
-          : PaymentStatus.UNPAID;
+          : PaymentStatus.UNPAID);
 
     const order = await this.prisma.client.$transaction(async (tx) => {
       const biz = await tx.business.update({
@@ -378,12 +491,15 @@ export class OrdersService {
           subtotalPoisha,
           deliveryChargePoisha,
           discountPoisha,
+          couponCode: params.couponCode?.trim().toUpperCase() || null,
           totalPoisha,
           advancePaidPoisha,
           codAmountPoisha,
           duePoisha: 0n,
+          parcelWeightGrams: computedWeightGrams,
           paymentMethod: params.paymentMethod,
           paymentStatus,
+          transactionId: params.transactionId?.trim() || null,
           fraudStatus,
           fraudSuccessRatePct: cachedScore?.successRatePct ?? null,
           fraudTotalParcels: cachedScore?.totalParcels ?? null,
@@ -432,6 +548,29 @@ export class OrdersService {
       return createdOrder;
     });
 
+    if (params.couponCode?.trim()) {
+      await this.prisma.client.coupon
+        .updateMany({
+          where: {
+            businessId: params.businessId,
+            code: params.couponCode.trim().toUpperCase(),
+          },
+          data: { usedCount: { increment: 1 } },
+        })
+        .catch(() => {});
+    }
+
+    void this.smsService?.sendOrderLifecycleSms({
+      organizationId: params.organizationId,
+      businessId: params.businessId,
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      customerName: order.customerName,
+      customerPhone: order.normalizedPhone,
+      totalPoisha: order.totalPoisha,
+      eventType: 'ORDER_PLACED',
+    });
+
     await this.audit.log({
       organizationId: params.organizationId,
       businessId: params.businessId,
@@ -471,6 +610,10 @@ export class OrdersService {
       deliveryChargeBdt: dto.deliveryChargeBdt ?? 0,
       discountBdt: dto.discountBdt ?? 0,
       paymentMethod: (dto.paymentMethod as PaymentMethod) || PaymentMethod.COD,
+      paymentStatus: dto.paymentStatus as PaymentStatus | undefined,
+      transactionId: dto.transactionId,
+      couponCode: dto.couponCode,
+      parcelWeightGrams: dto.parcelWeightGrams,
       advancePaidBdt: dto.advancePaidBdt ?? 0,
       attribution: dto.utmCampaign ? { utmCampaign: dto.utmCampaign } : undefined,
     });
@@ -831,13 +974,27 @@ export class OrdersService {
         }
       }
 
-      if (dto.note) {
+      const cancelReasonCode =
+        targetStatus === OrderStatus.CANCELLED
+          ? dto.cancelReasonCode?.trim() || existing.cancelReasonCode || null
+          : existing.cancelReasonCode;
+      const cancelReasonNote =
+        targetStatus === OrderStatus.CANCELLED
+          ? dto.cancelReasonNote?.trim() || dto.note?.trim() || existing.cancelReasonNote || null
+          : existing.cancelReasonNote;
+
+      const noteContent =
+        targetStatus === OrderStatus.CANCELLED && (dto.cancelReasonCode || dto.cancelReasonNote)
+          ? `[${getCancelReasonLabel(dto.cancelReasonCode, 'en')}] ${dto.cancelReasonNote || dto.note || ''}`.trim()
+          : dto.note;
+
+      if (noteContent) {
         await tx.orderNote.create({
           data: {
             orderId: existing.id,
             authorId: user?.id ?? null,
             callTag: targetStatus,
-            content: dto.note,
+            content: noteContent,
           },
         });
       }
@@ -849,6 +1006,9 @@ export class OrdersService {
           stockReserved,
           stockDeducted,
           totalCogsPoisha,
+          ...(targetStatus === OrderStatus.CANCELLED
+            ? { cancelReasonCode, cancelReasonNote }
+            : {}),
           ...(targetStatus === OrderStatus.CONFIRMED && !existing.confirmedAt
             ? { confirmedAt: now }
             : {}),
@@ -991,7 +1151,31 @@ export class OrdersService {
       });
     }
 
-    // 7. Push signed HMAC webhook back to connected websites (non-blocking)
+    // 7. Push signed HMAC webhook back to connected websites + automated SMS lifecycle trigger
+    if (
+      targetStatus === OrderStatus.CONFIRMED ||
+      targetStatus === OrderStatus.DISPATCHED ||
+      targetStatus === OrderStatus.DELIVERED
+    ) {
+      const eventType =
+        targetStatus === OrderStatus.CONFIRMED
+          ? 'ORDER_CONFIRMED'
+          : targetStatus === OrderStatus.DISPATCHED
+            ? 'ORDER_DISPATCHED'
+            : 'ORDER_DELIVERED';
+      void this.smsService?.sendOrderLifecycleSms({
+        organizationId,
+        businessId,
+        orderId: updated.id,
+        orderNumber: updated.orderNumber,
+        customerName: updated.customerName,
+        customerPhone: updated.normalizedPhone,
+        totalPoisha: updated.totalPoisha,
+        trackingUrl: updated.shipment?.trackingUrl ?? null,
+        eventType,
+      });
+    }
+
     void this.notifyConnectedWebsites(organizationId, businessId, {
       type: 'order.status_changed',
       orderId: updated.id,
@@ -1121,6 +1305,7 @@ export class OrdersService {
 
     const updated = await this.prisma.client.$transaction(async (tx) => {
       let subtotalPoisha = existing.subtotalPoisha;
+      let computedWeightGrams = existing.parcelWeightGrams;
 
       if (dto.items) {
         const oldPhysicalReqs = existing.items
@@ -1184,6 +1369,16 @@ export class OrdersService {
           data: itemCreates.map((ic) => ({ ...ic, orderId: existing.id })),
         });
 
+        computedWeightGrams = calculateParcelWeightGrams(
+          dto.items.map((item) => {
+            const upperSku = item.sku.trim().toUpperCase();
+            const matched =
+              (item.variantId ? byId.get(item.variantId) : undefined) ||
+              bySku.get(upperSku);
+            return { weightGrams: matched?.weightGrams ?? null, quantity: item.quantity };
+          }),
+        );
+
         if (existing.stockReserved) {
           const newPhysicalReqs = itemCreates
             .filter((i) => i.variantId)
@@ -1222,16 +1417,22 @@ export class OrdersService {
           ? totalPoisha - advancePaidPoisha
           : 0n;
       const paymentStatus: PaymentStatus =
-        advancePaidPoisha >= totalPoisha && totalPoisha > 0n
+        (dto.paymentStatus as PaymentStatus | undefined) ||
+        (advancePaidPoisha >= totalPoisha && totalPoisha > 0n
           ? PaymentStatus.PAID
           : advancePaidPoisha > 0n
             ? PaymentStatus.PARTIAL
-            : PaymentStatus.UNPAID;
+            : PaymentStatus.UNPAID);
 
       const normalizedPhone = dto.customerPhone
         ? normalizeBdPhone(dto.customerPhone) ||
           dto.customerPhone.replace(/[^\d]/g, '')
         : existing.normalizedPhone;
+
+      const finalWeightGrams =
+        dto.parcelWeightGrams !== undefined
+          ? dto.parcelWeightGrams
+          : computedWeightGrams;
 
       return tx.order.update({
         where: { id: existing.id },
@@ -1257,6 +1458,13 @@ export class OrdersService {
           ...(dto.assignedToId !== undefined
             ? { assignedToId: dto.assignedToId || null }
             : {}),
+          ...(dto.transactionId !== undefined
+            ? { transactionId: dto.transactionId.trim() || null }
+            : {}),
+          ...(dto.couponCode !== undefined
+            ? { couponCode: dto.couponCode.trim().toUpperCase() || null }
+            : {}),
+          ...(finalWeightGrams !== undefined ? { parcelWeightGrams: finalWeightGrams } : {}),
           subtotalPoisha,
           deliveryChargePoisha,
           discountPoisha,
@@ -1306,6 +1514,8 @@ export class OrdersService {
         await this.updateStatus(user, user.organizationId, businessId, orderId, {
           status: dto.status,
           note: dto.note,
+          cancelReasonCode: dto.cancelReasonCode,
+          cancelReasonNote: dto.cancelReasonNote,
         });
         succeeded.push(orderId);
       } catch (err) {
@@ -1537,61 +1747,340 @@ export class OrdersService {
     businessId: string,
     eventPayload: Record<string, unknown>,
   ) {
-    try {
-      const connectors = await this.prisma.client.websiteConnector.findMany({
-        where: {
-          organizationId,
-          businessId,
-          isActive: true,
-          webhookUrl: { not: null },
-        },
-      });
-      if (connectors.length === 0) return;
+    const eventName = String(eventPayload.type || 'order.status_changed');
+    return this.webhooks.broadcast(
+      organizationId,
+      businessId,
+      eventName,
+      eventPayload,
+    );
+  }
 
-      const rawBody = JSON.stringify(eventPayload);
-      for (const conn of connectors) {
-        if (!conn.webhookUrl) continue;
-        let signature = '';
-        if (
-          conn.webhookSecretEncrypted &&
-          conn.webhookSecretIv &&
-          conn.webhookSecretAuthTag
-        ) {
-          const secret = this.vault.decryptString({
-            ciphertext: conn.webhookSecretEncrypted,
-            iv: conn.webhookSecretIv,
-            authTag: conn.webhookSecretAuthTag,
-          });
-          signature = `sha256=${createHmac('sha256', secret).update(rawBody).digest('hex')}`;
-        }
+  /**
+   * Operations & Moderator Analytics: Structured Cancel Reason Breakdown + Moderator Leaderboard.
+   */
+  async getOpsAnalytics(
+    organizationId: string,
+    businessId: string,
+    days = 30,
+  ) {
+    const windowDays = Math.min(365, Math.max(1, Number(days || 30)));
+    const since = getDhakaDayStart(windowDays - 1);
 
-        loggedFetch(
-          apiNestLogger.getLogger().child('WebhookDispatch'),
-          conn.webhookUrl,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              ...(signature ? { 'X-Biznex-Signature': signature } : {}),
-            },
-            body: rawBody,
-            signal: AbortSignal.timeout(5000),
-          },
-          {
-            provider: 'WEBHOOK',
-            target: conn.domain,
-            propagateRequestId: true,
-          },
-        ).catch((err) => {
-          this.logger.warn(
-            `Outbound webhook failed for connector ${conn.domain}: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        });
-      }
-    } catch (err) {
-      this.logger.warn(
-        `Webhook broadcast error: ${err instanceof Error ? err.message : String(err)}`,
-      );
+    const orders = await this.prisma.client.order.findMany({
+      where: {
+        organizationId,
+        businessId,
+        isOfflineSale: false,
+        createdAt: { gte: since },
+      },
+      select: {
+        id: true,
+        status: true,
+        cancelReasonCode: true,
+        totalPoisha: true,
+        assignedToId: true,
+        assignedTo: { select: { id: true, fullName: true } },
+      },
+    });
+
+    const cancelled = orders.filter((o) => o.status === OrderStatus.CANCELLED);
+    const reasonCounts = new Map<string, number>();
+    for (const o of cancelled) {
+      const code = o.cancelReasonCode || 'UNSPECIFIED';
+      reasonCounts.set(code, (reasonCounts.get(code) ?? 0) + 1);
     }
+
+    const cancelReasons = [...reasonCounts.entries()]
+      .map(([code, count]) => ({
+        code,
+        labelEn: getCancelReasonLabel(code === 'UNSPECIFIED' ? null : code, 'en'),
+        labelBn: getCancelReasonLabel(code === 'UNSPECIFIED' ? null : code, 'bn'),
+        count,
+        sharePct:
+          cancelled.length > 0
+            ? Math.round((count / cancelled.length) * 1000) / 10
+            : 0,
+      }))
+      .sort((a, b) => b.count - a.count);
+
+    const modMap = new Map<
+      string,
+      {
+        userId: string;
+        fullName: string;
+        totalAssigned: number;
+        confirmedCount: number;
+        deliveredCount: number;
+        returnedCount: number;
+        cancelledCount: number;
+        deliveredRevenuePoisha: bigint;
+      }
+    >();
+
+    const confirmedStates = new Set<OrderStatus>([
+      OrderStatus.CONFIRMED,
+      OrderStatus.PACKING,
+      OrderStatus.DISPATCHED,
+      OrderStatus.DELIVERED,
+      OrderStatus.PARTIAL_DELIVERED,
+      OrderStatus.RETURNED,
+    ]);
+
+    for (const o of orders) {
+      const uid = o.assignedToId || 'UNASSIGNED';
+      const uname = o.assignedTo?.fullName || 'Unassigned Queue';
+      const cur = modMap.get(uid) || {
+        userId: uid,
+        fullName: uname,
+        totalAssigned: 0,
+        confirmedCount: 0,
+        deliveredCount: 0,
+        returnedCount: 0,
+        cancelledCount: 0,
+        deliveredRevenuePoisha: 0n,
+      };
+      cur.totalAssigned += 1;
+      if (confirmedStates.has(o.status)) cur.confirmedCount += 1;
+      if (
+        o.status === OrderStatus.DELIVERED ||
+        o.status === OrderStatus.PARTIAL_DELIVERED
+      ) {
+        cur.deliveredCount += 1;
+        cur.deliveredRevenuePoisha += o.totalPoisha;
+      } else if (o.status === OrderStatus.RETURNED) {
+        cur.returnedCount += 1;
+      } else if (o.status === OrderStatus.CANCELLED) {
+        cur.cancelledCount += 1;
+      }
+      modMap.set(uid, cur);
+    }
+
+    const moderatorPerformance = [...modMap.values()]
+      .map((m) => {
+        const shipped = m.deliveredCount + m.returnedCount;
+        return {
+          ...m,
+          confirmRatePct:
+            m.totalAssigned > 0
+              ? Math.round((m.confirmedCount / m.totalAssigned) * 1000) / 10
+              : 0,
+          deliveryRatePct:
+            shipped > 0
+              ? Math.round((m.deliveredCount / shipped) * 1000) / 10
+              : 0,
+        };
+      })
+      .sort((a, b) => b.totalAssigned - a.totalAssigned);
+
+    return {
+      windowDays,
+      totalOrders: orders.length,
+      cancelledCount: cancelled.length,
+      cancelReasons,
+      moderatorPerformance,
+    };
+  }
+
+  /**
+   * Unified Multi-Business Order Inbox across all businesses the user has `orders:read` access to.
+   */
+  async listUnifiedOrders(
+    user: AuthenticatedUser,
+    query: {
+      page?: number;
+      limit?: number;
+      businessId?: string;
+      status?: string;
+      source?: string;
+      fraudStatus?: string;
+      dateFilter?: string;
+      search?: string;
+    },
+  ) {
+    const page = Math.max(1, Number(query.page || 1));
+    const limit = Math.min(100, Math.max(1, Number(query.limit || 25)));
+
+    const accessibleBusinesses = user.isSuperAdmin
+      ? await this.prisma.client.business.findMany({
+          where: { organizationId: user.organizationId, isActive: true },
+          select: {
+            id: true,
+            name: true,
+            slug: true,
+            invoicePrefix: true,
+            operationalSettings: true,
+          },
+          orderBy: { name: 'asc' },
+        })
+      : await this.prisma.client.business.findMany({
+          where: {
+            organizationId: user.organizationId,
+            isActive: true,
+            id: {
+              in: user.memberships
+                .filter((m) => hasPermission(m.role as UserRole, 'orders:read'))
+                .map((m) => m.businessId),
+            },
+          },
+          select: {
+            id: true,
+            name: true,
+            slug: true,
+            invoicePrefix: true,
+            operationalSettings: true,
+          },
+          orderBy: { name: 'asc' },
+        });
+
+    const allowedIds = accessibleBusinesses.map((b) => b.id);
+    if (allowedIds.length === 0) {
+      return {
+        items: [],
+        total: 0,
+        page,
+        limit,
+        funnelCounts: {},
+        byBusinessCounts: {},
+        accessibleBusinesses: [],
+      };
+    }
+
+    const filteredBizIds =
+      query.businessId &&
+      query.businessId !== 'ALL' &&
+      allowedIds.includes(query.businessId)
+        ? [query.businessId]
+        : allowedIds;
+
+    const baseScopeWhere: Prisma.OrderWhereInput = {
+      organizationId: user.organizationId,
+      businessId: { in: allowedIds },
+    };
+
+    const where: Prisma.OrderWhereInput = {
+      organizationId: user.organizationId,
+      businessId: { in: filteredBizIds },
+    };
+
+    if (query.status && query.status !== 'ALL') {
+      where.status = query.status as OrderStatus;
+    }
+    if (query.source && query.source !== 'ALL') {
+      where.source = query.source as OrderSource;
+    }
+    if (query.fraudStatus && query.fraudStatus !== 'ALL') {
+      where.fraudStatus = query.fraudStatus as FraudRiskStatus;
+    }
+    if (query.dateFilter && query.dateFilter !== 'ALL') {
+      if (query.dateFilter === 'TODAY') {
+        where.createdAt = { gte: getDhakaDayStart(0) };
+      } else if (query.dateFilter === 'YESTERDAY') {
+        where.createdAt = {
+          gte: getDhakaDayStart(1),
+          lt: getDhakaDayStart(0),
+        };
+      } else if (query.dateFilter === 'LAST7DAYS') {
+        where.createdAt = { gte: getDhakaDayStart(6) };
+      } else if (query.dateFilter === 'THIS_MONTH') {
+        const start = getDhakaDayStart(0);
+        start.setUTCDate(1);
+        where.createdAt = { gte: start };
+      }
+    }
+
+    const search = query.search?.trim();
+    if (search) {
+      const normalized = normalizeBdPhone(search);
+      where.OR = [
+        { orderNumber: { contains: search, mode: 'insensitive' } },
+        { customerName: { contains: search, mode: 'insensitive' } },
+        { customerPhone: { contains: search } },
+        ...(normalized ? [{ normalizedPhone: { contains: normalized } }] : []),
+        { customerAddress: { contains: search, mode: 'insensitive' } },
+        { transactionId: { contains: search, mode: 'insensitive' } },
+        { shipment: { trackingCode: { contains: search, mode: 'insensitive' } } },
+        { shipment: { consignmentId: { contains: search, mode: 'insensitive' } } },
+      ];
+    }
+
+    const [rawItems, total, statusGroups, businessGroups] = await Promise.all([
+      this.prisma.client.order.findMany({
+        where,
+        include: {
+          business: {
+            select: {
+              id: true,
+              name: true,
+              slug: true,
+              invoicePrefix: true,
+              operationalSettings: true,
+            },
+          },
+          items: true,
+          shipment: true,
+          assignedTo: { select: { id: true, fullName: true } },
+          notes: {
+            orderBy: { createdAt: 'desc' },
+            take: 2,
+            include: { author: { select: { fullName: true } } },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      this.prisma.client.order.count({ where }),
+      this.prisma.client.order.groupBy({
+        by: ['status'],
+        where: {
+          organizationId: user.organizationId,
+          businessId: { in: filteredBizIds },
+        },
+        _count: { _all: true },
+      }),
+      this.prisma.client.order.groupBy({
+        by: ['businessId'],
+        where: baseScopeWhere,
+        _count: { _all: true },
+      }),
+    ]);
+
+    const items = await this.hydrateOrdersWithCachedFraud(
+      user.organizationId,
+      rawItems.map((o) => ({
+        ...o,
+        business: {
+          ...o.business,
+          operationalSettings: parseOperationalSettings(o.business.operationalSettings),
+        },
+      })),
+    );
+
+    const funnelCounts: Record<string, number> = {};
+    for (const g of statusGroups) {
+      funnelCounts[g.status] = g._count._all;
+    }
+
+    const byBusinessCounts: Record<string, number> = {};
+    for (const b of businessGroups) {
+      byBusinessCounts[b.businessId] = b._count._all;
+    }
+
+    return {
+      items,
+      total,
+      page,
+      limit,
+      funnelCounts,
+      byBusinessCounts,
+      accessibleBusinesses: accessibleBusinesses.map((b) => ({
+        id: b.id,
+        name: b.name,
+        slug: b.slug,
+        invoicePrefix: b.invoicePrefix,
+        operationalSettings: parseOperationalSettings(b.operationalSettings),
+      })),
+    };
   }
 }
