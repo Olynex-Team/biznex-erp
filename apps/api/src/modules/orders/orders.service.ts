@@ -20,6 +20,8 @@ import {
   normalizeBdPhone,
 } from '@biznex/shared';
 import { createHmac, randomBytes } from 'node:crypto';
+import { loggedFetch } from '@biznex/logger';
+import { apiNestLogger } from '../../common/logging/logging.module';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
 import { CredentialVaultService } from '../../common/crypto/credential-vault.service';
@@ -1563,15 +1565,24 @@ export class OrdersService {
           signature = `sha256=${createHmac('sha256', secret).update(rawBody).digest('hex')}`;
         }
 
-        fetch(conn.webhookUrl, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(signature ? { 'X-Biznex-Signature': signature } : {}),
+        loggedFetch(
+          apiNestLogger.getLogger().child('WebhookDispatch'),
+          conn.webhookUrl,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(signature ? { 'X-Biznex-Signature': signature } : {}),
+            },
+            body: rawBody,
+            signal: AbortSignal.timeout(5000),
           },
-          body: rawBody,
-          signal: AbortSignal.timeout(5000),
-        }).catch((err) => {
+          {
+            provider: 'WEBHOOK',
+            target: conn.domain,
+            propagateRequestId: true,
+          },
+        ).catch((err) => {
           this.logger.warn(
             `Outbound webhook failed for connector ${conn.domain}: ${err instanceof Error ? err.message : String(err)}`,
           );

@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@biznex/database": "workspace:*",
+    "@biznex/logger": "workspace:*",
     "@biznex/shared": "workspace:*",
     "@nestjs/common": "^11.0.1",
     "@nestjs/config": "^12.0.0",

@@ -6,15 +6,18 @@ RUN corepack enable && corepack prepare pnpm@10.27.0 --activate
 FROM base AS builder
 WORKDIR /app
 COPY pnpm-lock.yaml* pnpm-workspace.yaml package.json turbo.json tsconfig.base.json ./
+COPY packages/logger/package.json packages/logger/
 COPY packages/shared/package.json packages/shared/
 COPY packages/database/package.json packages/database/
 COPY apps/worker/package.json apps/worker/
 RUN pnpm install --frozen-lockfile || pnpm install
 
+COPY packages/logger packages/logger
 COPY packages/shared packages/shared
 COPY packages/database packages/database
 COPY apps/worker apps/worker
-RUN pnpm --filter @biznex/shared build \
+RUN pnpm --filter @biznex/logger build \
+ && pnpm --filter @biznex/shared build \
  && pnpm --filter @biznex/database build \
  && pnpm --filter @biznex/worker build
 

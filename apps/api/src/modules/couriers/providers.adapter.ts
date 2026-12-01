@@ -1,4 +1,8 @@
 import { CourierProvider } from '@biznex/database';
+import { loggedFetch } from '@biznex/logger';
+import { apiNestLogger } from '../../common/logging/logging.module';
+
+const courierLogger = apiNestLogger.getLogger().child('CourierAdapter');
 
 export interface CourierBookingPayload {
   invoice: string;
@@ -81,23 +85,28 @@ export async function bookWithSteadfast(
     throw new Error('Steadfast credentials missing apiKey or secretKey in vault.');
   }
 
-  const res = await fetch(`${baseUrl}/create_order`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Api-Key': apiKey,
-      'Secret-Key': secretKey,
+  const res = await loggedFetch(
+    courierLogger,
+    `${baseUrl}/create_order`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Api-Key': apiKey,
+        'Secret-Key': secretKey,
+      },
+      body: JSON.stringify({
+        invoice: payload.invoice,
+        recipient_name: payload.recipientName,
+        recipient_phone: payload.recipientPhone,
+        recipient_address: payload.recipientAddress,
+        cod_amount: Math.round(payload.codAmountBdt),
+        note: payload.note || '',
+      }),
+      signal: AbortSignal.timeout(15_000),
     },
-    body: JSON.stringify({
-      invoice: payload.invoice,
-      recipient_name: payload.recipientName,
-      recipient_phone: payload.recipientPhone,
-      recipient_address: payload.recipientAddress,
-      cod_amount: Math.round(payload.codAmountBdt),
-      note: payload.note || '',
-    }),
-    signal: AbortSignal.timeout(15_000),
-  });
+    { provider: 'STEADFAST', target: 'create_order' },
+  );
 
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   const consignment = (data.consignment || data) as Record<string, unknown>;
@@ -127,13 +136,18 @@ export async function checkSteadfastLiveStatus(
   const baseUrl = (
     secrets.baseUrl || 'https://portal.packzy.com/api/v1'
   ).replace(/\/+$/, '');
-  const res = await fetch(`${baseUrl}/status_by_cid/${encodeURIComponent(consignmentId)}`, {
-    headers: {
-      'Api-Key': secrets.apiKey || '',
-      'Secret-Key': secrets.secretKey || '',
+  const res = await loggedFetch(
+    courierLogger,
+    `${baseUrl}/status_by_cid/${encodeURIComponent(consignmentId)}`,
+    {
+      headers: {
+        'Api-Key': secrets.apiKey || '',
+        'Secret-Key': secrets.secretKey || '',
+      },
+      signal: AbortSignal.timeout(12_000),
     },
-    signal: AbortSignal.timeout(12_000),
-  });
+    { provider: 'STEADFAST', target: 'status_by_cid' },
+  );
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   const rawStatus = String(data.delivery_status || data.status || 'in_review');
   return {
@@ -163,18 +177,23 @@ export async function bookWithPathao(
     );
   }
 
-  const tokenRes = await fetch(`${baseUrl}/aladdin/api/v1/issue-token`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      client_id: clientId,
-      client_secret: clientSecret,
-      username,
-      password,
-      grant_type: 'password',
-    }),
-    signal: AbortSignal.timeout(12_000),
-  });
+  const tokenRes = await loggedFetch(
+    courierLogger,
+    `${baseUrl}/aladdin/api/v1/issue-token`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_id: clientId,
+        client_secret: clientSecret,
+        username,
+        password,
+        grant_type: 'password',
+      }),
+      signal: AbortSignal.timeout(12_000),
+    },
+    { provider: 'PATHAO', target: 'issue-token' },
+  );
   const tokenJson = (await tokenRes.json().catch(() => ({}))) as {
     access_token?: string;
   };
@@ -182,28 +201,33 @@ export async function bookWithPathao(
     throw new Error(`Pathao token auth failed (${tokenRes.status}).`);
   }
 
-  const orderRes = await fetch(`${baseUrl}/aladdin/api/v1/orders`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${tokenJson.access_token}`,
+  const orderRes = await loggedFetch(
+    courierLogger,
+    `${baseUrl}/aladdin/api/v1/orders`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${tokenJson.access_token}`,
+      },
+      body: JSON.stringify({
+        store_id: storeId,
+        merchant_order_id: payload.invoice,
+        recipient_name: payload.recipientName,
+        recipient_phone: payload.recipientPhone,
+        recipient_address: payload.recipientAddress,
+        delivery_type: 48,
+        item_type: 2,
+        special_instruction: payload.note || '',
+        item_quantity: 1,
+        item_weight: payload.weightKg || 0.5,
+        amount_to_collect: Math.round(payload.codAmountBdt),
+        item_description: payload.itemDescription || payload.invoice,
+      }),
+      signal: AbortSignal.timeout(15_000),
     },
-    body: JSON.stringify({
-      store_id: storeId,
-      merchant_order_id: payload.invoice,
-      recipient_name: payload.recipientName,
-      recipient_phone: payload.recipientPhone,
-      recipient_address: payload.recipientAddress,
-      delivery_type: 48,
-      item_type: 2,
-      special_instruction: payload.note || '',
-      item_quantity: 1,
-      item_weight: payload.weightKg || 0.5,
-      amount_to_collect: Math.round(payload.codAmountBdt),
-      item_description: payload.itemDescription || payload.invoice,
-    }),
-    signal: AbortSignal.timeout(15_000),
-  });
+    { provider: 'PATHAO', target: 'create_order' },
+  );
 
   const data = (await orderRes.json().catch(() => ({}))) as {
     data?: Record<string, unknown>;
@@ -239,26 +263,31 @@ export async function bookWithRedx(
     throw new Error('RedX credentials require apiKey/token in vault.');
   }
 
-  const res = await fetch(`${baseUrl}/parcel`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'API-ACCESS-TOKEN': `Bearer ${token}`,
+  const res = await loggedFetch(
+    courierLogger,
+    `${baseUrl}/parcel`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'API-ACCESS-TOKEN': `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        customer_name: payload.recipientName,
+        customer_phone: payload.recipientPhone,
+        delivery_area: secrets.defaultDeliveryArea || 'Dhaka',
+        delivery_area_id: Number(secrets.defaultDeliveryAreaId || 1),
+        customer_address: payload.recipientAddress,
+        merchant_invoice_id: payload.invoice,
+        cash_collection_amount: Math.round(payload.codAmountBdt),
+        parcel_weight: Math.round((payload.weightKg || 0.5) * 1000),
+        instruction: payload.note || '',
+        value: Math.round(payload.codAmountBdt),
+      }),
+      signal: AbortSignal.timeout(15_000),
     },
-    body: JSON.stringify({
-      customer_name: payload.recipientName,
-      customer_phone: payload.recipientPhone,
-      delivery_area: secrets.defaultDeliveryArea || 'Dhaka',
-      delivery_area_id: Number(secrets.defaultDeliveryAreaId || 1),
-      customer_address: payload.recipientAddress,
-      merchant_invoice_id: payload.invoice,
-      cash_collection_amount: Math.round(payload.codAmountBdt),
-      parcel_weight: Math.round((payload.weightKg || 0.5) * 1000),
-      instruction: payload.note || '',
-      value: Math.round(payload.codAmountBdt),
-    }),
-    signal: AbortSignal.timeout(15_000),
-  });
+    { provider: 'REDX', target: 'create_parcel' },
+  );
 
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok || !data.tracking_id) {
@@ -304,15 +333,20 @@ export async function queryBDCourierFraud(
   }
 
   try {
-    const res = await fetch(`${baseUrl}/courier-check`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
+    const res = await loggedFetch(
+      courierLogger,
+      `${baseUrl}/courier-check`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({ phone: normalizedPhone }),
+        signal: AbortSignal.timeout(10_000),
       },
-      body: JSON.stringify({ phone: normalizedPhone }),
-      signal: AbortSignal.timeout(10_000),
-    });
+      { provider: 'BDCOURIER', target: 'courier-check' },
+    );
 
     if (!res.ok) {
       return {

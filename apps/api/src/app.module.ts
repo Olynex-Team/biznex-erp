@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import path from 'node:path';
 import { PrismaModule } from './common/prisma/prisma.module';
+import { LoggingModule } from './common/logging/logging.module';
 import { CryptoModule } from './common/crypto/crypto.module';
 import { AuditModule } from './common/audit/audit.module';
 import { HealthModule } from './modules/health/health.module';
@@ -38,6 +39,7 @@ import { MobileModule } from './modules/mobile/mobile.module';
         path.resolve(process.cwd(), '.env'),
       ],
     }),
+    LoggingModule,
     PrismaModule,
     CryptoModule,
     AuditModule,

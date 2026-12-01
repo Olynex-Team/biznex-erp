@@ -6,10 +6,27 @@ import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { BigIntSerializerInterceptor } from './common/interceptors/bigint-serializer.interceptor';
+import { AllExceptionsFilter } from './common/logging/all-exceptions.filter';
+import { createHttpRequestLoggerMiddleware } from './common/logging/http-request-logger.middleware';
+import { apiNestLogger } from './common/logging/logging.module';
+import { RequestContextInterceptor } from './common/logging/request-context.interceptor';
 
 async function bootstrap() {
+  const biznexLogger = apiNestLogger.getLogger();
   const logger = new Logger('BiznexAPI');
-  const app = await NestFactory.create(AppModule);
+
+  process.on('unhandledRejection', (reason) => {
+    biznexLogger.fatal('Unhandled Promise Rejection in Biznex API', reason);
+  });
+  process.on('uncaughtException', (err) => {
+    biznexLogger.fatal('Uncaught Exception in Biznex API', err);
+    process.exit(1);
+  });
+
+  const app = await NestFactory.create(AppModule, {
+    logger: apiNestLogger,
+  });
+  app.useLogger(apiNestLogger);
 
   app.use(helmet());
   app.use(cookieParser());
@@ -22,7 +39,10 @@ async function bootstrap() {
   app.enableCors({
     origin: origins,
     credentials: true,
+    exposedHeaders: ['X-Request-Id', 'Content-Disposition'],
   });
+
+  app.use(createHttpRequestLoggerMiddleware(biznexLogger));
 
   app.setGlobalPrefix('api/v1');
 
@@ -34,7 +54,12 @@ async function bootstrap() {
     }),
   );
 
-  app.useGlobalInterceptors(new BigIntSerializerInterceptor());
+  app.useGlobalInterceptors(
+    new RequestContextInterceptor(),
+    new BigIntSerializerInterceptor(),
+  );
+
+  app.useGlobalFilters(new AllExceptionsFilter(biznexLogger));
 
   // OpenAPI / Swagger — ready for Web client & future Flutter / React Native Android APK
   const swaggerConfig = new DocumentBuilder()

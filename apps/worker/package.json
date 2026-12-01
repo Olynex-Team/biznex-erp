@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@biznex/database": "workspace:*",
+    "@biznex/logger": "workspace:*",
     "@biznex/shared": "workspace:*",
     "@nestjs/bullmq": "^11.0.1",
     "@nestjs/common": "^11.0.1",
