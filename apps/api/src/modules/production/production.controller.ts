@@ -21,8 +21,13 @@ import {
   CompleteProductionOrderDto,
   ConsumeMtoMaterialDto,
   CreateBomDto,
+  CreateFabricationJobDto,
   CreateMtoJobDto,
   CreateProductionOrderDto,
+  LogScrapDto,
+  MaterialTrueUpDto,
+  QuickDailyOutputDto,
+  SellScrapDto,
   StartProductionOrderDto,
   UpdateMtoJobDto,
 } from './production.dto';
@@ -196,5 +201,78 @@ export class ProductionController {
       jobId,
       dto,
     );
+  }
+
+  // --- 1-Click Factory Output, Month-End True-Up, Cutnex Fabrication & Scrap Recovery ---
+
+  @Post('quick-output')
+  @RequirePermissions('production:manage')
+  @ApiOperation({
+    summary: '1-click daily factory output: backflushes active BOM materials & adds finished stock',
+  })
+  quickDailyOutput(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Body() dto: QuickDailyOutputDto,
+  ) {
+    return this.productionService.quickDailyOutput(user, businessId, dto);
+  }
+
+  @Post('material-true-up')
+  @RequirePermissions('production:manage')
+  @ApiOperation({
+    summary: 'Month-end physical raw material count reconciliation (adjusts variance vs. BOM backflush)',
+  })
+  materialTrueUp(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Body() dto: MaterialTrueUpDto,
+  ) {
+    return this.productionService.materialTrueUp(user, businessId, dto);
+  }
+
+  @Post('fabrication-job')
+  @RequirePermissions('production:manage')
+  @ApiOperation({
+    summary: 'Create Cutnex / workshop job (Our Sheet sq.ft. deducted OR Customer-supplied sheet)',
+  })
+  createFabricationJob(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Body() dto: CreateFabricationJobDto,
+  ) {
+    return this.productionService.createFabricationJob(user, businessId, dto);
+  }
+
+  @Get('scrap/summary')
+  @RequirePermissions('production:read')
+  @ApiOperation({ summary: 'Get sellable scrap balance (kg), wastage cost & scrap revenue history' })
+  scrapSummary(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+  ) {
+    return this.productionService.getScrapSummary(user.organizationId, businessId);
+  }
+
+  @Post('scrap/log')
+  @RequirePermissions('production:manage')
+  @ApiOperation({ summary: 'Log daily offcut/wastage in kg (optionally deduct unusable sq.ft. from sheet stock)' })
+  logScrap(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Body() dto: LogScrapDto,
+  ) {
+    return this.productionService.logScrapWastage(user, businessId, dto);
+  }
+
+  @Post('scrap/sell')
+  @RequirePermissions('production:manage')
+  @ApiOperation({ summary: 'Sell accumulated metal/factory scrap and post revenue (4040)' })
+  sellScrap(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Body() dto: SellScrapDto,
+  ) {
+    return this.productionService.sellScrap(user, businessId, dto);
   }
 }

@@ -214,6 +214,7 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
         title: t.workspaceGroups.commerce,
         items: [
           { href: `/b/${id}`, label: t.workspaceNav.overview, icon: LayoutDashboard, enabled: true },
+          { href: `/b/${id}/operations`, label: t.workspaceNav.dailyOperations, icon: Calculator, enabled: true },
           { href: `/b/${id}/orders`, label: t.workspaceNav.orders, icon: ShoppingCart, enabled: true },
           { href: `/b/${id}/customers`, label: t.workspaceNav.customers, icon: Users, enabled: true },
           { href: `/b/${id}/pos`, label: t.workspaceNav.offlinePos, icon: Store, enabled: Boolean(flags?.offlinePos) },
@@ -264,6 +265,7 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
     }
     const id = activeBusiness.id;
     return [
+      { label: 'Daily Shop-Floor Operations Hub', href: `/b/${id}/operations`, badge: 'Easy', enabled: true },
       { label: 'New Order (Smart WhatsApp Paste)', href: `/b/${id}/orders?new=1`, badge: 'Orders', enabled: true },
       { label: 'Open Quick POS Counter', href: `/b/${id}/pos`, badge: 'POS', enabled: Boolean(flags?.offlinePos) },
       { label: 'Create Purchase Order', href: `/b/${id}/procurement?newPo=1`, badge: 'PO', enabled: true },

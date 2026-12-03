@@ -1,12 +1,35 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { FixedAssetCategory, JournalSourceType } from '@biznex/database';
-import { bdtToPoisha } from '@biznex/shared';
+import {
+  bdtToPoisha,
+  computeCapexRecoverySummary,
+  parseOperationalSettings,
+} from '@biznex/shared';
 import { randomBytes } from 'node:crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
 import { AuthenticatedUser } from '../../common/auth/auth.decorators';
 import { LedgerService } from '../ledger/ledger.service';
-import { CreateFixedAssetDto, RunDepreciationDto } from './assets.dto';
+import {
+  AllocateCapexRecoveryDto,
+  CreateFixedAssetDto,
+  RunDepreciationDto,
+} from './assets.dto';
+
+function getDhakaCurrentMonth(): string {
+  const dhaka = new Date(Date.now() + 6 * 60 * 60 * 1000);
+  return dhaka.toISOString().slice(0, 7);
+}
+
+function getDhakaMonthRange(periodMonth: string): { start: Date; end: Date } {
+  const [yStr, mStr] = periodMonth.split('-');
+  const year = Number(yStr);
+  const month = Number(mStr) - 1;
+  const offsetMs = 6 * 60 * 60 * 1000;
+  const start = new Date(Date.UTC(year, month, 1) - offsetMs);
+  const end = new Date(Date.UTC(year, month + 1, 1) - offsetMs);
+  return { start, end };
+}
 
 @Injectable()
 export class AssetsService {
@@ -247,5 +270,191 @@ export class AssetsService {
       totalDepreciationPoisha,
       journalEntryNumber: journal.entryNumber,
     };
+  }
+
+  async getPaybackSummary(
+    organizationId: string,
+    businessId: string,
+    periodMonthRaw?: string,
+  ) {
+    const periodMonth =
+      periodMonthRaw && /^\d{4}-\d{2}$/.test(periodMonthRaw)
+        ? periodMonthRaw
+        : getDhakaCurrentMonth();
+
+    const business = await this.prisma.client.business.findFirst({
+      where: { id: businessId, organizationId },
+      select: { id: true, operationalSettings: true },
+    });
+    if (!business) {
+      throw new NotFoundException('Business workspace not found.');
+    }
+
+    const opSettings = parseOperationalSettings(business.operationalSettings);
+    const { start, end } = getDhakaMonthRange(periodMonth);
+
+    const [assets, allocations, accounts, periodLineSums] = await Promise.all([
+      this.prisma.client.fixedAsset.findMany({
+        where: { organizationId, businessId, isDisposed: false },
+      }),
+      this.prisma.client.capexRecoveryAllocation.findMany({
+        where: { organizationId, businessId },
+        orderBy: { periodMonth: 'desc' },
+        take: 24,
+      }),
+      this.prisma.client.account.findMany({
+        where: { organizationId, businessId, isActive: true },
+        select: { id: true, code: true, type: true },
+      }),
+      this.prisma.client.journalLine.groupBy({
+        by: ['accountId'],
+        where: {
+          organizationId,
+          businessId,
+          journalEntry: {
+            entryDate: { gte: start, lt: end },
+          },
+        },
+        _sum: { debitPoisha: true, creditPoisha: true },
+      }),
+    ]);
+
+    let totalInvestedPoisha = 0n;
+    let monthlyDepreciationPoisha = 0n;
+    for (const a of assets) {
+      totalInvestedPoisha += a.purchaseCostPoisha;
+      const base =
+        a.purchaseCostPoisha > a.salvageValuePoisha
+          ? a.purchaseCostPoisha - a.salvageValuePoisha
+          : 0n;
+      if (a.usefulLifeMonths > 0) {
+        monthlyDepreciationPoisha += base / BigInt(a.usefulLifeMonths);
+      }
+    }
+
+    const totalRecoveredPoisha = allocations.reduce(
+      (s, a) => s + a.allocatedPoisha,
+      0n,
+    );
+
+    const lineMap = new Map(
+      periodLineSums.map((l) => [
+        l.accountId,
+        {
+          debit: l._sum.debitPoisha ?? 0n,
+          credit: l._sum.creditPoisha ?? 0n,
+        },
+      ]),
+    );
+
+    let periodRevenuePoisha = 0n;
+    let periodCogsPoisha = 0n;
+    let periodOperatingExpensePoisha = 0n;
+
+    for (const acct of accounts) {
+      const s = lineMap.get(acct.id);
+      if (!s) continue;
+      if (acct.type === 'REVENUE') {
+        periodRevenuePoisha += s.credit - s.debit;
+      } else if (acct.type === 'COGS') {
+        periodCogsPoisha += s.debit - s.credit;
+      } else if (acct.type === 'EXPENSE' && acct.code !== '6600') {
+        periodOperatingExpensePoisha += s.debit - s.credit;
+      }
+    }
+
+    const periodOperatingProfitPoisha =
+      periodRevenuePoisha - periodCogsPoisha - periodOperatingExpensePoisha;
+
+    const summary = computeCapexRecoverySummary({
+      totalInvestedPoisha,
+      totalRecoveredPoisha,
+      periodRevenuePoisha,
+      periodOperatingProfitPoisha,
+      monthlyDepreciationPoisha,
+      mode: opSettings.capexRecoveryMode,
+      ratePct: opSettings.capexRecoveryPct,
+    });
+
+    const currentMonthAllocation =
+      allocations.find((a) => a.periodMonth === periodMonth) ?? null;
+
+    return {
+      periodMonth,
+      periodRevenuePoisha,
+      periodCogsPoisha,
+      periodOperatingExpensePoisha,
+      periodOperatingProfitPoisha,
+      monthlyDepreciationPoisha,
+      summary,
+      currentMonthAllocation,
+      allocations,
+    };
+  }
+
+  async allocateCapexRecovery(
+    user: AuthenticatedUser,
+    businessId: string,
+    dto: AllocateCapexRecoveryDto,
+  ) {
+    const payback = await this.getPaybackSummary(
+      user.organizationId,
+      businessId,
+      dto.periodMonth,
+    );
+
+    const allocatedPoisha =
+      dto.overrideAmountBdt !== undefined
+        ? bdtToPoisha(dto.overrideAmountBdt)
+        : payback.summary.suggestedReservePoisha;
+
+    const basisAmountPoisha =
+      payback.summary.mode === 'PROFIT_PCT'
+        ? payback.periodOperatingProfitPoisha
+        : payback.periodRevenuePoisha;
+
+    const saved = await this.prisma.client.capexRecoveryAllocation.upsert({
+      where: {
+        businessId_periodMonth: {
+          businessId,
+          periodMonth: dto.periodMonth,
+        },
+      },
+      update: {
+        mode: payback.summary.mode,
+        ratePct: payback.summary.ratePct,
+        basisAmountPoisha,
+        allocatedPoisha,
+        note: dto.note?.trim() || null,
+        createdById: user.id,
+      },
+      create: {
+        organizationId: user.organizationId,
+        businessId,
+        periodMonth: dto.periodMonth,
+        mode: payback.summary.mode,
+        ratePct: payback.summary.ratePct,
+        basisAmountPoisha,
+        allocatedPoisha,
+        note: dto.note?.trim() || null,
+        createdById: user.id,
+      },
+    });
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      action: 'CAPEX_RECOVERY_ALLOCATED',
+      entityType: 'CapexRecoveryAllocation',
+      entityId: saved.id,
+      after: {
+        periodMonth: dto.periodMonth,
+        mode: saved.mode,
+        allocatedPoisha,
+      },
+    });
+
+    return saved;
   }
 }

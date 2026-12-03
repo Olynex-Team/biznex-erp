@@ -67,3 +67,21 @@ export class RunDepreciationDto {
   @Matches(/^\d{4}-\d{2}$/, { message: 'periodMonth must be YYYY-MM' })
   periodMonth: string;
 }
+
+export class AllocateCapexRecoveryDto {
+  @ApiProperty({ example: '2026-12', description: 'Period month YYYY-MM' })
+  @IsString()
+  @Matches(/^\d{4}-\d{2}$/, { message: 'periodMonth must be YYYY-MM' })
+  periodMonth: string;
+
+  @ApiPropertyOptional({ description: 'Optional manual override reserve amount in BDT' })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  overrideAmountBdt?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  note?: string;
+}

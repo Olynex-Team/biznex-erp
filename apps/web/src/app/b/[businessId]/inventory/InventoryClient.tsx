@@ -26,7 +26,7 @@ import {
   YAxis,
 } from 'recharts';
 import { toast } from 'sonner';
-import { formatBdt, poishaToBdt } from '@biznex/shared';
+import { formatBdt, formatStockQty, poishaToBdt } from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
 import {
   AppSelect,
@@ -51,10 +51,16 @@ interface StockLevelRow {
   variantId: string;
   sku: string;
   variantName: string;
+  stockUnit?: string;
+  purchaseUnit?: string | null;
+  purchaseUnitMultiplier?: number;
+  quantityScale?: number;
   product: { name: string; trackExpiry: boolean };
   quantityOnHand: number;
   quantityAllocated: number;
   quantityAvailable: number;
+  displayQuantityOnHand?: number;
+  displayQuantityAvailable?: number;
   quantityDamaged: number;
   avgUnitCostPoisha: string;
   inventoryValuePoisha: string;
@@ -156,6 +162,8 @@ export function InventoryClient({ businessId }: { businessId: string }) {
   const [variantId, setVariantId] = useState('');
   const [whId, setWhId] = useState('');
   const [quantity, setQuantity] = useState(50);
+  const [purchasePacks, setPurchasePacks] = useState<number>(0);
+  const [totalPurchaseCostBdt, setTotalPurchaseCostBdt] = useState<number>(0);
   const [unitCostBdt, setUnitCostBdt] = useState(440);
   const [batchCode, setBatchCode] = useState('');
   const [expiresAt, setExpiresAt] = useState('');
@@ -261,7 +269,11 @@ export function InventoryClient({ businessId }: { businessId: string }) {
           variantId,
           warehouseId: whId || undefined,
           quantity: Number(quantity),
+          ...(purchasePacks > 0 ? { purchasePacks: Number(purchasePacks) } : {}),
           unitCostBdt: Number(unitCostBdt),
+          ...(totalPurchaseCostBdt > 0
+            ? { totalPurchaseCostBdt: Number(totalPurchaseCostBdt) }
+            : {}),
           batchCode: batchCode || undefined,
           expiresAt: expiresAt || undefined,
           creditAccountCode,
@@ -269,6 +281,8 @@ export function InventoryClient({ businessId }: { businessId: string }) {
         },
       });
       toast.success('Stock batch received & auto-posted to Double-Entry Ledger');
+      setPurchasePacks(0);
+      setTotalPurchaseCostBdt(0);
       setBatchCode('');
       setNote('');
       setReceiveOpen(false);
@@ -638,13 +652,25 @@ export function InventoryClient({ businessId }: { businessId: string }) {
                         </p>
                       </td>
                       <td className="px-3 py-3 text-right font-mono font-semibold">
-                        {l.quantityOnHand}
+                        {formatStockQty(
+                          l.quantityOnHand,
+                          l.stockUnit || 'pcs',
+                          l.quantityScale || 1,
+                          l.purchaseUnit,
+                          l.purchaseUnitMultiplier || 1,
+                        )}
                       </td>
                       <td className="px-3 py-3 text-right font-mono text-amber-700 dark:text-amber-400">
                         {l.quantityAllocated}
                       </td>
                       <td className="px-3 py-3 text-right font-mono font-bold text-teal-700 dark:text-teal-400">
-                        {l.quantityAvailable}
+                        {formatStockQty(
+                          l.quantityAvailable,
+                          l.stockUnit || 'pcs',
+                          l.quantityScale || 1,
+                          l.purchaseUnit,
+                          l.purchaseUnitMultiplier || 1,
+                        )}
                       </td>
                       <td className="px-3 py-3 text-right font-mono text-rose-600 dark:text-rose-400">
                         {l.quantityDamaged}
@@ -1002,13 +1028,26 @@ export function InventoryClient({ businessId }: { businessId: string }) {
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <Label className="mb-1.5 block">Quantity *</Label>
+              <Label className="mb-1.5 block">Quantity (Base Unit) *</Label>
               <Input
                 type="number"
-                min={1}
+                min={0.01}
+                step="0.01"
                 required
                 value={quantity}
                 onChange={(e) => setQuantity(Number(e.target.value))}
+                className="font-mono"
+              />
+            </div>
+            <div>
+              <Label className="mb-1.5 block">Or Purchase Packs (e.g. Sheets)</Label>
+              <Input
+                type="number"
+                min={0}
+                step="0.01"
+                value={purchasePacks || ''}
+                onChange={(e) => setPurchasePacks(Number(e.target.value))}
+                placeholder="0 = use base qty"
                 className="font-mono"
               />
             </div>
@@ -1021,6 +1060,18 @@ export function InventoryClient({ businessId }: { businessId: string }) {
                 required
                 value={unitCostBdt}
                 onChange={(e) => setUnitCostBdt(Number(e.target.value))}
+                className="font-mono"
+              />
+            </div>
+            <div>
+              <Label className="mb-1.5 block">Or Total Bill (৳)</Label>
+              <Input
+                type="number"
+                min={0}
+                step="0.01"
+                value={totalPurchaseCostBdt || ''}
+                onChange={(e) => setTotalPurchaseCostBdt(Number(e.target.value))}
+                placeholder="Auto-calculates unit cost"
                 className="font-mono"
               />
             </div>
@@ -1108,7 +1159,8 @@ export function InventoryClient({ businessId }: { businessId: string }) {
             <Label className="mb-1.5 block">Quantity *</Label>
             <Input
               type="number"
-              min={1}
+              min={0.01}
+              step="0.01"
               required
               value={adjQty}
               onChange={(e) => setAdjQty(Number(e.target.value))}

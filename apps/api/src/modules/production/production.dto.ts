@@ -320,3 +320,186 @@ export class ConsumeMtoMaterialDto {
   @Min(1)
   quantity: number;
 }
+
+export class QuickDailyOutputDto {
+  @ApiProperty()
+  @IsString()
+  outputVariantId: string;
+
+  @ApiProperty({ example: 48 })
+  @IsInt()
+  @Min(1)
+  goodQuantity: number;
+
+  @ApiPropertyOptional({ default: 0 })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  scrapQuantity?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  bomVersionId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  assignedEmployeeId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  note?: string;
+}
+
+export class MaterialTrueUpItemDto {
+  @ApiProperty()
+  @IsString()
+  variantId: string;
+
+  @ApiProperty({ example: 42.5, description: 'Actual physical quantity left (in variant display unit)' })
+  @IsNumber()
+  @Min(0)
+  physicalDisplayQty: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  note?: string;
+}
+
+export class MaterialTrueUpDto {
+  @ApiProperty({ type: [MaterialTrueUpItemDto] })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ValidateNested({ each: true })
+  @Type(() => MaterialTrueUpItemDto)
+  items: MaterialTrueUpItemDto[];
+}
+
+export class CreateFabricationJobDto {
+  @ApiProperty({ example: 'MS 1.2mm Decorative Gate Panel (2.5 sqft)' })
+  @IsString()
+  title: string;
+
+  @ApiProperty({ enum: ['OUR_STOCK', 'CUSTOMER_SUPPLIED'], default: 'OUR_STOCK' })
+  @IsString()
+  materialSource: 'OUR_STOCK' | 'CUSTOMER_SUPPLIED';
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  sheetVariantId?: string;
+
+  @ApiPropertyOptional({ example: 2.5 })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  areaSqFt?: number;
+
+  @ApiPropertyOptional({ example: 550 })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  materialChargeBdt?: number;
+
+  @ApiProperty({ example: 450 })
+  @IsNumber()
+  @Min(0)
+  cuttingChargeBdt: number;
+
+  @ApiPropertyOptional({ default: 0 })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  gasConsumableCostBdt?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  customerName?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  customerPhone?: string;
+
+  @ApiPropertyOptional({ enum: ['CASH', 'BKASH', 'NAGAD', 'BANK', 'DUE'], default: 'CASH' })
+  @IsOptional()
+  @IsString()
+  paymentMethod?: 'CASH' | 'BKASH' | 'NAGAD' | 'BANK' | 'DUE';
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  assignedEmployeeId?: string;
+
+  @ApiPropertyOptional({ enum: MtoJobStatus })
+  @IsOptional()
+  @IsEnum(MtoJobStatus)
+  status?: MtoJobStatus;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  note?: string;
+}
+
+export class LogScrapDto {
+  @ApiProperty({ example: 'MS Sheet 1.2mm Offcuts' })
+  @IsString()
+  materialType: string;
+
+  @ApiProperty({ example: 18.5 })
+  @IsNumber()
+  @Min(0.01)
+  scrapWeightKg: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  sourceVariantId?: string;
+
+  @ApiPropertyOptional({ example: 6.5 })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  deductedDisplayQty?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  note?: string;
+}
+
+export class SellScrapDto {
+  @ApiProperty({ example: 'MS Sheet 1.2mm Offcuts' })
+  @IsString()
+  materialType: string;
+
+  @ApiProperty({ example: 500 })
+  @IsNumber()
+  @Min(0.01)
+  weightKgSold: number;
+
+  @ApiProperty({ example: 28000 })
+  @IsNumber()
+  @Min(1)
+  saleAmountBdt: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  buyerName?: string;
+
+  @ApiPropertyOptional({ default: '1000' })
+  @IsOptional()
+  @IsString()
+  paymentAccountCode?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  note?: string;
+}

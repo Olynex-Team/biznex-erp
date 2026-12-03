@@ -70,6 +70,8 @@ export class MotherService {
       recentAudits,
       allOrders,
       hqExpenseAgg,
+      fixedAssetSums,
+      capexAllocationSums,
     ] = await Promise.all([
         this.prisma.client.business.findMany({
           where: { organizationId: orgId },
@@ -119,7 +121,24 @@ export class MotherService {
           where: { organizationId: orgId },
           _sum: { amountPoisha: true },
         }),
+        this.prisma.client.fixedAsset.groupBy({
+          by: ['businessId'],
+          where: { organizationId: orgId, isDisposed: false },
+          _sum: { purchaseCostPoisha: true },
+        }),
+        this.prisma.client.capexRecoveryAllocation.groupBy({
+          by: ['businessId'],
+          where: { organizationId: orgId },
+          _sum: { allocatedPoisha: true },
+        }),
       ]);
+
+    const investedByBiz = new Map(
+      fixedAssetSums.map((r) => [r.businessId, r._sum.purchaseCostPoisha ?? 0n]),
+    );
+    const recoveredByBiz = new Map(
+      capexAllocationSums.map((r) => [r.businessId, r._sum.allocatedPoisha ?? 0n]),
+    );
 
     const sumByAccountId = new Map(
       lineSums.map((r) => [
@@ -137,6 +156,8 @@ export class MotherService {
         revenuePoisha: bigint;
         cogsPoisha: bigint;
         expensePoisha: bigint;
+        depreciationPoisha: bigint;
+        operatingExpensePoisha: bigint;
         cashBankMfsPoisha: bigint;
         courierReceivablePoisha: bigint;
         b2bReceivablePoisha: bigint;
@@ -150,6 +171,8 @@ export class MotherService {
         revenuePoisha: 0n,
         cogsPoisha: 0n,
         expensePoisha: 0n,
+        depreciationPoisha: 0n,
+        operatingExpensePoisha: 0n,
         cashBankMfsPoisha: 0n,
         courierReceivablePoisha: 0n,
         b2bReceivablePoisha: 0n,
@@ -169,7 +192,10 @@ export class MotherService {
       } else if (acct.type === 'COGS') {
         m.cogsPoisha += sums.debit - sums.credit;
       } else if (acct.type === 'EXPENSE') {
-        m.expensePoisha += sums.debit - sums.credit;
+        const net = sums.debit - sums.credit;
+        m.expensePoisha += net;
+        if (acct.code === '6600') m.depreciationPoisha += net;
+        else m.operatingExpensePoisha += net;
       } else if (
         acct.subType === 'CASH' ||
         acct.subType === 'BANK' ||
@@ -193,6 +219,9 @@ export class MotherService {
     let totalRevenuePoisha = 0n;
     let totalCogsPoisha = 0n;
     let totalExpensePoisha = 0n;
+    let totalOperatingProfitPoisha = 0n;
+    let totalFixedInvestmentPoisha = 0n;
+    let totalRecoveredCapexPoisha = 0n;
     let totalCashBankMfsPoisha = 0n;
     let totalCourierReceivablePoisha = 0n;
     let totalB2bReceivablePoisha = 0n;
@@ -201,15 +230,32 @@ export class MotherService {
 
     const businessSummaries = businesses.map((b) => {
       const m = perBizMetrics.get(b.id)!;
+      const operatingProfitPoisha =
+        m.revenuePoisha - m.cogsPoisha - m.operatingExpensePoisha;
       const netProfitPoisha = m.revenuePoisha - m.cogsPoisha - m.expensePoisha;
       const profitMarginPct =
         m.revenuePoisha > 0n
-          ? Number((netProfitPoisha * 10000n) / m.revenuePoisha) / 100
+          ? Number((operatingProfitPoisha * 10000n) / m.revenuePoisha) / 100
+          : 0;
+
+      const totalInvestedPoisha = investedByBiz.get(b.id) ?? 0n;
+      const totalRecoveredPoisha = recoveredByBiz.get(b.id) ?? 0n;
+      const paybackPct =
+        totalInvestedPoisha > 0n
+          ? Math.min(
+              100,
+              Math.round(
+                Number((totalRecoveredPoisha * 1000n) / totalInvestedPoisha),
+              ) / 10,
+            )
           : 0;
 
       totalRevenuePoisha += m.revenuePoisha;
       totalCogsPoisha += m.cogsPoisha;
       totalExpensePoisha += m.expensePoisha;
+      totalOperatingProfitPoisha += operatingProfitPoisha;
+      totalFixedInvestmentPoisha += totalInvestedPoisha;
+      totalRecoveredCapexPoisha += totalRecoveredPoisha;
       totalCashBankMfsPoisha += m.cashBankMfsPoisha;
       totalCourierReceivablePoisha += m.courierReceivablePoisha;
       totalB2bReceivablePoisha += m.b2bReceivablePoisha;
@@ -226,8 +272,12 @@ export class MotherService {
         counts: b._count,
         financials: {
           ...m,
+          operatingProfitPoisha,
           netProfitPoisha,
           profitMarginPct,
+          totalInvestedPoisha,
+          totalRecoveredPoisha,
+          paybackPct,
         },
       };
     });
@@ -276,6 +326,9 @@ export class MotherService {
         totalCogsPoisha,
         totalExpensePoisha,
         totalHqExpensePoisha,
+        totalOperatingProfitPoisha,
+        totalFixedInvestmentPoisha,
+        totalRecoveredCapexPoisha,
         totalNetProfitPoisha,
         groupNetProfitAfterHqPoisha,
         totalProfitMarginPct,

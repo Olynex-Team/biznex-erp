@@ -70,6 +70,11 @@ export const BusinessOperationalSettingsSchema = z.object({
   duplicateWindowHours: z.number().int().min(1).max(720).default(24),
   fraudAutoRiskThresholdPct: z.number().min(0).max(100).default(60),
   invoiceFooterNote: z.string().max(400).default(''),
+  capexRecoveryMode: z
+    .enum(['REVENUE_PCT', 'PROFIT_PCT', 'SEPARATE_ONLY', 'FIXED_DEPRECIATION'])
+    .default('REVENUE_PCT'),
+  capexRecoveryPct: z.number().min(0).max(100).default(10),
+  includeDepreciationInOperatingPnl: z.boolean().default(false),
   whatsappTemplates: WhatsAppTemplatesSchema.default({
     confirmBn:
       'আসসালামু আলাইকুম {name}, {businessName} থেকে আপনার অর্ডার #{orderNumber} (মোট ৳{total}) কনফার্ম করা হয়েছে। শীঘ্রই পার্সেল পাঠানো হবে।',

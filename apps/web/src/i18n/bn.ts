@@ -45,6 +45,7 @@ export const bnMessages: Messages = {
   },
   workspaceNav: {
     overview: 'ব্যবসার ওভারভিউ',
+    dailyOperations: 'দৈনিক কার্যক্রম হাব',
     orders: 'অর্ডার ও ফ্রড গার্ড',
     customers: 'কাস্টমার সিআরএম',
     offlinePos: 'অফলাইন কুইক POS',

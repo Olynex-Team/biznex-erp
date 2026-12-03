@@ -3,6 +3,8 @@ export * from './business/templates';
 export * from './business/operational-settings';
 export * from './rbac/permissions';
 export * from './profit/calculator';
+export * from './finance/capex-recovery';
+export * from './inventory/uom';
 export * from './phone/bd-phone';
 export * from './geo/bd-geo';
 export * from './orders/cancel-reasons';

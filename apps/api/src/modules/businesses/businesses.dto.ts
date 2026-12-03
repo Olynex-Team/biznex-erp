@@ -242,6 +242,20 @@ export class UpdateOperationalSettingsDto {
   @IsString()
   invoiceFooterNote?: string;
 
+  @ApiPropertyOptional({ enum: ['REVENUE_PCT', 'PROFIT_PCT', 'SEPARATE_ONLY', 'FIXED_DEPRECIATION'] })
+  @IsOptional()
+  @IsString()
+  capexRecoveryMode?: 'REVENUE_PCT' | 'PROFIT_PCT' | 'SEPARATE_ONLY' | 'FIXED_DEPRECIATION';
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  capexRecoveryPct?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  includeDepreciationInOperatingPnl?: boolean;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsObject()

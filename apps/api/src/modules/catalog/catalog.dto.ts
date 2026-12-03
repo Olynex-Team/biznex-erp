@@ -91,6 +91,28 @@ export class CreateVariantInputDto {
   @Min(0)
   weightGrams?: number;
 
+  @ApiPropertyOptional({ example: 'sqft', default: 'pcs' })
+  @IsOptional()
+  @IsString()
+  stockUnit?: string;
+
+  @ApiPropertyOptional({ example: 'sheet' })
+  @IsOptional()
+  @IsString()
+  purchaseUnit?: string;
+
+  @ApiPropertyOptional({ example: 32, default: 1 })
+  @IsOptional()
+  @IsNumber()
+  @Min(0.0001)
+  purchaseUnitMultiplier?: number;
+
+  @ApiPropertyOptional({ example: 100, default: 1 })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  quantityScale?: number;
+
   @ApiPropertyOptional({ type: [BundleComponentInputDto] })
   @IsOptional()
   @IsArray()
@@ -233,6 +255,28 @@ export class UpdateVariantDto {
   @IsInt()
   @Min(0)
   weightGrams?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  stockUnit?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  purchaseUnit?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  @Min(0.0001)
+  purchaseUnitMultiplier?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  quantityScale?: number;
 
   @ApiPropertyOptional()
   @IsOptional()

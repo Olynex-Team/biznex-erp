@@ -32,12 +32,7 @@ import {
 import { apiRequest } from '@/lib/api';
 
 type MtoStatus =
-  | 'QUEUED'
-  | 'FABRICATING'
-  | 'QC_PASSED'
-  | 'READY_TO_SHIP'
-  | 'DELIVERED'
-  | 'CANCELLED';
+  'QUEUED' | 'FABRICATING' | 'QC_PASSED' | 'READY_TO_SHIP' | 'DELIVERED' | 'CANCELLED';
 
 interface MtoJobRow {
   id: string;
@@ -144,7 +139,12 @@ export function MtoClient({ businessId }: { businessId: string }) {
       const flat: VariantOption[] = [];
       for (const p of prodRes) {
         for (const v of p.variants) {
-          flat.push({ id: v.id, sku: v.sku, productName: p.name, variantName: v.variantName });
+          flat.push({
+            id: v.id,
+            sku: v.sku,
+            productName: p.name,
+            variantName: v.variantName,
+          });
         }
       }
       setVariants(flat);
@@ -218,7 +218,9 @@ export function MtoClient({ businessId }: { businessId: string }) {
           body: { variantId: consumeVariantId, quantity: Number(consumeQty) },
         },
       );
-      toast.success('Raw material sheet issued & job cost updated (Dr 1210 WIP / Cr 1200 Raw)');
+      toast.success(
+        'Raw material sheet issued & job cost updated (Dr 1210 WIP / Cr 1200 Raw)',
+      );
       setConsumeJob(null);
       await load();
     } catch (err) {
@@ -248,7 +250,8 @@ export function MtoClient({ businessId }: { businessId: string }) {
 
           {job.order && (
             <p className="mt-1.5 text-sm text-muted-foreground">
-              <strong className="text-foreground">{job.order.orderNumber}</strong> · {job.order.customerName}
+              <strong className="text-foreground">{job.order.orderNumber}</strong> ·{' '}
+              {job.order.customerName}
             </p>
           )}
           {job.assignedEmployee && (
@@ -262,7 +265,9 @@ export function MtoClient({ businessId }: { businessId: string }) {
               {Object.entries(job.specsJson).map(([k, v]) => (
                 <div key={k} className="flex justify-between gap-2">
                   <span className="text-muted-foreground">{k}:</span>
-                  <span className="font-mono font-semibold text-foreground">{String(v)}</span>
+                  <span className="font-mono font-semibold text-foreground">
+                    {String(v)}
+                  </span>
                 </div>
               ))}
             </div>
@@ -289,7 +294,9 @@ export function MtoClient({ businessId }: { businessId: string }) {
             {job.materialUsages.length > 0 && (
               <p className="mt-1 text-xs text-muted-foreground">
                 Issued:{' '}
-                {job.materialUsages.map((u) => `${u.variant.sku} ×${u.quantityUsed}`).join(', ')}
+                {job.materialUsages
+                  .map((u) => `${u.variant.sku} ×${u.quantityUsed}`)
+                  .join(', ')}
               </p>
             )}
           </div>
@@ -337,7 +344,10 @@ export function MtoClient({ businessId }: { businessId: string }) {
           subtitle="Laser-cut plates, custom acrylic & signage fabrication tickets with raw sheet WIP costing"
           actions={
             <>
-              <Tabs value={viewMode} onValueChange={(v) => setViewMode(v as 'KANBAN' | 'GRID')}>
+              <Tabs
+                value={viewMode}
+                onValueChange={(v) => setViewMode(v as 'KANBAN' | 'GRID')}
+              >
                 <TabsList>
                   <TabsTrigger value="KANBAN">
                     <Columns3 className="h-4 w-4" />
@@ -363,7 +373,7 @@ export function MtoClient({ businessId }: { businessId: string }) {
               return (
                 <div
                   key={stage}
-                  className="flex min-w-[240px] flex-col rounded-xl border border-border bg-muted/40 p-3"
+                  className="flex min-w-60 flex-col rounded-xl border border-border bg-muted/40 p-3"
                 >
                   <div className="mb-3 flex items-center justify-between px-1">
                     <span className="text-xs font-extrabold uppercase tracking-wider text-foreground">
@@ -375,7 +385,9 @@ export function MtoClient({ businessId }: { businessId: string }) {
                   </div>
                   <div className="space-y-3">
                     {colJobs.length === 0 ? (
-                      <p className="py-6 text-center text-sm text-muted-foreground">Empty</p>
+                      <p className="py-6 text-center text-sm text-muted-foreground">
+                        Empty
+                      </p>
                     ) : (
                       colJobs.map(renderJobCard)
                     )}
@@ -560,11 +572,17 @@ export function MtoClient({ businessId }: { businessId: string }) {
               <StatusBadge status={printJob.status} />
             </div>
             <div className="grid grid-cols-2 gap-2">
-              <div>Quantity: <strong>{printJob.quantity}</strong></div>
-              <div>Operator: <strong>{printJob.assignedEmployee?.fullName || 'Unassigned'}</strong></div>
+              <div>
+                Quantity: <strong>{printJob.quantity}</strong>
+              </div>
+              <div>
+                Operator:{' '}
+                <strong>{printJob.assignedEmployee?.fullName || 'Unassigned'}</strong>
+              </div>
               {printJob.order && (
                 <div className="col-span-2">
-                  Order: <strong>{printJob.order.orderNumber}</strong> ({printJob.order.customerName})
+                  Order: <strong>{printJob.order.orderNumber}</strong> (
+                  {printJob.order.customerName})
                 </div>
               )}
             </div>

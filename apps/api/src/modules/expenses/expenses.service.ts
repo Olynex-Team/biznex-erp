@@ -13,7 +13,12 @@ import {
   ReturnInspectionStatus,
   ShipmentStatus,
 } from '@biznex/database';
-import { bdtToPoisha } from '@biznex/shared';
+import {
+  bdtToPoisha,
+  computeCapexRecoverySummary,
+  fromStoredQty,
+  parseOperationalSettings,
+} from '@biznex/shared';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
 import { LedgerService } from '../ledger/ledger.service';
@@ -205,6 +210,7 @@ export class ExpensesService {
     const expiry30Cutoff = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
 
     const [
+      businessRow,
       accounts,
       lineSums,
       orders,
@@ -217,7 +223,13 @@ export class ExpensesService {
       openMtoJobs,
       openPurchaseOrders,
       activeEmployees,
+      fixedAssets,
+      capexAllocations,
     ] = await Promise.all([
+      this.prisma.client.business.findFirst({
+        where: { id: businessId, organizationId },
+        select: { id: true, operationalSettings: true },
+      }),
       this.prisma.client.account.findMany({
         where: { organizationId, businessId, isActive: true },
         select: { id: true, code: true, type: true, subType: true },
@@ -255,7 +267,10 @@ export class ExpensesService {
         where: { organizationId, businessId },
         include: {
           variant: {
-            select: { product: { select: { lowStockAlertAt: true } } },
+            select: {
+              quantityScale: true,
+              product: { select: { lowStockAlertAt: true } },
+            },
           },
         },
       }),
@@ -302,6 +317,18 @@ export class ExpensesService {
       this.prisma.client.employee.count({
         where: { organizationId, businessId, isActive: true },
       }),
+      this.prisma.client.fixedAsset.findMany({
+        where: { organizationId, businessId, isDisposed: false },
+        select: {
+          purchaseCostPoisha: true,
+          salvageValuePoisha: true,
+          usefulLifeMonths: true,
+        },
+      }),
+      this.prisma.client.capexRecoveryAllocation.aggregate({
+        where: { organizationId, businessId },
+        _sum: { allocatedPoisha: true },
+      }),
     ]);
 
     const sumMap = new Map(
@@ -317,6 +344,8 @@ export class ExpensesService {
     let revenuePoisha = 0n;
     let cogsPoisha = 0n;
     let expensePoisha = 0n;
+    let depreciationPoisha = 0n;
+    let operatingExpensePoisha = 0n;
     let cashBankMfsPoisha = 0n;
     let courierReceivablePoisha = 0n;
     let inventoryAssetPoisha = 0n;
@@ -327,8 +356,12 @@ export class ExpensesService {
       if (!s) continue;
       if (a.type === 'REVENUE') revenuePoisha += s.credit - s.debit;
       else if (a.type === 'COGS') cogsPoisha += s.debit - s.credit;
-      else if (a.type === 'EXPENSE') expensePoisha += s.debit - s.credit;
-      else if (
+      else if (a.type === 'EXPENSE') {
+        const net = s.debit - s.credit;
+        expensePoisha += net;
+        if (a.code === '6600') depreciationPoisha += net;
+        else operatingExpensePoisha += net;
+      } else if (
         a.subType === 'CASH' ||
         a.subType === 'BANK' ||
         a.subType === 'MFS_CLEARING'
@@ -346,26 +379,64 @@ export class ExpensesService {
       }
     }
 
+    const grossProfitPoisha = revenuePoisha - cogsPoisha;
+    const operatingProfitPoisha = grossProfitPoisha - operatingExpensePoisha;
+    const operatingMarginPct =
+      revenuePoisha > 0n
+        ? Number((operatingProfitPoisha * 10000n) / revenuePoisha) / 100
+        : 0;
+
     const netProfitPoisha = revenuePoisha - cogsPoisha - expensePoisha;
     const profitMarginPct =
       revenuePoisha > 0n
         ? Number((netProfitPoisha * 10000n) / revenuePoisha) / 100
         : 0;
 
+    const opSettings = parseOperationalSettings(businessRow?.operationalSettings);
+    let totalInvestedPoisha = 0n;
+    let monthlyDepreciationPoisha = 0n;
+    for (const fa of fixedAssets) {
+      totalInvestedPoisha += fa.purchaseCostPoisha;
+      const base =
+        fa.purchaseCostPoisha > fa.salvageValuePoisha
+          ? fa.purchaseCostPoisha - fa.salvageValuePoisha
+          : 0n;
+      if (fa.usefulLifeMonths > 0) {
+        monthlyDepreciationPoisha += base / BigInt(fa.usefulLifeMonths);
+      }
+    }
+    const totalRecoveredPoisha = capexAllocations._sum.allocatedPoisha ?? 0n;
+    const capexSummary = computeCapexRecoverySummary({
+      totalInvestedPoisha,
+      totalRecoveredPoisha,
+      periodRevenuePoisha: revenuePoisha,
+      periodOperatingProfitPoisha: operatingProfitPoisha,
+      monthlyDepreciationPoisha,
+      mode: opSettings.capexRecoveryMode,
+      ratePct: opSettings.capexRecoveryPct,
+    });
+
     const onlineOrders = orders.filter((o) => !o.isOfflineSale);
     const offlineOrders = orders.filter((o) => o.isOfflineSale);
 
     const lowStockCount = stockLevels.filter(
       (l) =>
-        Math.max(0, l.quantityOnHand - l.quantityAllocated) <=
-        l.variant.product.lowStockAlertAt,
+        fromStoredQty(
+          Math.max(0, l.quantityOnHand - l.quantityAllocated),
+          l.variant.quantityScale,
+        ) <= l.variant.product.lowStockAlertAt,
     ).length;
 
     return {
       financials: {
         revenuePoisha,
         cogsPoisha,
+        grossProfitPoisha,
         expensePoisha,
+        operatingExpensePoisha,
+        depreciationPoisha,
+        operatingProfitPoisha,
+        operatingMarginPct,
         netProfitPoisha,
         profitMarginPct,
         cashBankMfsPoisha,
@@ -374,6 +445,7 @@ export class ExpensesService {
         payablePoisha,
         adSpendPoisha: adSpendSum._sum.bdtAmountPoisha ?? 0n,
       },
+      capex: capexSummary,
       orders: {
         totalRawOrders: onlineOrders.length,
         confirmedOrders: onlineOrders.filter((o) =>

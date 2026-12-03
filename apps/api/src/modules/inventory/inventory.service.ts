@@ -9,7 +9,13 @@ import {
   Prisma,
   StockMovementType,
 } from '@biznex/database';
-import { bdtToPoisha } from '@biznex/shared';
+import {
+  bdtToPoisha,
+  calculateScaledCostPoisha,
+  convertPurchasePacksToBaseQty,
+  fromStoredQty,
+  toStoredQty,
+} from '@biznex/shared';
 import { randomBytes } from 'node:crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
@@ -147,34 +153,53 @@ export class InventoryService {
       let nearestExpiry: Date | null = null;
       for (const b of v.stockBatches) {
         batchQty += b.remainingQuantity;
-        batchValuation += BigInt(b.remainingQuantity) * b.unitCostPoisha;
+        batchValuation += calculateScaledCostPoisha(
+          b.unitCostPoisha,
+          b.remainingQuantity,
+          v.quantityScale,
+        );
         if (b.expiresAt && (!nearestExpiry || b.expiresAt < nearestExpiry)) {
           nearestExpiry = b.expiresAt;
         }
       }
 
       const avgUnitCostPoisha =
-        batchQty > 0 ? batchValuation / BigInt(batchQty) : v.defaultCostPoisha;
+        batchQty > 0
+          ? (batchValuation * BigInt(Math.max(1, v.quantityScale))) / BigInt(batchQty)
+          : v.defaultCostPoisha;
       const inventoryValuePoisha =
         batchQty > 0
           ? batchValuation
-          : BigInt(Math.max(0, quantityOnHand)) * v.defaultCostPoisha;
+          : calculateScaledCostPoisha(
+              v.defaultCostPoisha,
+              Math.max(0, quantityOnHand),
+              v.quantityScale,
+            );
+
+      const displayQtyOnHand = fromStoredQty(quantityOnHand, v.quantityScale);
+      const displayQtyAvailable = fromStoredQty(quantityAvailable, v.quantityScale);
 
       return {
         variantId: v.id,
         sku: v.sku,
         barcode: v.barcode,
         variantName: v.variantName,
+        stockUnit: v.stockUnit,
+        purchaseUnit: v.purchaseUnit,
+        purchaseUnitMultiplier: v.purchaseUnitMultiplier,
+        quantityScale: v.quantityScale,
         product: v.product,
         retailPricePoisha: v.retailPricePoisha,
         quantityOnHand,
         quantityAllocated,
         quantityAvailable,
+        displayQuantityOnHand: displayQtyOnHand,
+        displayQuantityAvailable: displayQtyAvailable,
         quantityDamaged,
         avgUnitCostPoisha,
         inventoryValuePoisha,
         nearestExpiry,
-        isLowStock: quantityAvailable <= v.product.lowStockAlertAt,
+        isLowStock: displayQtyAvailable <= v.product.lowStockAlertAt,
         warehouses: v.stockLevels,
       };
     });
@@ -238,8 +263,32 @@ export class InventoryService {
       );
     }
 
-    const unitCostPoisha = bdtToPoisha(dto.unitCostBdt);
-    const totalCostPoisha = unitCostPoisha * BigInt(dto.quantity);
+    const displayQty =
+      dto.purchasePacks && dto.purchasePacks > 0
+        ? convertPurchasePacksToBaseQty(
+            dto.purchasePacks,
+            variant.purchaseUnitMultiplier,
+          )
+        : dto.quantity;
+    const storedQty = toStoredQty(displayQty, variant.quantityScale);
+    if (storedQty <= 0) {
+      throw new BadRequestException('Quantity must be greater than zero.');
+    }
+
+    const unitCostPoisha =
+      dto.totalPurchaseCostBdt && dto.totalPurchaseCostBdt > 0
+        ? BigInt(
+            Math.round(
+              Number(bdtToPoisha(dto.totalPurchaseCostBdt)) /
+                Math.max(0.0001, displayQty),
+            ),
+          )
+        : bdtToPoisha(dto.unitCostBdt);
+    const totalCostPoisha = calculateScaledCostPoisha(
+      unitCostPoisha,
+      storedQty,
+      variant.quantityScale,
+    );
     const batchCode =
       dto.batchCode?.trim() ||
       `RCV-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${randomBytes(2).toString('hex').toUpperCase()}`;
@@ -261,8 +310,8 @@ export class InventoryService {
           batchCode,
           sourceType: dto.sourceType || 'PURCHASE',
           unitCostPoisha,
-          initialQuantity: dto.quantity,
-          remainingQuantity: dto.quantity,
+          initialQuantity: storedQty,
+          remainingQuantity: storedQty,
           expiresAt: dto.expiresAt ? new Date(dto.expiresAt) : null,
         },
       });
@@ -274,13 +323,13 @@ export class InventoryService {
             variantId: variant.id,
           },
         },
-        update: { quantityOnHand: { increment: dto.quantity } },
+        update: { quantityOnHand: { increment: storedQty } },
         create: {
           organizationId: user.organizationId,
           businessId,
           warehouseId: warehouse.id,
           variantId: variant.id,
-          quantityOnHand: dto.quantity,
+          quantityOnHand: storedQty,
         },
       });
 
@@ -292,19 +341,30 @@ export class InventoryService {
           variantId: variant.id,
           batchId: batch.id,
           movementType: StockMovementType.IN_RECEIPT,
-          quantityDelta: dto.quantity,
+          quantityDelta: storedQty,
           balanceAfter: level.quantityOnHand,
           unitCostPoisha,
           totalCostPoisha,
           referenceType: 'MANUAL_RECEIPT',
           referenceId: batch.id,
-          note: dto.note?.trim() || `Received ${dto.quantity} units (${batchCode})`,
+          note:
+            dto.note?.trim() ||
+            `Received ${displayQty} ${variant.stockUnit} (${batchCode})`,
           createdById: user.id,
         },
       });
 
       return { batch, level, movement };
     });
+
+    if (unitCostPoisha > 0n) {
+      await this.prisma.client.productVariant
+        .update({
+          where: { id: variant.id },
+          data: { defaultCostPoisha: unitCostPoisha },
+        })
+        .catch(() => {});
+    }
 
     // Auto-post double-entry accounting when total cost > 0
     if (totalCostPoisha > 0n) {
@@ -386,6 +446,10 @@ export class InventoryService {
 
     const isAdd = dto.action === StockAdjustmentActionDto.ADJUSTMENT_ADD;
     const isDamage = dto.action === StockAdjustmentActionDto.DAMAGE_EXPIRY;
+    const storedQty = toStoredQty(dto.quantity, variant.quantityScale);
+    if (storedQty <= 0) {
+      throw new BadRequestException('Quantity must be greater than zero.');
+    }
 
     const result = await this.prisma.client.$transaction(async (tx) => {
       const warehouse = await this.getDefaultWarehouse(
@@ -401,7 +465,11 @@ export class InventoryService {
       if (isAdd) {
         const batchCode = `ADJ-${Date.now().toString().slice(-6)}`;
         const unitCost = variant.defaultCostPoisha;
-        totalCostPoisha = unitCost * BigInt(dto.quantity);
+        totalCostPoisha = calculateScaledCostPoisha(
+          unitCost,
+          storedQty,
+          variant.quantityScale,
+        );
 
         const batch = await tx.stockBatch.create({
           data: {
@@ -412,8 +480,8 @@ export class InventoryService {
             batchCode,
             sourceType: 'ADJUSTMENT',
             unitCostPoisha: unitCost,
-            initialQuantity: dto.quantity,
-            remainingQuantity: dto.quantity,
+            initialQuantity: storedQty,
+            remainingQuantity: storedQty,
           },
         });
 
@@ -424,13 +492,13 @@ export class InventoryService {
               variantId: variant.id,
             },
           },
-          update: { quantityOnHand: { increment: dto.quantity } },
+          update: { quantityOnHand: { increment: storedQty } },
           create: {
             organizationId: user.organizationId,
             businessId,
             warehouseId: warehouse.id,
             variantId: variant.id,
-            quantityOnHand: dto.quantity,
+            quantityOnHand: storedQty,
           },
         });
         newBalance = level.quantityOnHand;
@@ -443,7 +511,7 @@ export class InventoryService {
             variantId: variant.id,
             batchId: batch.id,
             movementType: StockMovementType.ADJUSTMENT_ADD,
-            quantityDelta: dto.quantity,
+            quantityDelta: storedQty,
             balanceAfter: newBalance,
             unitCostPoisha: unitCost,
             totalCostPoisha,
@@ -458,7 +526,7 @@ export class InventoryService {
           businessId,
           warehouseId: warehouse.id,
           variantId: variant.id,
-          quantity: dto.quantity,
+          quantity: storedQty,
           movementType: isDamage
             ? StockMovementType.DAMAGE_EXPIRY
             : StockMovementType.ADJUSTMENT_SUB,
@@ -741,7 +809,11 @@ export class InventoryService {
       remainingToTake -= take;
       runningBalance -= take;
 
-      const sliceCost = batch.unitCostPoisha * BigInt(take);
+      const sliceCost = calculateScaledCostPoisha(
+        batch.unitCostPoisha,
+        take,
+        variant.quantityScale,
+      );
       totalCostPoisha += sliceCost;
 
       await tx.stockBatch.update({
@@ -772,7 +844,11 @@ export class InventoryService {
     // Backorder / untracked opening fallback using variant.defaultCostPoisha
     if (remainingToTake > 0) {
       runningBalance -= remainingToTake;
-      const fallbackCost = variant.defaultCostPoisha * BigInt(remainingToTake);
+      const fallbackCost = calculateScaledCostPoisha(
+        variant.defaultCostPoisha,
+        remainingToTake,
+        variant.quantityScale,
+      );
       totalCostPoisha += fallbackCost;
 
       await tx.stockMovement.create({
@@ -870,7 +946,15 @@ export class InventoryService {
       actorUserId?: string;
     },
   ) {
-    const totalCostPoisha = params.unitCostPoisha * BigInt(params.quantity);
+    const targetVariant = await tx.productVariant.findUnique({
+      where: { id: params.variantId },
+      select: { quantityScale: true },
+    });
+    const totalCostPoisha = calculateScaledCostPoisha(
+      params.unitCostPoisha,
+      params.quantity,
+      targetVariant?.quantityScale ?? 1,
+    );
 
     const batch = await tx.stockBatch.create({
       data: {

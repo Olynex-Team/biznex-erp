@@ -4,6 +4,7 @@ import {
   Get,
   Param,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
@@ -15,7 +16,11 @@ import {
 import { PermissionsGuard } from '../../common/auth/permissions.guard';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AssetsService } from './assets.service';
-import { CreateFixedAssetDto, RunDepreciationDto } from './assets.dto';
+import {
+  AllocateCapexRecoveryDto,
+  CreateFixedAssetDto,
+  RunDepreciationDto,
+} from './assets.dto';
 
 @ApiTags('Fixed Assets & Depreciation')
 @ApiBearerAuth()
@@ -32,6 +37,34 @@ export class AssetsController {
     @Param('businessId') businessId: string,
   ) {
     return this.assetsService.listAssets(user.organizationId, businessId);
+  }
+
+  @Get('payback-summary')
+  @RequirePermissions('accounting:read')
+  @ApiOperation({
+    summary: 'Get CAPEX investment payback progress, Operating Profit (EBITDA) & percentage reserve summary',
+  })
+  paybackSummary(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Query('periodMonth') periodMonth?: string,
+  ) {
+    return this.assetsService.getPaybackSummary(
+      user.organizationId,
+      businessId,
+      periodMonth,
+    );
+  }
+
+  @Post('recovery/allocate')
+  @RequirePermissions('accounting:post')
+  @ApiOperation({ summary: 'Lock/record a monthly CAPEX payback reserve allocation' })
+  allocateRecovery(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Body() dto: AllocateCapexRecoveryDto,
+  ) {
+    return this.assetsService.allocateCapexRecovery(user, businessId, dto);
   }
 
   @Post()

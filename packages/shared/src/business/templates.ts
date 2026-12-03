@@ -189,6 +189,7 @@ export const DEFAULT_BD_CHART_OF_ACCOUNTS: ReadonlyArray<ChartOfAccountSeed> = [
   { code: '4010', name: 'Offline Showroom & POS Sales Revenue', type: 'REVENUE', subType: 'OFFLINE_SALES', isSystem: true },
   { code: '4020', name: 'Wholesale & B2B Dealer Sales Revenue', type: 'REVENUE', subType: 'WHOLESALE_SALES', isSystem: true },
   { code: '4030', name: 'Delivery Charge Collected', type: 'REVENUE', subType: 'SHIPPING_INCOME', isSystem: true },
+  { code: '4040', name: 'Scrap & Wastage Recovery Revenue', type: 'REVENUE', subType: 'SCRAP_RECOVERY', isSystem: true },
   { code: '4100', name: 'Sales Discounts & Allowances', type: 'REVENUE', subType: 'CONTRA_REVENUE', isSystem: true },
 
   // Cost of Goods Sold (5xxx)

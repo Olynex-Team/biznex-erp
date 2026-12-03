@@ -417,6 +417,11 @@ model Organization {
   smsLogs           SmsLog[]
   webhookDeliveries WebhookDeliveryLog[]
 
+  // Wave E relations
+  capexRecoveryAllocations CapexRecoveryAllocation[]
+  scrapLogs                ScrapLog[]
+  scrapSales               ScrapSale[]
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
@@ -569,6 +574,11 @@ model Business {
   coupons           Coupon[]
   smsLogs           SmsLog[]
   webhookDeliveries WebhookDeliveryLog[]
+
+  // Wave E relations
+  capexRecoveryAllocations CapexRecoveryAllocation[]
+  scrapLogs                ScrapLog[]
+  scrapSales               ScrapSale[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -772,9 +782,13 @@ model ProductVariant {
   compareAtPricePoisha  BigInt?
   posPricePoisha        BigInt  @default(0)
   wholesalePricePoisha  BigInt  @default(0)
-  defaultCostPoisha     BigInt  @default(0) // fallback cost when no batch yet
-  weightGrams           Int?
-  isActive              Boolean @default(true)
+  defaultCostPoisha      BigInt  @default(0) // fallback cost when no batch yet
+  weightGrams            Int?
+  stockUnit              String  @default("pcs")
+  purchaseUnit           String? // e.g. "sheet" when sold/used in "sqft"
+  purchaseUnitMultiplier Float   @default(1) // e.g. 32 sqft per 4x8 sheet
+  quantityScale          Int     @default(1) // 100 for fractional units (sqft, kg, ft, ltr, m)
+  isActive               Boolean @default(true)
 
   organization     Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   business         Business          @relation(fields: [businessId], references: [id], onDelete: Cascade)
@@ -795,6 +809,7 @@ model ProductVariant {
   mtoMaterialUsages      MtoMaterialUsage[]
   purchaseOrderItems     PurchaseOrderItem[]
   dealerChallanItems     DealerChallanItem[]
+  scrapLogs              ScrapLog[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1461,8 +1476,17 @@ model MtoJobTicket {
   status             MtoJobStatus @default(QUEUED)
   specsJson          Json?        // Custom plate number, dimensions, font, color, vehicle type
   artworkUrl         String?
-  assignedEmployeeId String?
-  materialCostPoisha BigInt       @default(0)
+  assignedEmployeeId     String?
+  materialSource         String       @default("OUR_STOCK") // OUR_STOCK | CUSTOMER_SUPPLIED
+  sheetVariantId         String?
+  areaSqFt               Float?
+  materialChargePoisha   BigInt       @default(0)
+  cuttingChargePoisha    BigInt       @default(0)
+  gasConsumableCostPoisha BigInt      @default(0)
+  customerName           String?
+  customerPhone          String?
+  paymentMethod          String?
+  materialCostPoisha     BigInt       @default(0)
   labourCostPoisha   BigInt       @default(0)
   overheadPoisha     BigInt       @default(0)
   totalCostPoisha    BigInt       @default(0)
@@ -2137,4 +2161,73 @@ model WebhookDeliveryLog {
 
   @@index([businessId, createdAt])
   @@index([connectorId, createdAt])
+}
+
+// ============================================================================
+// WAVE E: CAPEX PAYBACK TRACKER & CUTNEX SELLABLE WASTAGE / SCRAP RECOVERY
+// ============================================================================
+
+model CapexRecoveryAllocation {
+  id                String   @id @default(uuid())
+  organizationId    String
+  businessId        String
+  periodMonth       String   // YYYY-MM
+  mode              String
+  ratePct           Float    @default(0)
+  basisAmountPoisha BigInt   @default(0)
+  allocatedPoisha   BigInt
+  note              String?
+  createdById       String?
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([businessId, periodMonth])
+  @@index([organizationId, businessId, periodMonth])
+}
+
+model ScrapLog {
+  id                      String   @id @default(uuid())
+  organizationId          String
+  businessId              String
+  sourceVariantId         String?
+  materialType            String
+  deductedDisplayQty      Float    @default(0)
+  scrapWeightKg           Float
+  estimatedCostLostPoisha BigInt   @default(0)
+  note                    String?
+  loggedById              String?
+
+  organization  Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business      Business        @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  sourceVariant ProductVariant? @relation(fields: [sourceVariantId], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+
+  @@index([organizationId, businessId, createdAt])
+}
+
+model ScrapSale {
+  id                 String   @id @default(uuid())
+  organizationId     String
+  businessId         String
+  materialType       String
+  weightKgSold       Float
+  saleAmountPoisha   BigInt
+  buyerName          String?
+  paymentAccountCode String   @default("1000")
+  journalEntryId     String?
+  note               String?
+  createdById        String?
+  soldAt             DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@index([organizationId, businessId, soldAt])
 }

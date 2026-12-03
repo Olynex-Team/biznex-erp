@@ -119,7 +119,12 @@ interface BusinessOverview {
   financials: {
     revenuePoisha: string;
     cogsPoisha: string;
+    grossProfitPoisha?: string;
     expensePoisha: string;
+    operatingExpensePoisha?: string;
+    depreciationPoisha?: string;
+    operatingProfitPoisha?: string;
+    operatingMarginPct?: number;
     netProfitPoisha: string;
     profitMarginPct: number;
     cashBankMfsPoisha: string;
@@ -127,6 +132,17 @@ interface BusinessOverview {
     inventoryAssetPoisha: string;
     payablePoisha: string;
     adSpendPoisha: string;
+  };
+  capex?: {
+    mode: 'REVENUE_PCT' | 'PROFIT_PCT' | 'SEPARATE_ONLY' | 'FIXED_DEPRECIATION';
+    ratePct: number;
+    totalInvestedPoisha: string;
+    totalRecoveredPoisha: string;
+    remainingCapexPoisha: string;
+    paybackPct: number;
+    suggestedReservePoisha: string;
+    distributableOperatingProfitPoisha: string;
+    estimatedPaybackMonths: number | null;
   };
   orders: {
     totalRawOrders: number;
@@ -412,12 +428,28 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
         method: 'PATCH',
         body: opSettings,
       });
-      toast.success('Operations, shipping zones & WhatsApp rules saved');
+      toast.success('Operations, shipping zones & CAPEX recovery rules saved');
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to save operational rules');
     } finally {
       setSavingOpSettings(false);
+    }
+  }
+
+  async function lockMonthlyCapexReserve() {
+    const month = new Date(Date.now() + 6 * 60 * 60 * 1000).toISOString().slice(0, 7);
+    try {
+      const saved = await apiRequest<{ allocatedPoisha: string }>(
+        `/businesses/${businessId}/assets/recovery/allocate`,
+        { method: 'POST', body: { periodMonth: month } },
+      );
+      toast.success(
+        `Locked ${formatBdt(saved.allocatedPoisha)} toward CAPEX payback for ${month}`,
+      );
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to record CAPEX recovery');
     }
   }
 
@@ -657,14 +689,24 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                     }
                   />
                   <KpiCard
-                    label="Net Profit"
-                    value={formatBdt(overview.financials.netProfitPoisha)}
+                    label="Operating Profit (EBITDA)"
+                    value={formatBdt(
+                      overview.financials.operatingProfitPoisha ??
+                        overview.financials.netProfitPoisha,
+                    )}
                     tone="teal"
                     icon={Wallet}
-                    badge={`${overview.financials.profitMarginPct.toFixed(1)}%`}
+                    badge={`${(
+                      overview.financials.operatingMarginPct ??
+                      overview.financials.profitMarginPct
+                    ).toFixed(1)}%`}
                     sub={
-                      <span className="text-teal-800">
-                        Expenses: {formatBdt(overview.financials.expensePoisha)}
+                      <span className="text-teal-800 dark:text-teal-300">
+                        OpEx: {formatBdt(
+                          overview.financials.operatingExpensePoisha ??
+                            overview.financials.expensePoisha,
+                        )}{' '}
+                        (Excludes Machine CAPEX)
                       </span>
                     }
                   />
@@ -701,6 +743,71 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                       </div>
                     }
                   />
+                </div>
+              )}
+
+              {/* Permanent Investment & CAPEX Payback Tracker */}
+              {overview?.capex && BigInt(overview.capex.totalInvestedPoisha) > 0n && (
+                <div className="rounded-xl border border-teal-200 bg-card p-5 shadow-xs dark:border-teal-900">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <h3 className="text-base font-bold text-foreground">
+                          Permanent Machinery Investment (CAPEX) Payback Tracker
+                        </h3>
+                        <Badge variant="info">
+                          {overview.capex.mode === 'REVENUE_PCT'
+                            ? `${overview.capex.ratePct}% of Revenue`
+                            : overview.capex.mode === 'PROFIT_PCT'
+                              ? `${overview.capex.ratePct}% of Operating Profit`
+                              : overview.capex.mode.replace(/_/g, ' ')}
+                        </Badge>
+                      </div>
+                      <p className="text-sm text-muted-foreground">
+                        Machinery purchases stay off daily product costing — {overview.capex.paybackPct.toFixed(1)}% recovered so far.
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="brand"
+                      size="sm"
+                      onClick={() => void lockMonthlyCapexReserve()}
+                    >
+                      Lock This Month&apos;s Reserve ({formatBdt(overview.capex.suggestedReservePoisha)})
+                    </Button>
+                  </div>
+                  <div className="mt-3 h-2.5 w-full overflow-hidden rounded-full bg-muted">
+                    <div
+                      className="h-full rounded-full bg-teal-600 transition-all"
+                      style={{ width: `${Math.min(100, overview.capex.paybackPct)}%` }}
+                    />
+                  </div>
+                  <div className="mt-4 grid gap-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
+                    <div>
+                      <p className="text-muted-foreground">Total Invested</p>
+                      <p className="font-mono text-base font-bold text-foreground">
+                        {formatBdt(overview.capex.totalInvestedPoisha)}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-muted-foreground">Recovered So Far</p>
+                      <p className="font-mono text-base font-bold text-emerald-600 dark:text-emerald-400">
+                        {formatBdt(overview.capex.totalRecoveredPoisha)} ({overview.capex.paybackPct.toFixed(1)}%)
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-muted-foreground">Remaining Balance</p>
+                      <p className="font-mono text-base font-bold text-amber-600 dark:text-amber-400">
+                        {formatBdt(overview.capex.remainingCapexPoisha)}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-muted-foreground">Distributable Cash Profit</p>
+                      <p className="font-mono text-base font-bold text-foreground">
+                        {formatBdt(overview.capex.distributableOperatingProfitPoisha)}
+                      </p>
+                    </div>
+                  </div>
                 </div>
               )}
 
@@ -901,6 +1008,7 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
               {/* Quick Operations Launchpad */}
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 {[
+                  { href: `/b/${businessId}/operations`, title: 'Daily Operations Hub', sub: 'Buy sheets, daily output, cut jobs & scrap', icon: Sliders },
                   { href: `/b/${businessId}/orders`, title: 'Orders & Fraud Queue', sub: `${overview?.orders.totalRawOrders ?? 0} online · ${overview?.orders.deliveredOrders ?? 0} delivered`, icon: ShoppingCart },
                   { href: `/b/${businessId}/pos`, title: 'Offline Quick POS', sub: `${overview?.orders.offlinePosSales ?? 0} showroom sales`, icon: Store, show: biz.featureFlags.offlinePos },
                   { href: `/b/${businessId}/catalog`, title: 'Catalog & Bundles', sub: 'Products, SKUs & Combos', icon: Boxes },
@@ -1528,6 +1636,71 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                     }
                     placeholder="e.g., পণ্য হাতে পেয়ে চেক করে রিসিভ করুন। হেল্পলাইন: 017XXXXXXXX"
                   />
+                </div>
+
+                <div className="mt-5 rounded-xl border border-teal-200 bg-teal-50/40 p-4 dark:border-teal-900 dark:bg-teal-950/20">
+                  <p className="mb-1 text-sm font-bold text-foreground">
+                    Permanent Machinery Investment (CAPEX) Payback Rule
+                  </p>
+                  <p className="mb-3 text-sm text-muted-foreground">
+                    Keep fixed equipment investments (Laser machine, welding/cutting setup) separate from daily product costing so slow months never show artificial losses.
+                  </p>
+                  <div className="grid gap-4 sm:grid-cols-3">
+                    <div className="space-y-1.5">
+                      <Label>Payback Allocation Mode</Label>
+                      <AppSelect
+                        value={opSettings.capexRecoveryMode}
+                        onValueChange={(v) =>
+                          setOpSettings((prev) => ({
+                            ...prev,
+                            capexRecoveryMode: v as typeof opSettings.capexRecoveryMode,
+                          }))
+                        }
+                        options={[
+                          { value: 'REVENUE_PCT', label: '% of Monthly Revenue (Recommended)' },
+                          { value: 'PROFIT_PCT', label: '% of Operating Profit (Safe Reserve)' },
+                          { value: 'SEPARATE_ONLY', label: 'Track ROI Separately (No Deduction)' },
+                          { value: 'FIXED_DEPRECIATION', label: 'Fixed Straight-Line (Tax / CA)' },
+                        ]}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>Payback Reserve Rate (%)</Label>
+                      <Input
+                        type="number"
+                        step="0.5"
+                        min={0}
+                        max={100}
+                        value={opSettings.capexRecoveryPct}
+                        onChange={(e) =>
+                          setOpSettings((prev) => ({
+                            ...prev,
+                            capexRecoveryPct: Number(e.target.value),
+                          }))
+                        }
+                        className="font-mono"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between rounded-xl border border-border bg-card p-3">
+                      <div>
+                        <p className="text-sm font-semibold text-foreground">
+                          Show Tax Dep. on Ops View
+                        </p>
+                        <p className="text-sm text-muted-foreground">
+                          Off = clean daily EBITDA
+                        </p>
+                      </div>
+                      <Switch
+                        checked={opSettings.includeDepreciationInOperatingPnl}
+                        onCheckedChange={(v) =>
+                          setOpSettings((prev) => ({
+                            ...prev,
+                            includeDepreciationInOperatingPnl: Boolean(v),
+                          }))
+                        }
+                      />
+                    </div>
+                  </div>
                 </div>
 
                 <div className="mt-5 border-t border-border pt-4">

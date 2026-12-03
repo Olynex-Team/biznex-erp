@@ -43,6 +43,7 @@ export interface Messages {
   };
   workspaceNav: {
     overview: string;
+    dailyOperations: string;
     orders: string;
     customers: string;
     offlinePos: string;
@@ -153,6 +154,7 @@ export const enMessages: Messages = {
   },
   workspaceNav: {
     overview: 'Business Overview',
+    dailyOperations: 'Daily Operations Hub',
     orders: 'Orders & Fraud',
     customers: 'Customers CRM',
     offlinePos: 'Offline Quick POS',

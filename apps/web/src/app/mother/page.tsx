@@ -71,6 +71,9 @@ interface MotherOverview {
     totalExpensePoisha: string;
     totalHqExpensePoisha?: string;
     totalNetProfitPoisha: string;
+    totalOperatingProfitPoisha?: string;
+    totalFixedInvestmentPoisha?: string;
+    totalRecoveredCapexPoisha?: string;
     groupNetProfitAfterHqPoisha?: string;
     totalProfitMarginPct: number;
     totalCashBankMfsPoisha: string;
@@ -96,8 +99,12 @@ interface MotherOverview {
     };
     financials: {
       revenuePoisha: string;
+      operatingProfitPoisha?: string;
       netProfitPoisha: string;
       profitMarginPct: number;
+      totalInvestedPoisha?: string;
+      totalRecoveredPoisha?: string;
+      paybackPct?: number;
       cashBankMfsPoisha: string;
       courierReceivablePoisha: string;
       inventoryAssetPoisha?: string;
@@ -349,15 +356,18 @@ export default function MotherDashboardPage() {
             <KpiCard
               label={t.mother.groupNetProfit}
               value={formatBdt(
-                data.consolidated.groupNetProfitAfterHqPoisha ??
+                data.consolidated.totalOperatingProfitPoisha ??
+                  data.consolidated.groupNetProfitAfterHqPoisha ??
                   data.consolidated.totalNetProfitPoisha,
               )}
               tone="teal"
               icon={Wallet}
               badge={`${data.consolidated.totalProfitMarginPct.toFixed(1)}%`}
               sub={
-                <span className="text-teal-800">
-                  HQ Overhead: {formatBdt(data.consolidated.totalHqExpensePoisha ?? '0')}
+                <span className="text-teal-800 dark:text-teal-300">
+                  CAPEX: {formatBdt(data.consolidated.totalRecoveredCapexPoisha ?? '0')} /{' '}
+                  {formatBdt(data.consolidated.totalFixedInvestmentPoisha ?? '0')} · HQ{' '}
+                  {formatBdt(data.consolidated.totalHqExpensePoisha ?? '0')}
                 </span>
               }
             />
@@ -557,15 +567,21 @@ export default function MotherDashboardPage() {
                           </p>
                         </div>
                         <div>
-                          <span className="text-xs text-muted-foreground">Net Profit</span>
+                          <span className="text-xs text-muted-foreground">Operating Profit</span>
                           <p
                             className={`font-mono font-bold tabular-nums ${
-                              BigInt(biz.financials.netProfitPoisha) >= 0n
+                              BigInt(
+                                biz.financials.operatingProfitPoisha ??
+                                  biz.financials.netProfitPoisha,
+                              ) >= 0n
                                 ? 'text-teal-700 dark:text-teal-400'
                                 : 'text-rose-700 dark:text-rose-400'
                             }`}
                           >
-                            {formatBdt(biz.financials.netProfitPoisha)}
+                            {formatBdt(
+                              biz.financials.operatingProfitPoisha ??
+                                biz.financials.netProfitPoisha,
+                            )}
                           </p>
                         </div>
                         <div>
@@ -579,6 +595,14 @@ export default function MotherDashboardPage() {
                         <span>{biz.counts.websiteConnectors} stores</span>
                         <span>·</span>
                         <span>{biz.counts.memberships} staff</span>
+                        {BigInt(biz.financials.totalInvestedPoisha ?? '0') > 0n && (
+                          <>
+                            <span>·</span>
+                            <span className="font-semibold text-amber-700 dark:text-amber-400">
+                              CAPEX {(biz.financials.paybackPct ?? 0).toFixed(1)}%
+                            </span>
+                          </>
+                        )}
                         {comp && (
                           <>
                             <span>·</span>

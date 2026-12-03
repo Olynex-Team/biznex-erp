@@ -26,14 +26,26 @@ export class ReceiveStockDto {
   warehouseId?: string;
 
   @ApiProperty({ example: 100 })
-  @IsInt()
-  @Min(1)
+  @IsNumber()
+  @Min(0.01)
   quantity: number;
 
-  @ApiProperty({ example: 440, description: 'Historical batch unit cost in BDT' })
+  @ApiPropertyOptional({ example: 10, description: 'Optional pack count (e.g. 10 full 4x8 sheets × 32 sqft)' })
+  @IsOptional()
+  @IsNumber()
+  @Min(0.01)
+  purchasePacks?: number;
+
+  @ApiProperty({ example: 440, description: 'Historical batch unit cost in BDT (per base unit)' })
   @IsNumber()
   @Min(0)
   unitCostBdt: number;
+
+  @ApiPropertyOptional({ example: 38400, description: 'Optional lump-sum invoice cost in BDT; auto-divides by total base qty' })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  totalPurchaseCostBdt?: number;
 
   @ApiPropertyOptional({ example: 'BATCH-2026-11A' })
   @IsOptional()
@@ -85,8 +97,8 @@ export class AdjustStockDto {
   action: StockAdjustmentActionDto;
 
   @ApiProperty({ example: 5 })
-  @IsInt()
-  @Min(1)
+  @IsNumber()
+  @Min(0.01)
   quantity: number;
 
   @ApiProperty({ example: 'Damaged during monsoon storage' })

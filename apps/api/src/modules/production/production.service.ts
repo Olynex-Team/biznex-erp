@@ -5,13 +5,21 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import {
+  AccountType,
   AttendanceStatus,
   JournalSourceType,
   MtoJobStatus,
   Prisma,
   ProductionStatus,
+  StockMovementType,
 } from '@biznex/database';
-import { BalancedJournalLineInput, bdtToPoisha } from '@biznex/shared';
+import {
+  BalancedJournalLineInput,
+  bdtToPoisha,
+  calculateScaledCostPoisha,
+  fromStoredQty,
+  toStoredQty,
+} from '@biznex/shared';
 import { randomBytes } from 'node:crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
@@ -22,8 +30,13 @@ import {
   CompleteProductionOrderDto,
   ConsumeMtoMaterialDto,
   CreateBomDto,
+  CreateFabricationJobDto,
   CreateMtoJobDto,
   CreateProductionOrderDto,
+  LogScrapDto,
+  MaterialTrueUpDto,
+  QuickDailyOutputDto,
+  SellScrapDto,
   StartProductionOrderDto,
   UpdateMtoJobDto,
 } from './production.dto';
@@ -994,5 +1007,965 @@ export class ProductionService {
     }
 
     return { usage, totalCostPoisha: nextTotal };
+  }
+
+  private async ensureScrapRevenueAccount(
+    organizationId: string,
+    businessId: string,
+  ) {
+    await this.prisma.client.account.upsert({
+      where: { businessId_code: { businessId, code: '4040' } },
+      update: {},
+      create: {
+        organizationId,
+        businessId,
+        code: '4040',
+        name: 'Scrap & Wastage Recovery Revenue',
+        type: AccountType.REVENUE,
+        subType: 'SCRAP_RECOVERY',
+        isSystem: true,
+      },
+    });
+  }
+
+  /**
+   * 1-Click Daily Factory Output Backflush (e.g. Khamari Agro "Made 48 Smart Nirani today").
+   * Auto-consumes active BOM raw materials & packaging (using fallback if unstocked),
+   * mints Finished Goods stock batch, posts balanced WIP/FG journal, and logs piece-rate attendance.
+   */
+  async quickDailyOutput(
+    user: AuthenticatedUser,
+    businessId: string,
+    dto: QuickDailyOutputDto,
+  ) {
+    const outputVariant = await this.prisma.client.productVariant.findFirst({
+      where: {
+        id: dto.outputVariantId,
+        organizationId: user.organizationId,
+        businessId,
+      },
+      include: { product: { select: { name: true } } },
+    });
+    if (!outputVariant) {
+      throw new NotFoundException('Output product variant not found.');
+    }
+
+    const [business, bom] = await Promise.all([
+      this.prisma.client.business.findFirst({
+        where: { id: businessId, organizationId: user.organizationId },
+        select: { invoicePrefix: true },
+      }),
+      dto.bomVersionId
+        ? this.prisma.client.bomVersion.findFirst({
+            where: {
+              id: dto.bomVersionId,
+              organizationId: user.organizationId,
+              businessId,
+            },
+            include: {
+              components: { include: { componentVariant: true } },
+            },
+          })
+        : this.prisma.client.bomVersion.findFirst({
+            where: {
+              organizationId: user.organizationId,
+              businessId,
+              outputVariantId: dto.outputVariantId,
+              isActive: true,
+            },
+            include: {
+              components: { include: { componentVariant: true } },
+            },
+            orderBy: { createdAt: 'desc' },
+          }),
+    ]);
+
+    const stamp = getDhakaTodayString().replace(/-/g, '');
+    const suffix = randomBytes(2).toString('hex').toUpperCase();
+    const orderNumber = `PRD-${business?.invoicePrefix || 'MFG'}-${stamp}-${suffix}`;
+    const batchCode = `LOT-${stamp}-${suffix}`;
+    const goodQty = dto.goodQuantity;
+    const scrapQty = dto.scrapQuantity ?? 0;
+
+    const txResult = await this.prisma.client.$transaction(async (tx) => {
+      const warehouse = await this.inventory.getDefaultWarehouse(
+        tx,
+        user.organizationId,
+        businessId,
+      );
+
+      let rawMaterialCostPoisha = 0n;
+      let packagingCostPoisha = 0n;
+      const consumptionCreates: Array<{
+        variantId: string;
+        plannedQuantity: number;
+        actualConsumedQty: number;
+        scrapQuantity: number;
+        isPackaging: boolean;
+        totalCostPoisha: bigint;
+      }> = [];
+
+      if (bom && bom.components.length > 0) {
+        const multiplier = goodQty / Math.max(1, bom.outputBatchSize);
+        for (const comp of bom.components) {
+          const displayQty =
+            comp.quantityPerBatch * multiplier * (1 + (comp.scrapPct || 0) / 100);
+          const storedQty = Math.max(
+            1,
+            toStoredQty(displayQty, comp.componentVariant.quantityScale),
+          );
+
+          const issued = await this.inventory.issueStockInTx(tx, {
+            organizationId: user.organizationId,
+            businessId,
+            warehouseId: warehouse.id,
+            variantId: comp.componentVariantId,
+            quantity: storedQty,
+            referenceType: 'QUICK_PRODUCTION',
+            referenceId: orderNumber,
+            note: `Backflush for ${orderNumber} (${goodQty} units)`,
+            actorUserId: user.id,
+          });
+
+          if (comp.isPackaging) packagingCostPoisha += issued.totalCostPoisha;
+          else rawMaterialCostPoisha += issued.totalCostPoisha;
+
+          consumptionCreates.push({
+            variantId: comp.componentVariantId,
+            plannedQuantity: storedQty,
+            actualConsumedQty: storedQty,
+            scrapQuantity: 0,
+            isPackaging: comp.isPackaging,
+            totalCostPoisha: issued.totalCostPoisha,
+          });
+        }
+      }
+
+      const wipMaterialPoisha = rawMaterialCostPoisha + packagingCostPoisha;
+      const directLabourPoisha = bom
+        ? bom.defaultLabourPerUnitPoisha * BigInt(goodQty)
+        : 0n;
+      const overheadPoisha = bom
+        ? bom.defaultOverheadPerUnitPoisha * BigInt(goodQty)
+        : 0n;
+
+      const totalBatchCostPoisha =
+        wipMaterialPoisha > 0n
+          ? wipMaterialPoisha + directLabourPoisha + overheadPoisha
+          : outputVariant.defaultCostPoisha * BigInt(goodQty);
+
+      const actualUnitCostPoisha =
+        goodQty > 0 ? totalBatchCostPoisha / BigInt(goodQty) : 0n;
+
+      const received = await this.inventory.receiveBatchInTx(tx, {
+        organizationId: user.organizationId,
+        businessId,
+        warehouseId: warehouse.id,
+        variantId: dto.outputVariantId,
+        quantity: goodQty,
+        unitCostPoisha: actualUnitCostPoisha,
+        batchCode,
+        sourceType: 'PRODUCTION',
+        movementType: 'PRODUCTION_YIELD',
+        manufacturedAt: new Date(),
+        referenceType: 'QUICK_PRODUCTION',
+        referenceId: orderNumber,
+        note: dto.note?.trim() || `Daily output log (${goodQty} units)`,
+        actorUserId: user.id,
+      });
+
+      if (dto.assignedEmployeeId) {
+        const workDate = getDhakaTodayString();
+        await tx.attendanceRecord.upsert({
+          where: {
+            employeeId_workDate: {
+              employeeId: dto.assignedEmployeeId,
+              workDate,
+            },
+          },
+          update: { pieceCount: { increment: goodQty } },
+          create: {
+            organizationId: user.organizationId,
+            businessId,
+            employeeId: dto.assignedEmployeeId,
+            workDate,
+            status: AttendanceStatus.PRESENT,
+            pieceCount: goodQty,
+            note: `Quick output ${orderNumber}`,
+          },
+        });
+      }
+
+      const prodOrder = await tx.productionOrder.create({
+        data: {
+          organizationId: user.organizationId,
+          businessId,
+          orderNumber,
+          bomVersionId: bom?.id ?? null,
+          outputVariantId: dto.outputVariantId,
+          warehouseId: warehouse.id,
+          status: ProductionStatus.COMPLETED,
+          plannedQuantity: goodQty,
+          goodYieldQuantity: goodQty,
+          scrapQuantity: scrapQty,
+          rawMaterialCostPoisha,
+          packagingCostPoisha,
+          directLabourPoisha,
+          overheadPoisha,
+          scrapLossPoisha: 0n,
+          totalBatchCostPoisha,
+          actualUnitCostPoisha,
+          assignedEmployeeId: dto.assignedEmployeeId || null,
+          outputBatchId: received.batch.id,
+          manufacturedAt: new Date(),
+          startedAt: new Date(),
+          completedAt: new Date(),
+          createdById: user.id,
+          note: dto.note?.trim() || null,
+          ...(consumptionCreates.length > 0
+            ? { consumptions: { create: consumptionCreates } }
+            : {}),
+        },
+        include: {
+          outputVariant: { select: { sku: true, variantName: true } },
+          consumptions: true,
+        },
+      });
+
+      return {
+        prodOrder,
+        rawMaterialCostPoisha,
+        packagingCostPoisha,
+        directLabourPoisha,
+        overheadPoisha,
+        totalBatchCostPoisha,
+      };
+    });
+
+    if (txResult.rawMaterialCostPoisha + txResult.packagingCostPoisha > 0n) {
+      const lines: BalancedJournalLineInput[] = [
+        {
+          accountCode: '1220',
+          debitPoisha: txResult.totalBatchCostPoisha,
+          creditPoisha: 0n,
+          description: `Daily production yield ${orderNumber} (${goodQty} units)`,
+        },
+      ];
+      if (txResult.rawMaterialCostPoisha > 0n) {
+        lines.push({
+          accountCode: '1200',
+          debitPoisha: 0n,
+          creditPoisha: txResult.rawMaterialCostPoisha,
+          description: `Raw materials backflushed (${orderNumber})`,
+        });
+      }
+      if (txResult.packagingCostPoisha > 0n) {
+        lines.push({
+          accountCode: '1230',
+          debitPoisha: 0n,
+          creditPoisha: txResult.packagingCostPoisha,
+          description: `Packaging backflushed (${orderNumber})`,
+        });
+      }
+      if (txResult.directLabourPoisha > 0n) {
+        lines.push({
+          accountCode: '2100',
+          debitPoisha: 0n,
+          creditPoisha: txResult.directLabourPoisha,
+          description: `Standard labour absorbed (${orderNumber})`,
+        });
+      }
+      if (txResult.overheadPoisha > 0n) {
+        lines.push({
+          accountCode: '6100',
+          debitPoisha: 0n,
+          creditPoisha: txResult.overheadPoisha,
+          description: `Factory overhead absorbed (${orderNumber})`,
+        });
+      }
+
+      if (lines.length >= 2) {
+        const journal = await this.ledger.postBalancedEntry({
+          organizationId: user.organizationId,
+          businessId,
+          actorUserId: user.id,
+          sourceType: JournalSourceType.PRODUCTION_YIELD,
+          sourceId: txResult.prodOrder.id,
+          description: `Quick Daily Output ${orderNumber} (${goodQty} units)`,
+          lines,
+        });
+        await this.prisma.client.productionOrder.update({
+          where: { id: txResult.prodOrder.id },
+          data: { yieldJournalEntryId: journal.id },
+        });
+      }
+    }
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      action: 'QUICK_DAILY_OUTPUT_LOGGED',
+      entityType: 'ProductionOrder',
+      entityId: txResult.prodOrder.id,
+      after: {
+        orderNumber,
+        goodQuantity: goodQty,
+        totalBatchCostPoisha: txResult.totalBatchCostPoisha,
+      },
+    });
+
+    return txResult.prodOrder;
+  }
+
+  /**
+   * Month-End Raw Material Physical Stock True-Up:
+   * Reconciles estimated BOM backflush balances against physical warehouse counts.
+   */
+  async materialTrueUp(
+    user: AuthenticatedUser,
+    businessId: string,
+    dto: MaterialTrueUpDto,
+  ) {
+    const variantIds = [...new Set(dto.items.map((i) => i.variantId))];
+    const variants = await this.prisma.client.productVariant.findMany({
+      where: {
+        id: { in: variantIds },
+        organizationId: user.organizationId,
+        businessId,
+      },
+    });
+    const variantMap = new Map(variants.map((v) => [v.id, v]));
+
+    const result = await this.prisma.client.$transaction(async (tx) => {
+      const warehouse = await this.inventory.getDefaultWarehouse(
+        tx,
+        user.organizationId,
+        businessId,
+      );
+
+      let shortageCostPoisha = 0n;
+      let surplusCostPoisha = 0n;
+      const adjustments: Array<{
+        variantId: string;
+        sku: string;
+        stockUnit: string;
+        bookDisplayQty: number;
+        physicalDisplayQty: number;
+        varianceDisplayQty: number;
+        varianceCostPoisha: bigint;
+      }> = [];
+
+      for (const item of dto.items) {
+        const v = variantMap.get(item.variantId);
+        if (!v) {
+          throw new NotFoundException(`Variant "${item.variantId}" not found.`);
+        }
+
+        const level = await tx.stockLevel.findUnique({
+          where: {
+            warehouseId_variantId: {
+              warehouseId: warehouse.id,
+              variantId: v.id,
+            },
+          },
+        });
+        const currentStored = level?.quantityOnHand ?? 0;
+        const physicalStored = toStoredQty(item.physicalDisplayQty, v.quantityScale);
+        const deltaStored = physicalStored - currentStored;
+
+        let itemVarianceCost = 0n;
+        if (deltaStored < 0) {
+          const consumed = await this.inventory.issueStockInTx(tx, {
+            organizationId: user.organizationId,
+            businessId,
+            warehouseId: warehouse.id,
+            variantId: v.id,
+            quantity: -deltaStored,
+            referenceType: 'MATERIAL_TRUE_UP',
+            referenceId: v.sku,
+            note:
+              item.note?.trim() ||
+              `Month-end material variance (${fromStoredQty(deltaStored, v.quantityScale)} ${v.stockUnit})`,
+            actorUserId: user.id,
+          });
+          itemVarianceCost = consumed.totalCostPoisha;
+          shortageCostPoisha += consumed.totalCostPoisha;
+        } else if (deltaStored > 0) {
+          const unitCost = v.defaultCostPoisha;
+          const batchCode = `TUP-${v.sku}-${Date.now().toString().slice(-5)}`;
+          itemVarianceCost = calculateScaledCostPoisha(
+            unitCost,
+            deltaStored,
+            v.quantityScale,
+          );
+          surplusCostPoisha += itemVarianceCost;
+
+          const batch = await tx.stockBatch.create({
+            data: {
+              organizationId: user.organizationId,
+              businessId,
+              warehouseId: warehouse.id,
+              variantId: v.id,
+              batchCode,
+              sourceType: 'ADJUSTMENT',
+              unitCostPoisha: unitCost,
+              initialQuantity: deltaStored,
+              remainingQuantity: deltaStored,
+            },
+          });
+
+          const nextLevel = await tx.stockLevel.upsert({
+            where: {
+              warehouseId_variantId: {
+                warehouseId: warehouse.id,
+                variantId: v.id,
+              },
+            },
+            update: { quantityOnHand: { increment: deltaStored } },
+            create: {
+              organizationId: user.organizationId,
+              businessId,
+              warehouseId: warehouse.id,
+              variantId: v.id,
+              quantityOnHand: deltaStored,
+            },
+          });
+
+          await tx.stockMovement.create({
+            data: {
+              organizationId: user.organizationId,
+              businessId,
+              warehouseId: warehouse.id,
+              variantId: v.id,
+              batchId: batch.id,
+              movementType: StockMovementType.ADJUSTMENT_ADD,
+              quantityDelta: deltaStored,
+              balanceAfter: nextLevel.quantityOnHand,
+              unitCostPoisha: unitCost,
+              totalCostPoisha: itemVarianceCost,
+              referenceType: 'MATERIAL_TRUE_UP',
+              note:
+                item.note?.trim() ||
+                `Month-end surplus count (+${fromStoredQty(deltaStored, v.quantityScale)} ${v.stockUnit})`,
+              createdById: user.id,
+            },
+          });
+        }
+
+        adjustments.push({
+          variantId: v.id,
+          sku: v.sku,
+          stockUnit: v.stockUnit,
+          bookDisplayQty: fromStoredQty(currentStored, v.quantityScale),
+          physicalDisplayQty: fromStoredQty(physicalStored, v.quantityScale),
+          varianceDisplayQty: fromStoredQty(deltaStored, v.quantityScale),
+          varianceCostPoisha: itemVarianceCost,
+        });
+      }
+
+      return { shortageCostPoisha, surplusCostPoisha, adjustments };
+    });
+
+    const netVariance = result.shortageCostPoisha - result.surplusCostPoisha;
+    if (netVariance > 0n) {
+      await this.ledger.postBalancedEntry({
+        organizationId: user.organizationId,
+        businessId,
+        actorUserId: user.id,
+        sourceType: JournalSourceType.EXPENSE,
+        description: `Month-end raw material usage variance (net shortage)`,
+        lines: [
+          {
+            accountCode: '5200',
+            debitPoisha: netVariance,
+            creditPoisha: 0n,
+            description: 'Material usage variance write-off',
+          },
+          {
+            accountCode: '1200',
+            debitPoisha: 0n,
+            creditPoisha: netVariance,
+            description: 'Raw Material inventory true-up',
+          },
+        ],
+      });
+    } else if (netVariance < 0n) {
+      const creditSurplus = -netVariance;
+      await this.ledger.postBalancedEntry({
+        organizationId: user.organizationId,
+        businessId,
+        actorUserId: user.id,
+        sourceType: JournalSourceType.EXPENSE,
+        description: `Month-end raw material usage variance (net surplus)`,
+        lines: [
+          {
+            accountCode: '1200',
+            debitPoisha: creditSurplus,
+            creditPoisha: 0n,
+            description: 'Raw Material inventory surplus count',
+          },
+          {
+            accountCode: '5200',
+            debitPoisha: 0n,
+            creditPoisha: creditSurplus,
+            description: 'Material variance recovery offset',
+          },
+        ],
+      });
+    }
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      action: 'MATERIAL_TRUE_UP_COMPLETED',
+      entityType: 'StockLevel',
+      after: {
+        itemsChecked: result.adjustments.length,
+        shortageCostPoisha: result.shortageCostPoisha,
+        surplusCostPoisha: result.surplusCostPoisha,
+      },
+    });
+
+    return result;
+  }
+
+  /**
+   * Cutnex / Laser Fabrication Job Counter:
+   * Supports BOTH "Our Sheet (sq.ft. auto-deducted)" AND "Customer's Own Sheet (Cutting Only, zero inventory impact)".
+   */
+  async createFabricationJob(
+    user: AuthenticatedUser,
+    businessId: string,
+    dto: CreateFabricationJobDto,
+  ) {
+    const isOurStock = dto.materialSource === 'OUR_STOCK';
+    const areaSqFt = Number(dto.areaSqFt || 0);
+
+    let sheetVariant: {
+      id: string;
+      sku: string;
+      stockUnit: string;
+      quantityScale: number;
+    } | null = null;
+    if (isOurStock && dto.sheetVariantId) {
+      const found = await this.prisma.client.productVariant.findFirst({
+        where: {
+          id: dto.sheetVariantId,
+          organizationId: user.organizationId,
+          businessId,
+        },
+        select: { id: true, sku: true, stockUnit: true, quantityScale: true },
+      });
+      if (!found) {
+        throw new NotFoundException('Selected metal sheet variant not found.');
+      }
+      sheetVariant = found;
+    }
+
+    const materialChargePoisha = isOurStock
+      ? bdtToPoisha(dto.materialChargeBdt ?? 0)
+      : 0n;
+    const cuttingChargePoisha = bdtToPoisha(dto.cuttingChargeBdt);
+    const gasConsumableCostPoisha = bdtToPoisha(dto.gasConsumableCostBdt ?? 0);
+    const totalRevenuePoisha = materialChargePoisha + cuttingChargePoisha;
+
+    const business = await this.prisma.client.business.findFirst({
+      where: { id: businessId, organizationId: user.organizationId },
+      select: { invoicePrefix: true },
+    });
+    const stamp = getDhakaTodayString().replace(/-/g, '');
+    const jobNumber = `JOB-${business?.invoicePrefix || 'FAB'}-${stamp}-${randomBytes(2).toString('hex').toUpperCase()}`;
+
+    const paymentMethod = dto.paymentMethod || 'CASH';
+    const targetStatus =
+      dto.status ||
+      (paymentMethod === 'DUE' ? MtoJobStatus.QUEUED : MtoJobStatus.DELIVERED);
+
+    const created = await this.prisma.client.$transaction(async (tx) => {
+      let materialCostPoisha = 0n;
+
+      if (isOurStock && sheetVariant && areaSqFt > 0) {
+        const warehouse = await this.inventory.getDefaultWarehouse(
+          tx,
+          user.organizationId,
+          businessId,
+        );
+        const storedToIssue = Math.max(
+          1,
+          toStoredQty(areaSqFt, sheetVariant.quantityScale),
+        );
+        const issued = await this.inventory.issueStockInTx(tx, {
+          organizationId: user.organizationId,
+          businessId,
+          warehouseId: warehouse.id,
+          variantId: sheetVariant.id,
+          quantity: storedToIssue,
+          referenceType: 'FABRICATION_JOB',
+          referenceId: jobNumber,
+          note: `${dto.title.trim()} — ${areaSqFt} ${sheetVariant.stockUnit}`,
+          actorUserId: user.id,
+        });
+        materialCostPoisha = issued.totalCostPoisha;
+      }
+
+      const totalCostPoisha = materialCostPoisha + gasConsumableCostPoisha;
+
+      const job = await tx.mtoJobTicket.create({
+        data: {
+          organizationId: user.organizationId,
+          businessId,
+          jobNumber,
+          variantId: sheetVariant?.id ?? null,
+          title: dto.title.trim(),
+          quantity: 1,
+          status: targetStatus,
+          materialSource: isOurStock ? 'OUR_STOCK' : 'CUSTOMER_SUPPLIED',
+          sheetVariantId: sheetVariant?.id ?? null,
+          areaSqFt: areaSqFt > 0 ? areaSqFt : null,
+          materialChargePoisha,
+          cuttingChargePoisha,
+          gasConsumableCostPoisha,
+          customerName: dto.customerName?.trim() || null,
+          customerPhone: dto.customerPhone?.trim() || null,
+          paymentMethod,
+          assignedEmployeeId: dto.assignedEmployeeId || null,
+          materialCostPoisha,
+          overheadPoisha: gasConsumableCostPoisha,
+          totalCostPoisha,
+          completedAt:
+            targetStatus === MtoJobStatus.DELIVERED ? new Date() : null,
+          createdById: user.id,
+          note: dto.note?.trim() || null,
+          ...(sheetVariant && isOurStock && areaSqFt > 0
+            ? {
+                materialUsages: {
+                  create: {
+                    variantId: sheetVariant.id,
+                    quantityUsed: toStoredQty(
+                      areaSqFt,
+                      sheetVariant.quantityScale,
+                    ),
+                    totalCostPoisha: materialCostPoisha,
+                  },
+                },
+              }
+            : {}),
+        },
+        include: {
+          variant: { select: { sku: true, variantName: true } },
+          assignedEmployee: { select: { fullName: true } },
+        },
+      });
+
+      return { job, materialCostPoisha };
+    });
+
+    if (totalRevenuePoisha > 0n) {
+      const debitAccount =
+        paymentMethod === 'BANK'
+          ? '1010'
+          : paymentMethod === 'BKASH' || paymentMethod === 'NAGAD'
+            ? '1020'
+            : paymentMethod === 'DUE'
+              ? '1110'
+              : '1000';
+
+      const lines: BalancedJournalLineInput[] = [
+        {
+          accountCode: debitAccount,
+          debitPoisha: totalRevenuePoisha,
+          creditPoisha: 0n,
+          description: `Fabrication job ${jobNumber} (${paymentMethod})`,
+        },
+        {
+          accountCode: '4010',
+          debitPoisha: 0n,
+          creditPoisha: totalRevenuePoisha,
+          description: `${dto.materialSource === 'CUSTOMER_SUPPLIED' ? 'Toll cutting service' : 'Sheet + cutting sale'} (${jobNumber})`,
+        },
+      ];
+      if (created.materialCostPoisha > 0n) {
+        lines.push(
+          {
+            accountCode: '5000',
+            debitPoisha: created.materialCostPoisha,
+            creditPoisha: 0n,
+            description: `Sheet material COGS (${jobNumber})`,
+          },
+          {
+            accountCode: '1200',
+            debitPoisha: 0n,
+            creditPoisha: created.materialCostPoisha,
+            description: `Sheet stock consumed (${jobNumber})`,
+          },
+        );
+      }
+
+      await this.ledger.postBalancedEntry({
+        organizationId: user.organizationId,
+        businessId,
+        actorUserId: user.id,
+        sourceType: JournalSourceType.POS_SALE,
+        sourceId: created.job.id,
+        description: `Fabrication Job ${jobNumber}: ${dto.title.trim()}`,
+        lines,
+      });
+    }
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      action: 'FABRICATION_JOB_CREATED',
+      entityType: 'MtoJobTicket',
+      entityId: created.job.id,
+      after: {
+        jobNumber,
+        materialSource: dto.materialSource,
+        areaSqFt,
+        totalRevenuePoisha,
+      },
+    });
+
+    return created.job;
+  }
+
+  // ==========================================================================
+  // DAILY WASTAGE LOGGING & SELLABLE SCRAP RECOVERY (Cutnex Offcuts / Factory)
+  // ==========================================================================
+
+  async getScrapSummary(organizationId: string, businessId: string) {
+    const [logs, sales] = await Promise.all([
+      this.prisma.client.scrapLog.findMany({
+        where: { organizationId, businessId },
+        include: {
+          sourceVariant: {
+            select: { sku: true, variantName: true, stockUnit: true },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 40,
+      }),
+      this.prisma.client.scrapSale.findMany({
+        where: { organizationId, businessId },
+        orderBy: { soldAt: 'desc' },
+        take: 40,
+      }),
+    ]);
+
+    const pileMap = new Map<
+      string,
+      { materialType: string; loggedKg: number; soldKg: number; availableKg: number }
+    >();
+    let totalScrapRevenuePoisha = 0n;
+    let totalWastageCostPoisha = 0n;
+
+    for (const l of logs) {
+      totalWastageCostPoisha += l.estimatedCostLostPoisha;
+      const cur = pileMap.get(l.materialType) || {
+        materialType: l.materialType,
+        loggedKg: 0,
+        soldKg: 0,
+        availableKg: 0,
+      };
+      cur.loggedKg += l.scrapWeightKg;
+      cur.availableKg = Math.max(0, cur.loggedKg - cur.soldKg);
+      pileMap.set(l.materialType, cur);
+    }
+
+    for (const s of sales) {
+      totalScrapRevenuePoisha += s.saleAmountPoisha;
+      const cur = pileMap.get(s.materialType) || {
+        materialType: s.materialType,
+        loggedKg: 0,
+        soldKg: 0,
+        availableKg: 0,
+      };
+      cur.soldKg += s.weightKgSold;
+      cur.availableKg = Math.max(0, cur.loggedKg - cur.soldKg);
+      pileMap.set(s.materialType, cur);
+    }
+
+    const totalAvailableKg = [...pileMap.values()].reduce(
+      (s, p) => s + p.availableKg,
+      0,
+    );
+
+    return {
+      totalAvailableKg: Math.round(totalAvailableKg * 100) / 100,
+      totalScrapRevenuePoisha,
+      totalWastageCostPoisha,
+      piles: [...pileMap.values()],
+      logs,
+      sales,
+    };
+  }
+
+  async logScrapWastage(
+    user: AuthenticatedUser,
+    businessId: string,
+    dto: LogScrapDto,
+  ) {
+    let sourceVariant: {
+      id: string;
+      sku: string;
+      stockUnit: string;
+      quantityScale: number;
+    } | null = null;
+
+    if (dto.sourceVariantId) {
+      const found = await this.prisma.client.productVariant.findFirst({
+        where: {
+          id: dto.sourceVariantId,
+          organizationId: user.organizationId,
+          businessId,
+        },
+        select: { id: true, sku: true, stockUnit: true, quantityScale: true },
+      });
+      if (!found) {
+        throw new NotFoundException('Source material variant not found.');
+      }
+      sourceVariant = found;
+    }
+
+    const deductedDisplayQty = Number(dto.deductedDisplayQty || 0);
+    let estimatedCostLostPoisha = 0n;
+
+    if (sourceVariant && deductedDisplayQty > 0) {
+      const warehouse = await this.inventory.getDefaultWarehouse(
+        this.prisma.client,
+        user.organizationId,
+        businessId,
+      );
+      const storedQty = Math.max(
+        1,
+        toStoredQty(deductedDisplayQty, sourceVariant.quantityScale),
+      );
+      const issued = await this.prisma.client.$transaction((tx) =>
+        this.inventory.issueStockInTx(tx, {
+          organizationId: user.organizationId,
+          businessId,
+          warehouseId: warehouse.id,
+          variantId: sourceVariant.id,
+          quantity: storedQty,
+          referenceType: 'SCRAP_LOG',
+          referenceId: dto.materialType.trim(),
+          note:
+            dto.note?.trim() ||
+            `Scrap wastage ${deductedDisplayQty} ${sourceVariant.stockUnit} (${dto.scrapWeightKg} kg)`,
+          actorUserId: user.id,
+        }),
+      );
+      estimatedCostLostPoisha = issued.totalCostPoisha;
+
+      if (estimatedCostLostPoisha > 0n) {
+        await this.ledger.postBalancedEntry({
+          organizationId: user.organizationId,
+          businessId,
+          actorUserId: user.id,
+          sourceType: JournalSourceType.EXPENSE,
+          description: `Scrap wastage write-off (${sourceVariant.sku} · ${dto.scrapWeightKg} kg)`,
+          lines: [
+            {
+              accountCode: '5200',
+              debitPoisha: estimatedCostLostPoisha,
+              creditPoisha: 0n,
+              description: `Material wastage (${dto.materialType.trim()})`,
+            },
+            {
+              accountCode: '1200',
+              debitPoisha: 0n,
+              creditPoisha: estimatedCostLostPoisha,
+              description: `Wasted sheet/material stock (${sourceVariant.sku})`,
+            },
+          ],
+        });
+      }
+    }
+
+    return this.prisma.client.scrapLog.create({
+      data: {
+        organizationId: user.organizationId,
+        businessId,
+        sourceVariantId: sourceVariant?.id ?? null,
+        materialType: dto.materialType.trim(),
+        deductedDisplayQty,
+        scrapWeightKg: dto.scrapWeightKg,
+        estimatedCostLostPoisha,
+        note: dto.note?.trim() || null,
+        loggedById: user.id,
+      },
+      include: {
+        sourceVariant: {
+          select: { sku: true, variantName: true, stockUnit: true },
+        },
+      },
+    });
+  }
+
+  async sellScrap(
+    user: AuthenticatedUser,
+    businessId: string,
+    dto: SellScrapDto,
+  ) {
+    const saleAmountPoisha = bdtToPoisha(dto.saleAmountBdt);
+    const paymentCode = dto.paymentAccountCode?.trim() || '1000';
+
+    await this.ensureScrapRevenueAccount(user.organizationId, businessId);
+
+    const journal = await this.ledger.postBalancedEntry({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      sourceType: JournalSourceType.POS_SALE,
+      description: `Scrap Sale: ${dto.materialType.trim()} (${dto.weightKgSold} kg)${dto.buyerName ? ` to ${dto.buyerName}` : ''}`,
+      lines: [
+        {
+          accountCode: paymentCode,
+          debitPoisha: saleAmountPoisha,
+          creditPoisha: 0n,
+          description: `Scrap sale proceeds (${dto.weightKgSold} kg)`,
+        },
+        {
+          accountCode: '4040',
+          debitPoisha: 0n,
+          creditPoisha: saleAmountPoisha,
+          description: `Scrap & wastage recovery (${dto.materialType.trim()})`,
+        },
+      ],
+    });
+
+    const created = await this.prisma.client.scrapSale.create({
+      data: {
+        organizationId: user.organizationId,
+        businessId,
+        materialType: dto.materialType.trim(),
+        weightKgSold: dto.weightKgSold,
+        saleAmountPoisha,
+        buyerName: dto.buyerName?.trim() || null,
+        paymentAccountCode: paymentCode,
+        journalEntryId: journal.id,
+        note: dto.note?.trim() || null,
+        createdById: user.id,
+      },
+    });
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      action: 'SCRAP_SOLD',
+      entityType: 'ScrapSale',
+      entityId: created.id,
+      after: {
+        materialType: created.materialType,
+        weightKgSold: created.weightKgSold,
+        saleAmountPoisha,
+      },
+    });
+
+    return created;
   }
 }

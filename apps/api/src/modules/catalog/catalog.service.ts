@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma, ProductSourcingMode, StockMovementType } from '@biznex/database';
-import { bdtToPoisha } from '@biznex/shared';
+import { bdtToPoisha, getDefaultQuantityScale } from '@biznex/shared';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
 import { WebhookDispatcherService } from '../../common/webhooks/webhook-dispatcher.service';
@@ -220,6 +220,9 @@ export class CatalogService {
 
       for (const v of dto.variants) {
         const retailPoisha = bdtToPoisha(v.retailPriceBdt);
+        const stockUnit = v.stockUnit?.trim().toLowerCase() || 'pcs';
+        const quantityScale =
+          v.quantityScale ?? getDefaultQuantityScale(stockUnit);
         const variant = await tx.productVariant.create({
           data: {
             organizationId: user.organizationId,
@@ -246,6 +249,10 @@ export class CatalogService {
                 : retailPoisha,
             defaultCostPoisha: bdtToPoisha(v.defaultCostBdt ?? 0),
             weightGrams: v.weightGrams ?? null,
+            stockUnit,
+            purchaseUnit: v.purchaseUnit?.trim().toLowerCase() || null,
+            purchaseUnitMultiplier: v.purchaseUnitMultiplier ?? 1,
+            quantityScale,
           },
         });
 
@@ -314,6 +321,8 @@ export class CatalogService {
     }
 
     const retailPoisha = bdtToPoisha(dto.retailPriceBdt);
+    const stockUnit = dto.stockUnit?.trim().toLowerCase() || 'pcs';
+    const quantityScale = dto.quantityScale ?? getDefaultQuantityScale(stockUnit);
     return this.prisma.client.productVariant.create({
       data: {
         organizationId: user.organizationId,
@@ -340,6 +349,10 @@ export class CatalogService {
             : retailPoisha,
         defaultCostPoisha: bdtToPoisha(dto.defaultCostBdt ?? 0),
         weightGrams: dto.weightGrams ?? null,
+        stockUnit,
+        purchaseUnit: dto.purchaseUnit?.trim().toLowerCase() || null,
+        purchaseUnitMultiplier: dto.purchaseUnitMultiplier ?? 1,
+        quantityScale,
       },
     });
   }
@@ -356,6 +369,17 @@ export class CatalogService {
     if (!existing) {
       throw new NotFoundException('Variant not found.');
     }
+
+    const nextUnit =
+      dto.stockUnit !== undefined
+        ? dto.stockUnit.trim().toLowerCase() || 'pcs'
+        : undefined;
+    const nextScale =
+      dto.quantityScale !== undefined
+        ? dto.quantityScale
+        : nextUnit !== undefined
+          ? getDefaultQuantityScale(nextUnit)
+          : undefined;
 
     const updated = await this.prisma.client.productVariant.update({
       where: { id: variantId },
@@ -381,6 +405,14 @@ export class CatalogService {
           ? { defaultCostPoisha: bdtToPoisha(dto.defaultCostBdt) }
           : {}),
         ...(dto.weightGrams !== undefined ? { weightGrams: dto.weightGrams } : {}),
+        ...(nextUnit !== undefined ? { stockUnit: nextUnit } : {}),
+        ...(dto.purchaseUnit !== undefined
+          ? { purchaseUnit: dto.purchaseUnit.trim().toLowerCase() || null }
+          : {}),
+        ...(dto.purchaseUnitMultiplier !== undefined
+          ? { purchaseUnitMultiplier: dto.purchaseUnitMultiplier }
+          : {}),
+        ...(nextScale !== undefined ? { quantityScale: nextScale } : {}),
         ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
       },
     });

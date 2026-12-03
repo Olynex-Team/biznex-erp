@@ -23,7 +23,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { formatBdt, poishaToBdt, ProductDeliveryRates } from '@biznex/shared';
+import { formatBdt, formatStockQty, poishaToBdt, ProductDeliveryRates } from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
 import {
   AppSelect,
@@ -67,6 +67,10 @@ interface ProductVariantRow {
   wholesalePricePoisha?: string;
   defaultCostPoisha: string;
   weightGrams?: number | null;
+  stockUnit?: string;
+  purchaseUnit?: string | null;
+  purchaseUnitMultiplier?: number;
+  quantityScale?: number;
   isActive?: boolean;
   stockSummary: {
     quantityOnHand: number;
@@ -174,6 +178,9 @@ export function CatalogClient({ businessId }: { businessId: string }) {
   const [wholesalePriceBdt, setWholesalePriceBdt] = useState(900);
   const [defaultCostBdt, setDefaultCostBdt] = useState(440);
   const [weightGrams, setWeightGrams] = useState(500);
+  const [stockUnit, setStockUnit] = useState('pcs');
+  const [purchaseUnit, setPurchaseUnit] = useState('');
+  const [purchaseUnitMultiplier, setPurchaseUnitMultiplier] = useState(1);
   const [bundleComponents, setBundleComponents] = useState<
     Array<{ componentVariantId: string; quantity: number }>
   >([]);
@@ -200,6 +207,9 @@ export function CatalogClient({ businessId }: { businessId: string }) {
   const [vWholesale, setVWholesale] = useState(0);
   const [vCost, setVCost] = useState(0);
   const [vWeightGrams, setVWeightGrams] = useState(500);
+  const [vStockUnit, setVStockUnit] = useState('pcs');
+  const [vPurchaseUnit, setVPurchaseUnit] = useState('');
+  const [vPurchaseUnitMultiplier, setVPurchaseUnitMultiplier] = useState(1);
 
   // Quick Stock +/- modal
   const [stockModalTarget, setStockModalTarget] = useState<{
@@ -331,6 +341,9 @@ export function CatalogClient({ businessId }: { businessId: string }) {
     setWholesalePriceBdt(900);
     setDefaultCostBdt(440);
     setWeightGrams(500);
+    setStockUnit('pcs');
+    setPurchaseUnit('');
+    setPurchaseUnitMultiplier(1);
     setBundleComponents([]);
     setMatrixRows([]);
     setDrawerOpen(true);
@@ -427,6 +440,9 @@ export function CatalogClient({ businessId }: { businessId: string }) {
     setVWholesale(800);
     setVCost(400);
     setVWeightGrams(500);
+    setVStockUnit('pcs');
+    setVPurchaseUnit('');
+    setVPurchaseUnitMultiplier(1);
   }
 
   function openEditVariantModal(p: ProductRow, v: ProductVariantRow) {
@@ -441,6 +457,9 @@ export function CatalogClient({ businessId }: { businessId: string }) {
     setVWholesale(poishaToBdt(v.wholesalePricePoisha || v.retailPricePoisha));
     setVCost(poishaToBdt(v.defaultCostPoisha));
     setVWeightGrams(v.weightGrams ?? 500);
+    setVStockUnit(v.stockUnit || 'pcs');
+    setVPurchaseUnit(v.purchaseUnit || '');
+    setVPurchaseUnitMultiplier(v.purchaseUnitMultiplier ?? 1);
   }
 
   async function handleSaveProduct(e: React.FormEvent) {
@@ -507,6 +526,9 @@ export function CatalogClient({ businessId }: { businessId: string }) {
                   wholesalePriceBdt: Number(wholesalePriceBdt),
                   defaultCostBdt: Number(defaultCostBdt),
                   weightGrams: Number(weightGrams) || 500,
+                  stockUnit: stockUnit || 'pcs',
+                  ...(purchaseUnit.trim() ? { purchaseUnit: purchaseUnit.trim() } : {}),
+                  purchaseUnitMultiplier: Number(purchaseUnitMultiplier) || 1,
                   ...(isBundle && bundleComponents.length > 0
                     ? {
                         bundleComponents: bundleComponents.filter(
@@ -569,6 +591,9 @@ export function CatalogClient({ businessId }: { businessId: string }) {
         wholesalePriceBdt: Number(vWholesale),
         defaultCostBdt: Number(vCost),
         weightGrams: Number(vWeightGrams) || 500,
+        stockUnit: vStockUnit || 'pcs',
+        purchaseUnit: vPurchaseUnit.trim() || undefined,
+        purchaseUnitMultiplier: Number(vPurchaseUnitMultiplier) || 1,
       };
       if (editingVariant) {
         await apiRequest(
@@ -1131,7 +1156,13 @@ export function CatalogClient({ businessId }: { businessId: string }) {
                                       }
                                       className="font-mono font-bold"
                                     >
-                                      {v.stockSummary.quantityAvailable}
+                                      {formatStockQty(
+                                        v.stockSummary.quantityAvailable,
+                                        v.stockUnit || 'pcs',
+                                        v.quantityScale || 1,
+                                        v.purchaseUnit,
+                                        v.purchaseUnitMultiplier || 1,
+                                      )}
                                     </Badge>
                                   </td>
                                   <td className="px-4 py-2.5 text-right">
@@ -1715,6 +1746,42 @@ export function CatalogClient({ businessId }: { businessId: string }) {
                       className="font-mono"
                     />
                   </div>
+                  <div className="grid grid-cols-3 gap-2.5">
+                    <div>
+                      <Label className="mb-1 block">Stock Unit</Label>
+                      <AppSelect
+                        value={stockUnit}
+                        onValueChange={setStockUnit}
+                        options={[
+                          { value: 'pcs', label: 'pcs (Units)' },
+                          { value: 'sqft', label: 'sqft (Sheets / Panels)' },
+                          { value: 'kg', label: 'kg (Weight)' },
+                          { value: 'ft', label: 'ft (Length / Pipe)' },
+                          { value: 'ltr', label: 'ltr (Liquid)' },
+                        ]}
+                      />
+                    </div>
+                    <div>
+                      <Label className="mb-1 block">Purchase Pack Unit</Label>
+                      <Input
+                        value={purchaseUnit}
+                        onChange={(e) => setPurchaseUnit(e.target.value)}
+                        placeholder="e.g. sheet, coil"
+                      />
+                    </div>
+                    <div>
+                      <Label className="mb-1 block">Base Units / Pack</Label>
+                      <Input
+                        type="number"
+                        step="0.01"
+                        min={1}
+                        value={purchaseUnitMultiplier}
+                        onChange={(e) => setPurchaseUnitMultiplier(Number(e.target.value))}
+                        placeholder="e.g. 32"
+                        className="font-mono"
+                      />
+                    </div>
+                  </div>
                 </>
               ) : (
                 <div className="space-y-3 rounded-xl border border-teal-200 bg-teal-50/40 p-4 dark:border-teal-900 dark:bg-teal-950/25">
@@ -2149,6 +2216,39 @@ export function CatalogClient({ businessId }: { businessId: string }) {
                 min={0}
                 value={vWeightGrams}
                 onChange={(e) => setVWeightGrams(Number(e.target.value))}
+                className="font-mono"
+              />
+            </div>
+            <div>
+              <Label className="mb-1.5 block">Stock Unit</Label>
+              <AppSelect
+                value={vStockUnit}
+                onValueChange={setVStockUnit}
+                options={[
+                  { value: 'pcs', label: 'pcs' },
+                  { value: 'sqft', label: 'sqft' },
+                  { value: 'kg', label: 'kg' },
+                  { value: 'ft', label: 'ft' },
+                  { value: 'ltr', label: 'ltr' },
+                ]}
+              />
+            </div>
+            <div>
+              <Label className="mb-1.5 block">Purchase Pack Unit</Label>
+              <Input
+                value={vPurchaseUnit}
+                onChange={(e) => setVPurchaseUnit(e.target.value)}
+                placeholder="e.g. sheet"
+              />
+            </div>
+            <div>
+              <Label className="mb-1.5 block">Units / Pack</Label>
+              <Input
+                type="number"
+                step="0.01"
+                min={1}
+                value={vPurchaseUnitMultiplier}
+                onChange={(e) => setVPurchaseUnitMultiplier(Number(e.target.value))}
                 className="font-mono"
               />
             </div>
