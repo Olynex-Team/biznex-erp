@@ -10,15 +10,20 @@ import {
   Hammer,
   Layers,
   PackageCheck,
+  Plus,
   Receipt,
   Recycle,
   RefreshCw,
+  Ruler,
   Scissors,
   Sparkles,
   Wrench,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
+  computeBillableSqFt,
+  computeRectAreaSqFt,
+  DimensionUnit,
   formatBdt,
   formatStockQty,
   poishaToBdt,
@@ -32,11 +37,13 @@ import {
   KpiCard,
   Label,
   PageHeader,
+  Switch,
   Tabs,
   TabsList,
   TabsTrigger,
 } from '@/components/ui';
 import { apiRequest } from '@/lib/api';
+import { QuickRawMaterialSlideOver } from '@/components/operations/QuickRawMaterialSlideOver';
 
 interface StockLevelRow {
   variantId: string;
@@ -110,6 +117,11 @@ export function OperationsHubClient({ businessId }: { businessId: string }) {
       title: string;
       materialSource: string;
       areaSqFt?: number | null;
+      specsJson?: {
+        dimensionsLabel?: string;
+        actualAreaSqFt?: number;
+        billableAreaSqFt?: number;
+      } | null;
       materialChargePoisha: string;
       cuttingChargePoisha: string;
       gasConsumableCostPoisha: string;
@@ -171,14 +183,26 @@ export function OperationsHubClient({ businessId }: { businessId: string }) {
   const [jobTitle, setJobTitle] = useState('');
   const [jobMatSource, setJobMatSource] = useState<'OUR_STOCK' | 'CUSTOMER_SUPPLIED'>('OUR_STOCK');
   const [jobSheetId, setJobSheetId] = useState('');
+  const [jobSizeMode, setJobSizeMode] = useState<'DIMENSIONS' | 'DIRECT_SQFT'>('DIMENSIONS');
+  const [jobLength, setJobLength] = useState('12');
+  const [jobWidth, setJobWidth] = useState('12');
+  const [jobDimUnit, setJobDimUnit] = useState<DimensionUnit>('inch');
+  const [jobPieceQty, setJobPieceQty] = useState('1');
+  const [jobMinOneSqFt, setJobMinOneSqFt] = useState(true);
+  const [jobStockDeductMode, setJobStockDeductMode] = useState<'ACTUAL' | 'BILLABLE'>('ACTUAL');
+  const [jobRatePerSqFt, setJobRatePerSqFt] = useState('');
+  const [jobManualMatCharge, setJobManualMatCharge] = useState(false);
   const [jobAreaSqFt, setJobAreaSqFt] = useState('2.5');
-  const [jobMatChargeBdt, setJobMatChargeBdt] = useState('550');
+  const [jobMatChargeBdt, setJobMatChargeBdt] = useState('0');
   const [jobCuttingChargeBdt, setJobCuttingChargeBdt] = useState('450');
   const [jobGasCostBdt, setJobGasCostBdt] = useState('40');
   const [jobCustName, setJobCustName] = useState('');
   const [jobCustPhone, setJobCustPhone] = useState('');
   const [jobPayMethod, setJobPayMethod] = useState<'CASH' | 'BKASH' | 'NAGAD' | 'BANK' | 'DUE'>('CASH');
   const [jobSaving, setJobSaving] = useState(false);
+
+  const [rawMatDrawerOpen, setRawMatDrawerOpen] = useState(false);
+  const [rawMatDefaultPreset, setRawMatDefaultPreset] = useState<string | undefined>(undefined);
 
   // Tab 4: Wastage & Sellable Scrap
   const [scrapMatType, setScrapMatType] = useState('MS Sheet Offcuts');
@@ -239,6 +263,45 @@ export function OperationsHubClient({ businessId }: { businessId: string }) {
     () => levels.find((l) => l.variantId === jobSheetId),
     [levels, jobSheetId],
   );
+
+  const singlePieceSqFt = useMemo(
+    () =>
+      jobSizeMode === 'DIMENSIONS'
+        ? computeRectAreaSqFt(Number(jobLength), Number(jobWidth), jobDimUnit)
+        : Number(jobAreaSqFt || 0),
+    [jobSizeMode, jobLength, jobWidth, jobDimUnit, jobAreaSqFt],
+  );
+
+  const actualAreaSqFt = useMemo(
+    () =>
+      jobSizeMode === 'DIMENSIONS'
+        ? Number((singlePieceSqFt * Math.max(1, Number(jobPieceQty || 1))).toFixed(4))
+        : Number(jobAreaSqFt || 0),
+    [jobSizeMode, singlePieceSqFt, jobPieceQty, jobAreaSqFt],
+  );
+
+  const billableSqFt = useMemo(
+    () => computeBillableSqFt(actualAreaSqFt, jobMinOneSqFt ? 1 : 0),
+    [actualAreaSqFt, jobMinOneSqFt],
+  );
+
+  const stockAreaToDeduct =
+    jobStockDeductMode === 'BILLABLE' ? billableSqFt : actualAreaSqFt;
+
+  useEffect(() => {
+    if (!selectedJobSheet) return;
+    const savedRate = poishaToBdt(selectedJobSheet.retailPricePoisha);
+    setJobRatePerSqFt(savedRate > 0 ? String(savedRate) : '');
+    setJobManualMatCharge(false);
+  }, [selectedJobSheet?.variantId, selectedJobSheet?.retailPricePoisha]);
+
+  useEffect(() => {
+    if (jobManualMatCharge) return;
+    const rate = Number(jobRatePerSqFt || 0);
+    if (rate > 0) {
+      setJobMatChargeBdt(String(Math.round(billableSqFt * rate)));
+    }
+  }, [billableSqFt, jobRatePerSqFt, jobManualMatCharge]);
 
   const rawMaterialLevels = useMemo(
     () =>
@@ -421,6 +484,13 @@ export function OperationsHubClient({ businessId }: { businessId: string }) {
     e.preventDefault();
     setJobSaving(true);
     try {
+      const dimensionsLabel =
+        jobMatSource === 'OUR_STOCK'
+          ? jobSizeMode === 'DIMENSIONS'
+            ? `${jobLength}×${jobWidth} ${jobDimUnit} (×${jobPieceQty || 1}) · ${actualAreaSqFt.toFixed(2)} sqft actual / ${billableSqFt.toFixed(2)} sqft billed`
+            : `${actualAreaSqFt.toFixed(2)} sqft actual / ${billableSqFt.toFixed(2)} sqft billed`
+          : undefined;
+
       const created = await apiRequest<{ jobNumber: string }>(
         `/businesses/${businessId}/production/fabrication-job`,
         {
@@ -431,7 +501,9 @@ export function OperationsHubClient({ businessId }: { businessId: string }) {
             ...(jobMatSource === 'OUR_STOCK'
               ? {
                   sheetVariantId: jobSheetId || undefined,
-                  areaSqFt: Number(jobAreaSqFt || 0),
+                  areaSqFt: stockAreaToDeduct,
+                  billableAreaSqFt: billableSqFt,
+                  dimensionsLabel,
                   materialChargeBdt: Number(jobMatChargeBdt || 0),
                 }
               : {}),
@@ -515,7 +587,7 @@ export function OperationsHubClient({ businessId }: { businessId: string }) {
     Number(jobCuttingChargeBdt || 0);
   const estSheetCost =
     jobMatSource === 'OUR_STOCK' && selectedJobSheet
-      ? poishaToBdt(selectedJobSheet.avgUnitCostPoisha) * Number(jobAreaSqFt || 0)
+      ? poishaToBdt(selectedJobSheet.avgUnitCostPoisha) * stockAreaToDeduct
       : 0;
   const estJobGrossMargin =
     jobTotalCharge - estSheetCost - Number(jobGasCostBdt || 0);
@@ -528,6 +600,20 @@ export function OperationsHubClient({ businessId }: { businessId: string }) {
           subtitle="Plain-language daily actions for shop-floor managers — materials stay in stock until sold, and machines stay in CAPEX payback."
           actions={
             <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setRawMatDefaultPreset(
+                    activeTab === 'FABRICATION' ? 'SHEET_4X8' : undefined,
+                  );
+                  setRawMatDrawerOpen(true);
+                }}
+              >
+                <Plus className="h-4 w-4" />
+                <span>Add Raw Material / Sheet</span>
+              </Button>
               <Button
                 type="button"
                 variant="outline"
@@ -662,7 +748,21 @@ export function OperationsHubClient({ businessId }: { businessId: string }) {
                 <>
                   <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                     <div className="space-y-1.5 sm:col-span-2">
-                      <Label>Material / Product SKU *</Label>
+                      <div className="flex items-center justify-between gap-2">
+                        <Label>Material / Product SKU *</Label>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            setRawMatDefaultPreset(undefined);
+                            setRawMatDrawerOpen(true);
+                          }}
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>+ Quick Add Material / Sheet</span>
+                        </Button>
+                      </div>
                       <AppSelect
                         value={matVariantId}
                         onValueChange={setMatVariantId}
@@ -671,6 +771,11 @@ export function OperationsHubClient({ businessId }: { businessId: string }) {
                           label: `${l.product.name} — ${l.variantName} (${formatStockQty(l.quantityAvailable, l.stockUnit, l.quantityScale, l.purchaseUnit, l.purchaseUnitMultiplier)})`,
                         }))}
                       />
+                      {levels.length === 0 && (
+                        <p className="text-xs text-amber-700 dark:text-amber-400">
+                          No materials yet — click &ldquo;+ Quick Add Material / Sheet&rdquo; above to add a sheet, pipe, rod, or packaging in 4 simple fields.
+                        </p>
+                      )}
                     </div>
                     <div className="space-y-1.5">
                       <Label>Paid From *</Label>
@@ -989,6 +1094,11 @@ export function OperationsHubClient({ businessId }: { businessId: string }) {
                 </div>
               </div>
 
+              <div className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                <strong>2 Ways to Run:</strong> BOM Recipe ON = auto-deducts sheet/pipe/rod per unit.{' '}
+                <strong>Zero-BOM Simple Mode:</strong> skip BOM recipes, leave finished product Cost at ৳0, log output daily, and count leftover raw materials once a month on the right (zero double-counting).
+              </div>
+
               <div className="space-y-1.5">
                 <Label>Finished Product Built Today *</Label>
                 <AppSelect
@@ -1168,7 +1278,21 @@ export function OperationsHubClient({ businessId }: { businessId: string }) {
                 {jobMatSource === 'OUR_STOCK' && (
                   <>
                     <div className="space-y-1.5 sm:col-span-2">
-                      <Label>Metal Sheet Grade (Stock deducted by Sq.Ft.)</Label>
+                      <div className="flex items-center justify-between gap-2">
+                        <Label>Metal Sheet Grade (Stock deducted by Sq.Ft.)</Label>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            setRawMatDefaultPreset('SHEET_4X8');
+                            setRawMatDrawerOpen(true);
+                          }}
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>+ Quick Add 4×8 Sheet</span>
+                        </Button>
+                      </div>
                       <AppSelect
                         value={jobSheetId}
                         onValueChange={setJobSheetId}
@@ -1178,26 +1302,185 @@ export function OperationsHubClient({ businessId }: { businessId: string }) {
                         }))}
                       />
                     </div>
+
+                    <div className="sm:col-span-2 rounded-xl border border-teal-200 bg-teal-50/40 p-3.5 space-y-3 dark:border-teal-900 dark:bg-teal-950/20">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 font-semibold text-foreground text-sm">
+                          <Ruler className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+                          <span>Sheet Size &amp; 1 Sq.Ft. Minimum Billing</span>
+                        </div>
+                        <div className="flex gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={jobSizeMode === 'DIMENSIONS' ? 'brand' : 'outline'}
+                            onClick={() => setJobSizeMode('DIMENSIONS')}
+                          >
+                            Length × Width
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={jobSizeMode === 'DIRECT_SQFT' ? 'brand' : 'outline'}
+                            onClick={() => setJobSizeMode('DIRECT_SQFT')}
+                          >
+                            Direct Sq.Ft.
+                          </Button>
+                        </div>
+                      </div>
+
+                      {jobSizeMode === 'DIMENSIONS' ? (
+                        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                          <div className="space-y-1">
+                            <Label className="text-xs">Length</Label>
+                            <Input
+                              type="number"
+                              step="0.01"
+                              min="0.01"
+                              value={jobLength}
+                              onChange={(e) => {
+                                setJobLength(e.target.value);
+                                setJobManualMatCharge(false);
+                              }}
+                              className="font-mono"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <Label className="text-xs">Width</Label>
+                            <Input
+                              type="number"
+                              step="0.01"
+                              min="0.01"
+                              value={jobWidth}
+                              onChange={(e) => {
+                                setJobWidth(e.target.value);
+                                setJobManualMatCharge(false);
+                              }}
+                              className="font-mono"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <Label className="text-xs">Unit</Label>
+                            <AppSelect
+                              value={jobDimUnit}
+                              onValueChange={(v) => {
+                                setJobDimUnit(v as DimensionUnit);
+                                setJobManualMatCharge(false);
+                              }}
+                              options={[
+                                { value: 'inch', label: 'Inches' },
+                                { value: 'ft', label: 'Feet' },
+                              ]}
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <Label className="text-xs">Qty (Pieces)</Label>
+                            <Input
+                              type="number"
+                              min="1"
+                              value={jobPieceQty}
+                              onChange={(e) => {
+                                setJobPieceQty(e.target.value);
+                                setJobManualMatCharge(false);
+                              }}
+                              className="font-mono"
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="space-y-1">
+                          <Label className="text-xs">Actual Sheet Area Used (Sq.Ft.) *</Label>
+                          <Input
+                            required
+                            type="number"
+                            step="0.01"
+                            min="0.01"
+                            value={jobAreaSqFt}
+                            onChange={(e) => {
+                              setJobAreaSqFt(e.target.value);
+                              setJobManualMatCharge(false);
+                            }}
+                            className="font-mono"
+                          />
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                        <div className="flex items-center gap-2">
+                          <Switch
+                            checked={jobMinOneSqFt}
+                            onCheckedChange={(v) => {
+                              setJobMinOneSqFt(Boolean(v));
+                              setJobManualMatCharge(false);
+                            }}
+                            aria-label="Enforce 1 sq.ft. minimum customer billing"
+                          />
+                          <span className="text-xs font-semibold text-foreground">
+                            1.00 sq.ft. Minimum Charge
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs text-muted-foreground">Deduct Stock:</span>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={jobStockDeductMode === 'ACTUAL' ? 'brand' : 'outline'}
+                            onClick={() => setJobStockDeductMode('ACTUAL')}
+                          >
+                            Actual ({actualAreaSqFt.toFixed(2)})
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={jobStockDeductMode === 'BILLABLE' ? 'brand' : 'outline'}
+                            onClick={() => setJobStockDeductMode('BILLABLE')}
+                          >
+                            Billed ({billableSqFt.toFixed(2)})
+                          </Button>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <Badge variant="secondary">
+                          Actual Cut: {actualAreaSqFt.toFixed(2)} sqft
+                        </Badge>
+                        <Badge variant="info">
+                          Billable Area: {billableSqFt.toFixed(2)} sqft
+                        </Badge>
+                        <Badge variant="warning">
+                          Stock Deducted: {stockAreaToDeduct.toFixed(2)} sqft
+                        </Badge>
+                      </div>
+                    </div>
+
                     <div className="space-y-1.5">
-                      <Label>Sheet Area Used (Sq.Ft.) *</Label>
+                      <Label>Sheet Rate per Sq.Ft. (৳)</Label>
                       <Input
-                        required
                         type="number"
                         step="0.01"
-                        min="0.01"
-                        value={jobAreaSqFt}
-                        onChange={(e) => setJobAreaSqFt(e.target.value)}
+                        min="0"
+                        value={jobRatePerSqFt}
+                        onChange={(e) => {
+                          setJobRatePerSqFt(e.target.value);
+                          setJobManualMatCharge(false);
+                        }}
+                        placeholder="e.g. 220"
+                        className="font-mono"
                       />
                     </div>
                     <div className="space-y-1.5">
-                      <Label>Sheet Material Charge to Customer (৳)</Label>
+                      <Label>Sheet Charge to Customer (৳)</Label>
                       <Input
                         required
                         type="number"
                         step="0.01"
                         min="0"
                         value={jobMatChargeBdt}
-                        onChange={(e) => setJobMatChargeBdt(e.target.value)}
+                        onChange={(e) => {
+                          setJobManualMatCharge(true);
+                          setJobMatChargeBdt(e.target.value);
+                        }}
+                        className="font-mono"
                       />
                     </div>
                   </>
@@ -1317,6 +1600,11 @@ export function OperationsHubClient({ businessId }: { businessId: string }) {
                           </Badge>
                         </div>
                         <p className="mt-1 font-semibold text-foreground">{j.title}</p>
+                        {j.specsJson?.dimensionsLabel && (
+                          <p className="text-xs text-muted-foreground">
+                            {j.specsJson.dimensionsLabel}
+                          </p>
+                        )}
                         <div className="mt-1 flex items-center justify-between text-muted-foreground">
                           <span>{j.customerName || 'Walk-in client'}</span>
                           <span className="font-bold text-foreground">
@@ -1506,6 +1794,22 @@ export function OperationsHubClient({ businessId }: { businessId: string }) {
           </div>
         )}
       </div>
+
+      <QuickRawMaterialSlideOver
+        businessId={businessId}
+        open={rawMatDrawerOpen}
+        onClose={() => setRawMatDrawerOpen(false)}
+        defaultPresetKey={rawMatDefaultPreset}
+        onCreated={async (created) => {
+          await loadAll();
+          if (created.variantId) {
+            setMatVariantId(created.variantId);
+            if (activeTab === 'FABRICATION') {
+              setJobSheetId(created.variantId);
+            }
+          }
+        }}
+      />
     </AppShell>
   );
 }

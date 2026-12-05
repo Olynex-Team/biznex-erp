@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  RAW_MATERIAL_PRESETS,
   calculateScaledCostPoisha,
+  computeBillableSqFt,
+  computePiecesPerSheet,
+  computeRectAreaSqFt,
   convertPurchasePacksToBaseQty,
   formatStockQty,
   fromStoredQty,
@@ -36,5 +40,26 @@ describe('uom fractional inventory helpers', () => {
       '317.50 sqft (9.92 sheets)',
     );
     expect(formatStockQty(45, 'pcs', 1)).toBe('45 pcs');
+  });
+
+  it('computes Khamari Agro 12x3 inch sheet area, pieces per 4x8 sheet, and Cutnex 1 sqft minimum', () => {
+    const niraniSqFt = computeRectAreaSqFt(12, 3, 'inch');
+    expect(niraniSqFt).toBe(0.25);
+    expect(computePiecesPerSheet(niraniSqFt, 32)).toBe(128);
+
+    const smallCutSqFt = computeRectAreaSqFt(6, 8, 'inch');
+    expect(smallCutSqFt).toBe(0.3333);
+    expect(computeBillableSqFt(smallCutSqFt, 1)).toBe(1);
+
+    const largeCutSqFt = computeRectAreaSqFt(2.5, 1.5, 'ft');
+    expect(largeCutSqFt).toBe(3.75);
+    expect(computeBillableSqFt(largeCutSqFt, 1)).toBe(3.75);
+
+    expect(computeRectAreaSqFt(0, 8, 'inch')).toBe(0);
+    expect(computeRectAreaSqFt(-5, 3, 'inch')).toBe(0);
+    expect(computeBillableSqFt(0, 1)).toBe(0);
+
+    const sheet4x8 = RAW_MATERIAL_PRESETS.find((p) => p.key === 'SHEET_4X8');
+    expect(sheet4x8?.purchaseUnitMultiplier).toBe(32);
   });
 });

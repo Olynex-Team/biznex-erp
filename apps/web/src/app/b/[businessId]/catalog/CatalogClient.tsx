@@ -46,6 +46,7 @@ import {
   exportToCsv,
 } from '@/components/ui';
 import { apiRequest } from '@/lib/api';
+import { QuickRawMaterialSlideOver } from '@/components/operations/QuickRawMaterialSlideOver';
 
 interface PackageTier {
   id: string;
@@ -225,6 +226,7 @@ export function CatalogClient({ businessId }: { businessId: string }) {
   const [importOpen, setImportOpen] = useState(false);
   const [importCsvText, setImportCsvText] = useState('');
   const [importing, setImporting] = useState(false);
+  const [rawMatDrawerOpen, setRawMatDrawerOpen] = useState(false);
 
   // Print barcode label modal
   const [labelTarget, setLabelTarget] = useState<{
@@ -808,6 +810,13 @@ export function CatalogClient({ businessId }: { businessId: string }) {
                 }
               >
                 <Download className="h-4 w-4" /> Export CSV
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setRawMatDrawerOpen(true)}
+              >
+                <Layers className="h-4 w-4" /> Add Raw Material / Sheet
               </Button>
               <Button type="button" variant="brand" onClick={openCreateDrawer}>
                 <PlusCircle className="h-4 w-4" /> Add Product / Matrix
@@ -2441,6 +2450,13 @@ export function CatalogClient({ businessId }: { businessId: string }) {
           </div>
         </Modal>
       )}
+
+      <QuickRawMaterialSlideOver
+        businessId={businessId}
+        open={rawMatDrawerOpen}
+        onClose={() => setRawMatDrawerOpen(false)}
+        onCreated={() => void load()}
+      />
     </AppShell>
   );
 }

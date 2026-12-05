@@ -1611,6 +1611,18 @@ export class ProductionService {
       }
 
       const totalCostPoisha = materialCostPoisha + gasConsumableCostPoisha;
+      const specsJson =
+        dto.dimensionsLabel ||
+        dto.billableAreaSqFt !== undefined ||
+        areaSqFt > 0
+          ? {
+              ...(dto.dimensionsLabel
+                ? { dimensionsLabel: dto.dimensionsLabel.trim() }
+                : {}),
+              actualAreaSqFt: areaSqFt,
+              billableAreaSqFt: dto.billableAreaSqFt ?? areaSqFt,
+            }
+          : undefined;
 
       const job = await tx.mtoJobTicket.create({
         data: {
@@ -1621,6 +1633,7 @@ export class ProductionService {
           title: dto.title.trim(),
           quantity: 1,
           status: targetStatus,
+          ...(specsJson ? { specsJson } : {}),
           materialSource: isOurStock ? 'OUR_STOCK' : 'CUSTOMER_SUPPLIED',
           sheetVariantId: sheetVariant?.id ?? null,
           areaSqFt: areaSqFt > 0 ? areaSqFt : null,

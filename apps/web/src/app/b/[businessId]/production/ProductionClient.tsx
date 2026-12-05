@@ -8,11 +8,18 @@ import {
   Layers,
   Play,
   Plus,
+  Ruler,
   Trash2,
   XCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { formatBdt, poishaToBdt } from '@biznex/shared';
+import {
+  computePiecesPerSheet,
+  computeRectAreaSqFt,
+  DimensionUnit,
+  formatBdt,
+  poishaToBdt,
+} from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
 import {
   AppSelect,
@@ -144,10 +151,13 @@ export function ProductionClient({ businessId }: { businessId: string }) {
   const [bomOutputVariantId, setBomOutputVariantId] = useState('');
   const [bomVersionCode, setBomVersionCode] = useState('v1.0');
   const [bomTitle, setBomTitle] = useState('');
-  const [bomBatchSize, setBomBatchSize] = useState(10);
-  const [bomLabourBdt, setBomLabourBdt] = useState(25);
-  const [bomOverheadBdt, setBomOverheadBdt] = useState(10);
+  const [bomBatchSize, setBomBatchSize] = useState(50);
+  const [bomLabourBdt, setBomLabourBdt] = useState(0);
+  const [bomOverheadBdt, setBomOverheadBdt] = useState(0);
   const [bomShelfLifeDays, setBomShelfLifeDays] = useState('');
+  const [calcLength, setCalcLength] = useState('12');
+  const [calcWidth, setCalcWidth] = useState('3');
+  const [calcUnit, setCalcUnit] = useState<DimensionUnit>('inch');
   const [bomComponents, setBomComponents] = useState<
     Array<{
       componentVariantId: string;
@@ -888,7 +898,101 @@ export function ProductionClient({ businessId }: { businessId: string }) {
                 onChange={(e) => setBomOverheadBdt(Number(e.target.value))}
               />
             </div>
+            <p className="text-xs text-muted-foreground sm:col-span-2">
+              Keep Labour &amp; Overhead at 0 if staff receive monthly salaries and rent/electricity is logged in Daily Bills (prevents double-counting).
+            </p>
           </div>
+
+          {(() => {
+            const perUnitSqFt = computeRectAreaSqFt(
+              Number(calcLength),
+              Number(calcWidth),
+              calcUnit,
+            );
+            const batchSqFt = Number((perUnitSqFt * Math.max(1, bomBatchSize)).toFixed(2));
+            const perSheetPcs = computePiecesPerSheet(perUnitSqFt, 32);
+            return (
+              <div className="rounded-xl border border-teal-200 bg-teal-50/40 p-3.5 space-y-2.5 dark:border-teal-900 dark:bg-teal-950/20">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-bold text-foreground">
+                    <Ruler className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+                    <span>Sheet Cut-Size Calculator (L × W → Sq.Ft.)</span>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={perUnitSqFt <= 0}
+                    onClick={() => {
+                      const targetIdx = Math.max(
+                        0,
+                        bomComponents.findIndex(
+                          (c) => c.unitLabel.trim().toLowerCase() === 'sqft',
+                        ),
+                      );
+                      setBomComponents((prev) =>
+                        prev.map((c, idx) =>
+                          idx === targetIdx
+                            ? {
+                                ...c,
+                                quantityPerBatch: batchSqFt,
+                                unitLabel: 'sqft',
+                              }
+                            : c,
+                        ),
+                      );
+                      toast.success(
+                        `Applied ${batchSqFt} sqft for ${bomBatchSize} units to row ${targetIdx + 1}`,
+                      );
+                    }}
+                  >
+                    Apply {batchSqFt} sqft to Sheet Row
+                  </Button>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <Label className="mb-1 block text-xs">Cut Length</Label>
+                    <Input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={calcLength}
+                      onChange={(e) => setCalcLength(e.target.value)}
+                      className="font-mono"
+                    />
+                  </div>
+                  <div>
+                    <Label className="mb-1 block text-xs">Cut Width</Label>
+                    <Input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={calcWidth}
+                      onChange={(e) => setCalcWidth(e.target.value)}
+                      className="font-mono"
+                    />
+                  </div>
+                  <div>
+                    <Label className="mb-1 block text-xs">Unit</Label>
+                    <AppSelect
+                      value={calcUnit}
+                      onValueChange={(v) => setCalcUnit(v as DimensionUnit)}
+                      options={[
+                        { value: 'inch', label: 'Inches (in)' },
+                        { value: 'ft', label: 'Feet (ft)' },
+                      ]}
+                    />
+                  </div>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  <strong>{calcLength || 0} × {calcWidth || 0} {calcUnit}</strong> ={' '}
+                  <strong>{perUnitSqFt} sqft / unit</strong> →{' '}
+                  <strong>{batchSqFt} sqft</strong> per {bomBatchSize}-unit batch
+                  {perSheetPcs > 0 ? ` (~${perSheetPcs} pcs per 4×8 sheet)` : ''}
+                </p>
+              </div>
+            );
+          })()}
 
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">

@@ -398,6 +398,17 @@ export class CreateFabricationJobDto {
   @Min(0)
   areaSqFt?: number;
 
+  @ApiPropertyOptional({ example: 2.5 })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  billableAreaSqFt?: number;
+
+  @ApiPropertyOptional({ example: '12x12 inch (x1) · 1.00 sqft billed' })
+  @IsOptional()
+  @IsString()
+  dimensionsLabel?: string;
+
   @ApiPropertyOptional({ example: 550 })
   @IsOptional()
   @IsNumber()
