@@ -1,15 +1,19 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import {
   Ban,
+  Building2,
   CheckCircle2,
   Download,
+  Megaphone,
   Paperclip,
   PlusCircle,
   Receipt,
   Search,
   Upload,
+  UserCheck,
   XCircle,
 } from 'lucide-react';
 import {
@@ -249,8 +253,8 @@ export function ExpensesClient({ businessId }: { businessId: string }) {
     <AppShell activeBusinessId={businessId}>
       <div className="space-y-6">
         <PageHeader
-          title="Operating Expenses & Rent Ledger"
-          subtitle="Track building rent, utilities, call center, internet, packaging & repairs with auto CoA double-entry"
+          title="Expenses, Bills, Ads & Staff Hub"
+          subtitle="Record building rent, electricity, repairs & daily costs — or jump to Facebook Ads, Staff Salaries & Machinery"
           actions={
             <>
               <Button
@@ -259,7 +263,14 @@ export function ExpensesClient({ businessId }: { businessId: string }) {
                 onClick={() =>
                   exportToCsv(
                     'business-expenses.csv',
-                    ['Date', 'Title', 'Vendor', 'Category', 'Account Code', 'Amount (BDT)'],
+                    [
+                      'Date',
+                      'Title',
+                      'Vendor',
+                      'Category',
+                      'Account Code',
+                      'Amount (BDT)',
+                    ],
                     filteredItems.map((ex) => [
                       new Date(ex.expenseDate).toLocaleDateString(),
                       ex.title,
@@ -273,12 +284,59 @@ export function ExpensesClient({ businessId }: { businessId: string }) {
               >
                 <Download className="h-4 w-4" /> CSV
               </Button>
-              <Button type="button" onClick={() => setDrawerOpen(true)}>
+              <Button type="button" variant="brand" onClick={() => setDrawerOpen(true)}>
                 <PlusCircle className="h-4 w-4" /> Record Expense
               </Button>
             </>
           }
         />
+
+        {/* Unified Expenses & Staff Switcher Bar */}
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-2.5 shadow-xs">
+          <Button type="button" size="sm" variant="brand">
+            <Receipt className="h-4 w-4" /> Bills, Rent &amp; Utilities
+          </Button>
+          <Button asChild size="sm" variant="outline">
+            <Link href={`/b/${businessId}/marketing`}>
+              <Megaphone className="h-4 w-4 text-amber-600 dark:text-amber-400" />{' '}
+              Facebook / Ad Spend
+            </Link>
+          </Button>
+          <Button asChild size="sm" variant="outline">
+            <Link href={`/b/${businessId}/workforce`}>
+              <UserCheck className="h-4 w-4 text-teal-600 dark:text-teal-400" /> Staff
+              &amp; Salaries
+            </Link>
+          </Button>
+          <Button asChild size="sm" variant="outline">
+            <Link href={`/b/${businessId}/accounting`}>
+              <Building2 className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />{' '}
+              Machinery (CAPEX)
+            </Link>
+          </Button>
+        </div>
+
+        {/* Unified Expenses & Staff Switcher Bar */}
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-2.5 shadow-xs">
+          <Button type="button" size="sm" variant="brand">
+            <Receipt className="h-4 w-4" /> Bills, Rent &amp; Utilities
+          </Button>
+          <Button asChild size="sm" variant="outline">
+            <Link href={`/b/${businessId}/marketing`}>
+              <Megaphone className="h-4 w-4 text-amber-600 dark:text-amber-400" /> Facebook / Ad Spend
+            </Link>
+          </Button>
+          <Button asChild size="sm" variant="outline">
+            <Link href={`/b/${businessId}/workforce`}>
+              <UserCheck className="h-4 w-4 text-teal-600 dark:text-teal-400" /> Staff &amp; Salaries
+            </Link>
+          </Button>
+          <Button asChild size="sm" variant="outline">
+            <Link href={`/b/${businessId}/accounting`}>
+              <Building2 className="h-4 w-4 text-indigo-600 dark:text-indigo-400" /> Machinery (CAPEX)
+            </Link>
+          </Button>
+        </div>
 
         <div className="grid gap-4 sm:grid-cols-3">
           <KpiCard
@@ -297,7 +355,9 @@ export function ExpensesClient({ businessId }: { businessId: string }) {
               Expense Breakdown by Category (BDT)
             </h3>
             {chartData.length === 0 ? (
-              <p className="py-8 text-center text-sm text-muted-foreground">No expenses logged yet.</p>
+              <p className="py-8 text-center text-sm text-muted-foreground">
+                No expenses logged yet.
+              </p>
             ) : (
               <div className="h-44 w-full">
                 <ResponsiveContainer width="100%" height="100%">
@@ -306,10 +366,17 @@ export function ExpensesClient({ businessId }: { businessId: string }) {
                     <XAxis dataKey="category" tick={{ fontSize: 12, fill: '#64748b' }} />
                     <YAxis tick={{ fontSize: 12, fill: '#64748b' }} />
                     <Tooltip
-                      formatter={(v: unknown) => `৳${Number(v || 0).toLocaleString('en-IN')}`}
+                      formatter={(v: unknown) =>
+                        `৳${Number(v || 0).toLocaleString('en-IN')}`
+                      }
                       contentStyle={{ fontSize: '13px', borderRadius: '10px' }}
                     />
-                    <Bar dataKey="amount" name="Spend (৳)" fill="#e11d48" radius={[4, 4, 0, 0]} />
+                    <Bar
+                      dataKey="amount"
+                      name="Spend (৳)"
+                      fill="#e11d48"
+                      radius={[4, 4, 0, 0]}
+                    />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -319,7 +386,7 @@ export function ExpensesClient({ businessId }: { businessId: string }) {
 
         <div className="rounded-xl border border-border bg-card p-5 shadow-xs">
           <div className="mb-4 flex flex-wrap items-center gap-3">
-            <div className="relative min-w-[220px] flex-1">
+            <div className="relative min-w-55 flex-1">
               <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
               <Input
                 value={search}
@@ -370,7 +437,9 @@ export function ExpensesClient({ businessId }: { businessId: string }) {
                         {new Date(ex.expenseDate).toLocaleDateString()}
                       </td>
                       <td className="py-3 pr-3">
-                        <p className={`font-bold text-foreground ${status === 'VOIDED' ? 'line-through' : ''}`}>
+                        <p
+                          className={`font-bold text-foreground ${status === 'VOIDED' ? 'line-through' : ''}`}
+                        >
                           {ex.title}
                         </p>
                         {ex.vendorName && (
@@ -407,11 +476,7 @@ export function ExpensesClient({ businessId }: { businessId: string }) {
                           </Badge>
                           {ex.attachmentUrl && (
                             <Button asChild variant="outline" size="xs">
-                              <a
-                                href={ex.attachmentUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                              >
+                              <a href={ex.attachmentUrl} target="_blank" rel="noreferrer">
                                 <Paperclip className="h-3 w-3" /> Receipt
                               </a>
                             </Button>
@@ -549,7 +614,8 @@ export function ExpensesClient({ businessId }: { businessId: string }) {
           />
           <div className="space-y-2 rounded-lg border border-border bg-muted/30 p-3">
             <Label className="flex items-center gap-1.5 text-xs font-semibold">
-              <Upload className="h-3.5 w-3.5" /> Receipt / Voucher Attachment (JPG, PNG, PDF)
+              <Upload className="h-3.5 w-3.5" /> Receipt / Voucher Attachment (JPG, PNG,
+              PDF)
             </Label>
             <Input
               type="file"
@@ -613,7 +679,11 @@ export function ExpensesClient({ businessId }: { businessId: string }) {
         open={Boolean(rejectTarget)}
         onClose={() => setRejectTarget(null)}
         title="Reject Expense Request"
-        subtitle={rejectTarget ? `${rejectTarget.title} (${formatBdt(rejectTarget.amountPoisha)})` : ''}
+        subtitle={
+          rejectTarget
+            ? `${rejectTarget.title} (${formatBdt(rejectTarget.amountPoisha)})`
+            : ''
+        }
         size="sm"
       >
         <form onSubmit={handleRejectSubmit} className="space-y-3 text-sm">

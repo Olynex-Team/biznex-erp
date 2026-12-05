@@ -19,6 +19,7 @@ import { PermissionsGuard } from '../../common/auth/permissions.guard';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { LedgerService } from './ledger.service';
 import {
+  CashBoxActionDto,
   CreateAccountDto,
   CreateBankReconciliationDto,
   PostJournalEntryDto,
@@ -94,6 +95,20 @@ export class LedgerController {
     @Body() dto: PostJournalEntryDto,
   ) {
     return this.ledgerService.postFromDto(user, businessId, dto);
+  }
+
+  @Post('cash-box')
+  @RequirePermissions('accounting:post')
+  @ApiOperation({
+    summary:
+      'Simple BD Cash Box: Owner Capital Deposit, Owner Withdrawal, or Cash↔Bank↔MFS Transfer (auto-posts balanced journal without Debit/Credit jargon)',
+  })
+  recordCashBox(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Body() dto: CashBoxActionDto,
+  ) {
+    return this.ledgerService.recordCashBoxAction(user, businessId, dto);
   }
 
   @Post('entries/:entryId/reverse')

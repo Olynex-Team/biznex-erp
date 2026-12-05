@@ -6,10 +6,12 @@ import {
   IsBoolean,
   IsDateString,
   IsEnum,
+  IsIn,
   IsNumber,
   IsOptional,
   IsString,
   Matches,
+  Min,
   ValidateNested,
 } from 'class-validator';
 import { AccountType } from '@biznex/database';
@@ -134,4 +136,40 @@ export class CreateBankReconciliationDto {
   @IsOptional()
   @IsString()
   note?: string;
+}
+
+export class CashBoxActionDto {
+  @ApiProperty({ enum: ['OWNER_DEPOSIT', 'OWNER_WITHDRAWAL', 'TRANSFER'] })
+  @IsIn(['OWNER_DEPOSIT', 'OWNER_WITHDRAWAL', 'TRANSFER'])
+  action: 'OWNER_DEPOSIT' | 'OWNER_WITHDRAWAL' | 'TRANSFER';
+
+  @ApiProperty({ example: 100000, description: 'Amount in BDT' })
+  @IsNumber()
+  @Min(0.01)
+  amountBdt: number;
+
+  @ApiPropertyOptional({ example: '1000', description: 'Target account for deposit/withdrawal: 1000 Cash | 1010 Bank | 1020 bKash/MFS' })
+  @IsOptional()
+  @IsString()
+  accountCode?: string;
+
+  @ApiPropertyOptional({ example: '1000', description: 'Source account for TRANSFER' })
+  @IsOptional()
+  @IsString()
+  fromAccountCode?: string;
+
+  @ApiPropertyOptional({ example: '1010', description: 'Destination account for TRANSFER' })
+  @IsOptional()
+  @IsString()
+  toAccountCode?: string;
+
+  @ApiPropertyOptional({ example: 'Starting cash balance for factory' })
+  @IsOptional()
+  @IsString()
+  note?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsDateString()
+  entryDate?: string;
 }

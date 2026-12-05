@@ -3,6 +3,7 @@ import { Type } from 'class-transformer';
 import {
   ArrayMinSize,
   IsArray,
+  IsBoolean,
   IsEnum,
   IsInt,
   IsNumber,
@@ -300,4 +301,82 @@ export class CreatePurchaseReturnDto {
   @ValidateNested({ each: true })
   @Type(() => PurchaseReturnItemInputDto)
   items: PurchaseReturnItemInputDto[];
+}
+
+export class QuickPurchaseItemDto {
+  @ApiProperty()
+  @IsString()
+  variantId: string;
+
+  @ApiProperty({ example: 10, description: 'Quantity bought (in base units or packs when buyInPacks=true)' })
+  @IsNumber()
+  @Min(0.01)
+  quantity: number;
+
+  @ApiPropertyOptional({ default: false, description: 'Multiply quantity by variant purchaseUnitMultiplier (e.g. 4x8 sheets -> 32 sqft)' })
+  @IsOptional()
+  @IsBoolean()
+  buyInPacks?: boolean;
+
+  @ApiPropertyOptional({ example: 60000, description: 'Lump-sum BDT bill for this line (preferred for BD owners)' })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  lineTotalBdt?: number;
+
+  @ApiPropertyOptional({ example: 100, description: 'Per-unit BDT cost (used if lineTotalBdt is omitted)' })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  unitCostBdt?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  expiresAt?: string;
+}
+
+export class QuickPurchaseDto {
+  @ApiPropertyOptional({ description: 'Existing supplier UUID (optional if supplierName is given)' })
+  @IsOptional()
+  @IsString()
+  supplierId?: string;
+
+  @ApiPropertyOptional({ example: 'Bogura Steel Traders', description: 'Inline supplier name (auto-creates if new)' })
+  @IsOptional()
+  @IsString()
+  supplierName?: string;
+
+  @ApiPropertyOptional({ example: '01711000111' })
+  @IsOptional()
+  @IsString()
+  supplierPhone?: string;
+
+  @ApiPropertyOptional({ example: 40000, default: 0, description: 'Amount paid right now in BDT (remainder stays Supplier Baki / Due)' })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  paidNowBdt?: number;
+
+  @ApiPropertyOptional({ example: '1000', default: '1000', description: '1000 Cash | 1010 Bank | 1020 bKash/MFS' })
+  @IsOptional()
+  @IsString()
+  paymentAccountCode?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  purchaseDate?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  note?: string;
+
+  @ApiProperty({ type: [QuickPurchaseItemDto] })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ValidateNested({ each: true })
+  @Type(() => QuickPurchaseItemDto)
+  items: QuickPurchaseItemDto[];
 }

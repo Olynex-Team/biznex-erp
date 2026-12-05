@@ -20,6 +20,7 @@ import {
   CreatePurchaseOrderDto,
   CreatePurchaseReturnDto,
   CreateSupplierDto,
+  QuickPurchaseDto,
   ReceiveGrnDto,
   RecordSupplierPaymentDto,
   RejectPurchaseOrderDto,
@@ -94,6 +95,20 @@ export class ProcurementController {
     @Body() dto: CreatePurchaseOrderDto,
   ) {
     return this.procurementService.createPurchaseOrder(user, businessId, dto);
+  }
+
+  @Post('quick-purchase')
+  @RequirePermissions('procurement:manage')
+  @ApiOperation({
+    summary:
+      'Simple BD 1-Screen Purchase: resolves/creates supplier, receives stock into auto GL bucket, logs partial/full payment & tracks remaining Due (Baki) atomically',
+  })
+  quickPurchase(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Body() dto: QuickPurchaseDto,
+  ) {
+    return this.procurementService.quickPurchase(user, businessId, dto);
   }
 
   @Post('purchase-orders/:poId/receive')

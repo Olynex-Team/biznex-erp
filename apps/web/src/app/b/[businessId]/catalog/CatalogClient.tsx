@@ -1456,6 +1456,72 @@ export function CatalogClient({ businessId }: { businessId: string }) {
         width="2xl"
       >
         <form onSubmit={handleSaveProduct} className="space-y-4 text-sm">
+          {!editingProduct && (
+            <div className="space-y-1.5">
+              <Label className="block text-xs font-bold uppercase tracking-wide text-muted-foreground">
+                Quick Pick — What kind of item is this?
+              </Label>
+              <div className="grid gap-2 sm:grid-cols-3">
+                <Button
+                  type="button"
+                  variant={
+                    itemType === 'FINISHED_GOOD' || itemType === 'TRADING_GOOD'
+                      ? 'brand'
+                      : 'outline'
+                  }
+                  onClick={() => {
+                    setItemType('FINISHED_GOOD');
+                    setSourcingMode('PURCHASED');
+                    setIsSellableInPos(true);
+                    setIsSellableOnline(true);
+                  }}
+                  className="h-auto flex-col items-start gap-0.5 py-2.5 text-left"
+                >
+                  <span className="text-xs font-bold">Product I Sell</span>
+                  <span className="text-[11px] font-normal opacity-80">
+                    Shows in Online &amp; POS
+                  </span>
+                </Button>
+                <Button
+                  type="button"
+                  variant={itemType === 'RAW_MATERIAL' ? 'brand' : 'outline'}
+                  onClick={() => {
+                    setItemType('RAW_MATERIAL');
+                    setSourcingMode('PURCHASED');
+                    setIsSellableInPos(false);
+                    setIsSellableOnline(false);
+                  }}
+                  className="h-auto flex-col items-start gap-0.5 py-2.5 text-left"
+                >
+                  <span className="text-xs font-bold">Raw Material / Sheet</span>
+                  <span className="text-[11px] font-normal opacity-80">
+                    MS Sheet, Pipe, Rod (Factory)
+                  </span>
+                </Button>
+                <Button
+                  type="button"
+                  variant={
+                    itemType === 'PACKAGING_MATERIAL' || itemType === 'CONSUMABLE'
+                      ? 'brand'
+                      : 'outline'
+                  }
+                  onClick={() => {
+                    setItemType('PACKAGING_MATERIAL');
+                    setSourcingMode('PURCHASED');
+                    setIsSellableInPos(false);
+                    setIsSellableOnline(false);
+                  }}
+                  className="h-auto flex-col items-start gap-0.5 py-2.5 text-left"
+                >
+                  <span className="text-xs font-bold">Packaging / Gas</span>
+                  <span className="text-[11px] font-normal opacity-80">
+                    Bags, Rope, Laser Gas
+                  </span>
+                </Button>
+              </div>
+            </div>
+          )}
+
           <div>
             <Label className="mb-1.5 block">Product Name *</Label>
             <Input

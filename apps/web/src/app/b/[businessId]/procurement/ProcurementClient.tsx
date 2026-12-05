@@ -17,6 +17,7 @@ import {
   Upload,
   Wallet,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { formatBdt, poishaToBdt } from '@biznex/shared';
@@ -31,6 +32,7 @@ import {
   PageHeader,
   SlideOver,
   StatusBadge,
+  Switch,
   Tabs,
   TabsList,
   TabsTrigger,
@@ -130,6 +132,9 @@ interface VariantOption {
   sku: string;
   productName: string;
   variantName: string;
+  stockUnit?: string;
+  purchaseUnit?: string | null;
+  purchaseUnitMultiplier?: number;
 }
 
 export function ProcurementClient({ businessId }: { businessId: string }) {
@@ -190,15 +195,37 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
     Record<string, { passed: number; rejected: number; expiresAt: string }>
   >({});
 
+  // UX-2: 1-Screen Simple BD Quick Purchase drawer
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [qpSupplierMode, setQpSupplierMode] = useState<string>('__NEW__');
+  const [qpNewSupName, setQpNewSupName] = useState('');
+  const [qpNewSupPhone, setQpNewSupPhone] = useState('');
+  const [qpPaidNowBdt, setQpPaidNowBdt] = useState('');
+  const [qpPayAcct, setQpPayAcct] = useState('1000');
+  const [qpNote, setQpNote] = useState('');
+  const [qpItems, setQpItems] = useState<
+    Array<{ variantId: string; quantity: string; buyInPacks: boolean; lineTotalBdt: string }>
+  >([{ variantId: '', quantity: '10', buyInPacks: false, lineTotalBdt: '' }]);
+
   async function load() {
     try {
       const [s, p, h, products, rets] = await Promise.all([
         apiRequest<SupplierRow[]>(`/businesses/${businessId}/procurement/suppliers`),
         apiRequest<PoRow[]>(`/businesses/${businessId}/procurement/purchase-orders`),
         apiRequest<PriceHistoryRow[]>(`/businesses/${businessId}/procurement/price-history`),
-        apiRequest<Array<{ name: string; variants: Array<{ id: string; sku: string; variantName: string }> }>>(
-          `/businesses/${businessId}/catalog/products`,
-        ),
+        apiRequest<
+          Array<{
+            name: string;
+            variants: Array<{
+              id: string;
+              sku: string;
+              variantName: string;
+              stockUnit?: string;
+              purchaseUnit?: string | null;
+              purchaseUnitMultiplier?: number;
+            }>;
+          }>
+        >(`/businesses/${businessId}/catalog/products`),
         apiRequest<PurchaseReturnRow[]>(`/businesses/${businessId}/procurement/returns`).catch(
           () => [],
         ),
@@ -210,11 +237,22 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
       const flat: VariantOption[] = [];
       for (const prod of products) {
         for (const v of prod.variants) {
-          flat.push({ id: v.id, sku: v.sku, productName: prod.name, variantName: v.variantName });
+          flat.push({
+            id: v.id,
+            sku: v.sku,
+            productName: prod.name,
+            variantName: v.variantName,
+            stockUnit: v.stockUnit,
+            purchaseUnit: v.purchaseUnit,
+            purchaseUnitMultiplier: v.purchaseUnitMultiplier,
+          });
         }
       }
       setVariants(flat);
       if (!poSupplierId && s[0]) setPoSupplierId(s[0].id);
+      if (qpSupplierMode === '__NEW__' && s[0] && !qpNewSupName) {
+        setQpSupplierMode(s[0].id);
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to load procurement data');
     }
@@ -229,8 +267,12 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
     const reorderVariantId = urlSearchParams.get('reorderVariantId');
     const qtyParam = urlSearchParams.get('qty');
     const newPoParam = urlSearchParams.get('newPo');
+    const quickParam = urlSearchParams.get('quick');
 
-    if (reorderVariantId) {
+    if (quickParam === '1') {
+      appliedQueryRef.current = true;
+      setQuickOpen(true);
+    } else if (reorderVariantId) {
       appliedQueryRef.current = true;
       setTab('POS');
       setPoItems([
@@ -508,14 +550,102 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
     }
   }
 
+  const qpGrandTotalBdt = qpItems.reduce(
+    (sum, r) => sum + Math.max(0, Number(r.lineTotalBdt || 0)),
+    0,
+  );
+  const qpPaidNum = Math.max(0, Number(qpPaidNowBdt || 0));
+  const qpDueBdt = Math.max(0, qpGrandTotalBdt - qpPaidNum);
+
+  async function handleQuickPurchase(e: React.FormEvent) {
+    e.preventDefault();
+    const validItems = qpItems.filter((i) => i.variantId && Number(i.quantity) > 0);
+    if (validItems.length === 0) {
+      toast.error('Select at least one product or raw material to purchase.');
+      return;
+    }
+    if (qpPaidNum > qpGrandTotalBdt) {
+      toast.error('Paid Now cannot exceed the Total Purchase Bill.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await apiRequest<{
+        po: { poNumber: string };
+        supplierName: string;
+        remainingDuePoisha: string;
+      }>(`/businesses/${businessId}/procurement/quick-purchase`, {
+        method: 'POST',
+        body: {
+          ...(qpSupplierMode !== '__NEW__'
+            ? { supplierId: qpSupplierMode }
+            : {
+                supplierName: qpNewSupName.trim() || 'Walk-in / Cash Supplier',
+                supplierPhone: qpNewSupPhone.trim() || undefined,
+              }),
+          paidNowBdt: qpPaidNum,
+          paymentAccountCode: qpPayAcct,
+          note: qpNote.trim() || undefined,
+          items: validItems.map((i) => ({
+            variantId: i.variantId,
+            quantity: Number(i.quantity),
+            buyInPacks: i.buyInPacks,
+            lineTotalBdt: Number(i.lineTotalBdt || 0),
+          })),
+        },
+      });
+      toast.success(
+        `Purchase ${res.po.poNumber} saved! Stock received & Due (বাকি): ${formatBdt(res.remainingDuePoisha)}`,
+      );
+      setQuickOpen(false);
+      setQpNewSupName('');
+      setQpNewSupPhone('');
+      setQpPaidNowBdt('');
+      setQpNote('');
+      setQpItems([{ variantId: '', quantity: '10', buyInPacks: false, lineTotalBdt: '' }]);
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Quick purchase failed');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   return (
     <AppShell activeBusinessId={businessId}>
       <div className="space-y-6">
         <PageHeader
-          title="Procurement, Suppliers, GRN & Import Landed Costing"
-          subtitle="Local BDT & Import (CNY/USD) Purchase Orders · Freight/Customs allocation · QC Receiving · Supplier Ledger"
+          title="Buy (Purchase), Suppliers & Stock Receiving"
+          subtitle="1-Step Quick Purchase with Paid/Due (বাকি) tracking · Full Import PO, Landed Costing & Supplier Ledger"
           actions={
             <>
+              <Button
+                type="button"
+                variant="brand"
+                size="sm"
+                onClick={() => setQuickOpen(true)}
+              >
+                <Zap className="h-3.5 w-3.5" />
+                <span>Quick Purchase (1-Step)</span>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setPoDrawerOpen(true)}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Import / Formal PO</span>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setSupplierDrawerOpen(true)}
+              >
+                <PlusCircle className="h-3.5 w-3.5" />
+                <span>Add Supplier</span>
+              </Button>
               <Button
                 type="button"
                 variant="outline"
@@ -538,24 +668,6 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
               >
                 <Download className="h-3.5 w-3.5" />
                 <span>CSV</span>
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setSupplierDrawerOpen(true)}
-              >
-                <PlusCircle className="h-3.5 w-3.5" />
-                <span>Add Supplier</span>
-              </Button>
-              <Button
-                type="button"
-                variant="brand"
-                size="sm"
-                onClick={() => setPoDrawerOpen(true)}
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>New PO</span>
               </Button>
               <Tabs
                 value={tab}
@@ -1494,6 +1606,274 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
           </div>
         </form>
       </Modal>
+
+      {/* UX-2: 1-Screen Simple BD Quick Purchase SlideOver */}
+      <SlideOver
+        open={quickOpen}
+        onClose={() => setQuickOpen(false)}
+        title="Quick Purchase — Buy & Track Due (ক্রয় ও বাকি)"
+        subtitle="1-step purchase: adds stock to warehouse, logs Paid Now, and automatically tracks remaining Supplier Due (বাকি)."
+        width="xl"
+      >
+        <form onSubmit={handleQuickPurchase} className="space-y-4 text-sm">
+          <div className="rounded-xl border border-border bg-muted/30 p-3.5 space-y-3">
+            <Label className="block font-bold">1. Who did you buy from? (Supplier / মহাজন)</Label>
+            <AppSelect
+              value={qpSupplierMode}
+              onValueChange={setQpSupplierMode}
+              options={[
+                { value: '__NEW__', label: '+ New / Walk-in Supplier (Type Name)' },
+                ...suppliers.map((s) => ({
+                  value: s.id,
+                  label: `${s.name}${s.phone ? ` (${s.phone})` : ''}`,
+                })),
+              ]}
+            />
+            {qpSupplierMode === '__NEW__' && (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Input
+                  placeholder="Supplier Name (e.g. Bogura Steel House)"
+                  value={qpNewSupName}
+                  onChange={(e) => setQpNewSupName(e.target.value)}
+                />
+                <Input
+                  placeholder="Phone (Optional, e.g. 017XXXXXXXX)"
+                  value={qpNewSupPhone}
+                  onChange={(e) => setQpNewSupPhone(e.target.value)}
+                  className="font-mono"
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <Label className="font-bold">2. What did you buy? (Items &amp; Total Bill)</Label>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={() =>
+                  setQpItems((prev) => [
+                    ...prev,
+                    { variantId: '', quantity: '1', buyInPacks: false, lineTotalBdt: '' },
+                  ])
+                }
+              >
+                <Plus className="h-3.5 w-3.5" /> Add Row
+              </Button>
+            </div>
+
+            {qpItems.map((row, idx) => {
+              const selectedVar = variants.find((v) => v.id === row.variantId);
+              const hasPacks = (selectedVar?.purchaseUnitMultiplier ?? 1) > 1;
+              const mult = row.buyInPacks && hasPacks ? (selectedVar?.purchaseUnitMultiplier ?? 1) : 1;
+              const totalBase = Math.max(1, Math.round(Number(row.quantity || 0) * mult));
+              const perUnitPreview =
+                Number(row.lineTotalBdt || 0) > 0 && totalBase > 0
+                  ? (Number(row.lineTotalBdt) / totalBase).toFixed(2)
+                  : null;
+
+              return (
+                <div
+                  key={idx}
+                  className="space-y-2 rounded-xl border border-border bg-card p-3"
+                >
+                  <div className="grid gap-2 sm:grid-cols-12">
+                    <div className="sm:col-span-6">
+                      <Label className="mb-1 block text-xs">Product / Raw Material *</Label>
+                      <AppSelect
+                        value={row.variantId}
+                        onValueChange={(v) => {
+                          const found = variants.find((x) => x.id === v);
+                          setQpItems((prev) =>
+                            prev.map((r, i) =>
+                              i === idx
+                                ? {
+                                    ...r,
+                                    variantId: v,
+                                    buyInPacks: (found?.purchaseUnitMultiplier ?? 1) > 1,
+                                  }
+                                : r,
+                            ),
+                          );
+                        }}
+                        placeholder="Select item..."
+                        options={variants.map((v) => ({
+                          value: v.id,
+                          label: `${v.productName} (${v.sku})${v.stockUnit ? ` [${v.stockUnit}]` : ''}`,
+                        }))}
+                      />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <Label className="mb-1 block text-xs">
+                        Qty ({row.buyInPacks && selectedVar?.purchaseUnit ? selectedVar.purchaseUnit : selectedVar?.stockUnit || 'pcs'}) *
+                      </Label>
+                      <Input
+                        type="number"
+                        step="0.01"
+                        min={0.01}
+                        required
+                        value={row.quantity}
+                        onChange={(e) =>
+                          setQpItems((prev) =>
+                            prev.map((r, i) =>
+                              i === idx ? { ...r, quantity: e.target.value } : r,
+                            ),
+                          )
+                        }
+                        className="font-mono"
+                      />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <Label className="mb-1 block text-xs">Total Bill (৳) *</Label>
+                      <Input
+                        type="number"
+                        step="0.01"
+                        min={0}
+                        required
+                        placeholder="e.g. 60000"
+                        value={row.lineTotalBdt}
+                        onChange={(e) =>
+                          setQpItems((prev) =>
+                            prev.map((r, i) =>
+                              i === idx ? { ...r, lineTotalBdt: e.target.value } : r,
+                            ),
+                          )
+                        }
+                        className="font-mono font-bold"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                    <div className="flex items-center gap-3">
+                      {hasPacks && (
+                        <div className="flex items-center gap-1.5">
+                          <Switch
+                            checked={row.buyInPacks}
+                            onCheckedChange={(v) =>
+                              setQpItems((prev) =>
+                                prev.map((r, i) =>
+                                  i === idx ? { ...r, buyInPacks: Boolean(v) } : r,
+                                ),
+                              )
+                            }
+                          />
+                          <span>
+                            Buy in {selectedVar?.purchaseUnit || 'packs'} (×
+                            {selectedVar?.purchaseUnitMultiplier} {selectedVar?.stockUnit})
+                          </span>
+                        </div>
+                      )}
+                      {perUnitPreview && (
+                        <span className="font-mono text-teal-700 dark:text-teal-400">
+                          = {totalBase} {selectedVar?.stockUnit || 'pcs'} @ ৳{perUnitPreview}/
+                          {selectedVar?.stockUnit || 'unit'}
+                        </span>
+                      )}
+                    </div>
+                    {qpItems.length > 1 && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        onClick={() =>
+                          setQpItems((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="text-rose-600"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" /> Remove
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="rounded-xl border border-teal-200 bg-teal-50/50 p-4 dark:border-teal-900 dark:bg-teal-950/25 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-foreground">3. Payment &amp; Due (নগদ / বাকি)</span>
+              <span className="font-mono text-lg font-extrabold text-foreground">
+                Bill: ৳{qpGrandTotalBdt.toLocaleString()}
+              </span>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <Label className="mb-1 block text-xs">Paid Right Now (৳)</Label>
+                <Input
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  max={qpGrandTotalBdt || undefined}
+                  placeholder="0 for full Baki / Due"
+                  value={qpPaidNowBdt}
+                  onChange={(e) => setQpPaidNowBdt(e.target.value)}
+                  className="font-mono font-bold"
+                />
+                <div className="mt-1.5 flex gap-1.5">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => setQpPaidNowBdt(String(qpGrandTotalBdt))}
+                  >
+                    Full Paid
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => setQpPaidNowBdt(String(Math.round(qpGrandTotalBdt / 2)))}
+                  >
+                    Half
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => setQpPaidNowBdt('0')}
+                  >
+                    Full Due (বাকি)
+                  </Button>
+                </div>
+              </div>
+              <div>
+                <Label className="mb-1 block text-xs">Paid From</Label>
+                <AppSelect
+                  value={qpPayAcct}
+                  onValueChange={setQpPayAcct}
+                  options={[
+                    { value: '1000', label: 'Cash in Hand (ক্যাশ)' },
+                    { value: '1010', label: 'Bank Account (ব্যাংক)' },
+                    { value: '1020', label: 'bKash / Nagad / MFS' },
+                  ]}
+                />
+                <div className="mt-2 flex items-center justify-between rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs">
+                  <span className="text-muted-foreground">Remaining Due (বাকি):</span>
+                  <strong className="font-mono text-amber-700 dark:text-amber-400">
+                    ৳{qpDueBdt.toLocaleString()}
+                  </strong>
+                </div>
+              </div>
+            </div>
+            <Input
+              placeholder="Optional note / memo bill number..."
+              value={qpNote}
+              onChange={(e) => setQpNote(e.target.value)}
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setQuickOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="brand" disabled={submitting}>
+              {submitting ? 'Saving Purchase...' : 'Save Purchase & Add Stock'}
+            </Button>
+          </div>
+        </form>
+      </SlideOver>
     </AppShell>
   );
 }

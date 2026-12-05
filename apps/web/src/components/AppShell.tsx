@@ -44,6 +44,9 @@ import {
   Keyboard,
   MessageSquare,
   Tag,
+  Sparkles,
+  BarChart3,
+  ShoppingBag,
 } from 'lucide-react';
 import type { BusinessFeatureFlags } from '@biznex/shared';
 import { apiRequest, clearStoredTokens, getStoredTokens } from '@/lib/api';
@@ -99,6 +102,7 @@ interface AppShellProps {
 }
 
 const SIDEBAR_COLLAPSED_KEY = 'biznex_sidebar_collapsed';
+const UI_MODE_KEY = 'biznex_ui_mode';
 
 export function AppShell({ activeBusinessId, children }: AppShellProps) {
   const router = useRouter();
@@ -111,6 +115,7 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
   const [loading, setLoading] = useState(true);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+  const [uiMode, setUiMode] = useState<'SIMPLE' | 'PRO'>('SIMPLE');
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
@@ -118,10 +123,26 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
     setMounted(true);
     try {
       setCollapsed(window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1');
+      const savedMode = window.localStorage.getItem(UI_MODE_KEY);
+      if (savedMode === 'PRO' || savedMode === 'SIMPLE') {
+        setUiMode(savedMode);
+      }
     } catch {
       // ignore
     }
   }, []);
+
+  function toggleUiMode() {
+    setUiMode((prev) => {
+      const next = prev === 'SIMPLE' ? 'PRO' : 'SIMPLE';
+      try {
+        window.localStorage.setItem(UI_MODE_KEY, next);
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -191,8 +212,19 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
       : undefined;
   const flags = activeBusiness?.featureFlags;
 
-  const motherLinks = useMemo(
-    () => [
+  const motherLinks = useMemo(() => {
+    if (uiMode === 'SIMPLE') {
+      const isBn = locale === 'bn';
+      return [
+        { href: '/mother', label: isBn ? 'সব ব্যবসার ড্যাশবোর্ড' : 'All Businesses', icon: LayoutDashboard },
+        { href: '/mother/orders', label: isBn ? 'সব অনলাইন অর্ডার' : 'All Orders', icon: ShoppingCart },
+        { href: '/mother/businesses/new', label: isBn ? 'নতুন ব্যবসা খুলুন' : 'Add New Business', icon: PlusCircle },
+        { href: '/mother/hq-expenses', label: isBn ? 'হেড অফিস খরচ' : 'Head Office Expenses', icon: Receipt },
+        { href: '/mother/users', label: isBn ? 'কর্মী ও পারমিশন' : 'Team & Staff', icon: Users },
+        { href: '/mother/billing', label: isBn ? 'প্ল্যান ও সিকিউরিটি' : 'Plan & Security', icon: CreditCard },
+      ];
+    }
+    return [
       { href: '/mother', label: t.nav.motherDashboard, icon: LayoutDashboard },
       { href: '/mother/orders', label: t.nav.unifiedOrders, icon: ShoppingCart },
       { href: '/mother/customers', label: t.nav.motherCustomers, icon: Users },
@@ -202,18 +234,60 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
       { href: '/mother/fraud', label: t.nav.masterFraud, icon: ShieldAlert },
       { href: '/mother/users', label: t.nav.userManagement, icon: Users },
       { href: '/mother/simulator', label: t.nav.profitSimulator, icon: Calculator },
-    ],
-    [t],
-  );
+    ];
+  }, [t, uiMode, locale]);
 
   const businessNavGroups = useMemo(() => {
     if (!activeBusiness) return [];
     const id = activeBusiness.id;
+    const isBn = locale === 'bn';
+
+    if (uiMode === 'SIMPLE') {
+      const isCutnexStyle = Boolean(flags?.mtoJobs && !flags?.manufacturing);
+      const isFactoryStyle = Boolean(flags?.manufacturing);
+
+      if (isCutnexStyle) {
+        return [
+          {
+            title: isBn ? 'দৈনিক কাজ (সহজ মোড)' : 'Daily Business (Simple)',
+            items: [
+              { href: `/b/${id}`, label: isBn ? 'ড্যাশবোর্ড' : 'Dashboard', icon: LayoutDashboard, enabled: true },
+              { href: `/b/${id}/operations`, label: isBn ? 'লেজার জব ও বিক্রি' : 'Laser Jobs & Sell', icon: Wrench, enabled: true },
+              { href: `/b/${id}/mto`, label: isBn ? 'জব বোর্ড ও রেমনেন্ট' : 'Job Board & Remnants', icon: ClipboardList, enabled: true },
+              { href: `/b/${id}/procurement`, label: isBn ? 'ক্রয় ও বাকি (Buy)' : 'Buy & Due (বাকি)', icon: ShoppingBag, enabled: true },
+              { href: `/b/${id}/catalog`, label: isBn ? 'সিট, গ্যাস ও স্টক' : 'Sheets & Stock', icon: Boxes, enabled: true },
+              { href: `/b/${id}/expenses`, label: isBn ? 'খরচ, কর্মী ও মেশিন' : 'Expenses & Staff', icon: Receipt, enabled: true },
+              { href: `/b/${id}/reports`, label: isBn ? 'রিপোর্ট ও ক্যাশ বক্স' : 'Reports & Cash Box', icon: BarChart3, enabled: true },
+              { href: `/b/${id}?tab=settings`, label: isBn ? 'সেটিংস ও ওয়েবসাইট' : 'Settings & Website', icon: Sliders, enabled: true },
+            ],
+          },
+        ];
+      }
+
+      return [
+        {
+          title: isBn ? 'দৈনিক কাজ (সহজ মোড)' : 'Daily Business (Simple)',
+          items: [
+            { href: `/b/${id}`, label: isBn ? 'ড্যাশবোর্ড' : 'Dashboard', icon: LayoutDashboard, enabled: true },
+            { href: `/b/${id}/orders`, label: isBn ? 'অনলাইন অর্ডার' : 'Online Orders', icon: ShoppingCart, enabled: true },
+            { href: `/b/${id}/pos`, label: isBn ? 'কাউন্টার বিক্রি (POS)' : 'Counter Sale (POS)', icon: Store, enabled: Boolean(flags?.offlinePos) },
+            { href: `/b/${id}/procurement`, label: isBn ? 'ক্রয় ও বাকি (Buy)' : 'Buy & Due (বাকি)', icon: ShoppingBag, enabled: true },
+            { href: `/b/${id}/catalog`, label: isBn ? 'পণ্য ও স্টক' : 'Products & Stock', icon: Boxes, enabled: true },
+            { href: `/b/${id}/operations`, label: isBn ? 'ফ্যাক্টরি উৎপাদন' : 'Factory (Make)', icon: Factory, enabled: isFactoryStyle },
+            { href: `/b/${id}/expenses`, label: isBn ? 'খরচ, অ্যাড ও কর্মী' : 'Expenses & Staff', icon: Receipt, enabled: true },
+            { href: `/b/${id}/reports`, label: isBn ? 'রিপোর্ট ও ক্যাশ বক্স' : 'Reports & Cash Box', icon: BarChart3, enabled: true },
+            { href: `/b/${id}?tab=settings`, label: isBn ? 'সেটিংস ও ওয়েবসাইট' : 'Settings & Website', icon: Sliders, enabled: true },
+          ].filter((i) => i.enabled),
+        },
+      ];
+    }
+
     return [
       {
         title: t.workspaceGroups.commerce,
         items: [
           { href: `/b/${id}`, label: t.workspaceNav.overview, icon: LayoutDashboard, enabled: true },
+          { href: `/b/${id}/reports`, label: isBn ? 'সহজ রিপোর্ট ও ক্যাশ বক্স' : 'Owner Reports & Cash Box', icon: BarChart3, enabled: true },
           { href: `/b/${id}/operations`, label: t.workspaceNav.dailyOperations, icon: Calculator, enabled: true },
           { href: `/b/${id}/orders`, label: t.workspaceNav.orders, icon: ShoppingCart, enabled: true },
           { href: `/b/${id}/customers`, label: t.workspaceNav.customers, icon: Users, enabled: true },
@@ -252,7 +326,7 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
         ],
       },
     ].filter((g) => g.items.length > 0);
-  }, [activeBusiness, flags, t]);
+  }, [activeBusiness, flags, t, uiMode, locale]);
 
   const quickActions = useMemo(() => {
     if (!activeBusiness) {
@@ -265,15 +339,13 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
     }
     const id = activeBusiness.id;
     return [
-      { label: 'Daily Shop-Floor Operations Hub', href: `/b/${id}/operations`, badge: 'Easy', enabled: true },
-      { label: 'New Order (Smart WhatsApp Paste)', href: `/b/${id}/orders?new=1`, badge: 'Orders', enabled: true },
-      { label: 'Open Quick POS Counter', href: `/b/${id}/pos`, badge: 'POS', enabled: Boolean(flags?.offlinePos) },
-      { label: 'Create Purchase Order', href: `/b/${id}/procurement?newPo=1`, badge: 'PO', enabled: true },
-      { label: 'Add Catalog Product / SKU', href: `/b/${id}/catalog`, badge: 'Catalog', enabled: true },
-      { label: 'Receive Opening / Warehouse Stock', href: `/b/${id}/inventory`, badge: 'Stock', enabled: true },
-      { label: 'Record Business Expense', href: `/b/${id}/expenses`, badge: 'Ledger', enabled: true },
-      { label: 'Log Manual Ad Spend', href: `/b/${id}/marketing`, badge: 'Ads', enabled: true },
-      { label: 'Create MTO Fabrication Job', href: `/b/${id}/mto`, badge: 'MTO', enabled: Boolean(flags?.mtoJobs) },
+      { label: '1-Step Quick Purchase (Buy & Due)', href: `/b/${id}/procurement?quick=1`, badge: 'Easy', enabled: true },
+      { label: 'Cash Box (Add Money / Transfer)', href: `/b/${id}/reports?cashbox=1`, badge: 'Cash', enabled: true },
+      { label: 'New Order (Online / Phone)', href: `/b/${id}/orders?new=1`, badge: 'Sell', enabled: true },
+      { label: 'Open Counter POS', href: `/b/${id}/pos`, badge: 'POS', enabled: Boolean(flags?.offlinePos) },
+      { label: 'Add Product or Raw Material', href: `/b/${id}/catalog`, badge: 'Item', enabled: true },
+      { label: 'Record Expense (Rent / Bill)', href: `/b/${id}/expenses`, badge: 'Bill', enabled: true },
+      { label: 'Daily Factory / Laser Job', href: `/b/${id}/operations`, badge: 'Work', enabled: true },
     ].filter((a) => a.enabled);
   }, [activeBusiness, flags]);
 
@@ -594,9 +666,34 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
       </nav>
 
       {/* User footer */}
-      <div className="shrink-0 border-t border-slate-800/80 p-3">
+      <div className="shrink-0 space-y-2 border-t border-slate-800/80 p-3">
         {!isCompact && (
-          <div className="mb-2.5 px-1">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={toggleUiMode}
+            className="w-full justify-between border-slate-700/80 bg-slate-900/90 text-xs font-semibold text-slate-200 hover:border-teal-500/70 hover:bg-slate-800 hover:text-white"
+          >
+            <span className="flex items-center gap-1.5">
+              <Sparkles className="h-3.5 w-3.5 text-teal-400" />
+              <span>
+                {uiMode === 'SIMPLE'
+                  ? locale === 'bn'
+                    ? 'প্রো / অ্যাকাউন্ট্যান্ট মোড'
+                    : 'Pro / Accountant Mode'
+                  : locale === 'bn'
+                    ? 'সহজ মোডে ফিরুন'
+                    : 'Back to Simple Mode'}
+              </span>
+            </span>
+            <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
+              {uiMode}
+            </Badge>
+          </Button>
+        )}
+        {!isCompact && (
+          <div className="px-1">
             <p className="truncate text-sm font-semibold text-white">
               {user.fullName}
             </p>
@@ -751,6 +848,27 @@ export function AppShell({ activeBusinessId, children }: AppShellProps) {
 
             {/* Live Action Notifications */}
             {activeBusiness && <NotificationBell businessId={activeBusiness.id} />}
+
+            {/* Simple / Pro Mode Switch */}
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant={uiMode === 'SIMPLE' ? 'outline' : 'secondary'}
+                  size="sm"
+                  onClick={toggleUiMode}
+                  className="hidden gap-1.5 px-2.5 text-xs font-bold md:inline-flex"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
+                  <span>{uiMode === 'SIMPLE' ? 'Simple' : 'Pro ERP'}</span>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>
+                {uiMode === 'SIMPLE'
+                  ? 'Simple BD Mode active (7-8 menus). Click to unlock full 21-module Accountant/Pro ERP.'
+                  : 'Full Pro ERP active. Click to switch back to Simple BD Mode.'}
+              </TooltipContent>
+            </Tooltip>
 
             {/* EN / বাংলা Switch */}
             <Tooltip>

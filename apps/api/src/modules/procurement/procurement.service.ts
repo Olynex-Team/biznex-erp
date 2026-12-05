@@ -28,6 +28,7 @@ import {
   CreatePurchaseOrderDto,
   CreatePurchaseReturnDto,
   CreateSupplierDto,
+  QuickPurchaseDto,
   ReceiveGrnDto,
   RecordSupplierPaymentDto,
   RejectPurchaseOrderDto,
@@ -1063,5 +1064,339 @@ export class ProcurementService {
     });
 
     return createdReturn;
+  }
+
+  /**
+   * UX-2: 1-Screen Simple BD Quick Purchase:
+   * Atomically resolves or creates Supplier + creates Purchase Order + auto-receives StockBatches
+   * into each item's GL bucket (1200/1220/1230/1250) + posts optional immediate payment (Cash/Bank/MFS)
+   * leaving any unpaid balance cleanly in Supplier Due (Baki / Account 2000).
+   */
+  async quickPurchase(
+    user: AuthenticatedUser,
+    businessId: string,
+    dto: QuickPurchaseDto,
+  ) {
+    const [biz, defaultWh] = await Promise.all([
+      this.prisma.client.business.findFirst({
+        where: { id: businessId, organizationId: user.organizationId },
+        select: { id: true, invoicePrefix: true },
+      }),
+      this.prisma.client.warehouse.findFirst({
+        where: { organizationId: user.organizationId, businessId },
+        orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
+        select: { id: true },
+      }),
+    ]);
+
+    if (!biz) throw new NotFoundException('Business workspace not found.');
+    if (!defaultWh) throw new BadRequestException('No warehouse configured for this business.');
+
+    const variantIds = [...new Set(dto.items.map((i) => i.variantId))];
+    const variants = await this.prisma.client.productVariant.findMany({
+      where: {
+        organizationId: user.organizationId,
+        businessId,
+        id: { in: variantIds },
+      },
+      include: {
+        product: { select: { name: true, inventoryAccountCode: true } },
+      },
+    });
+    const variantById = new Map(variants.map((v) => [v.id, v]));
+    for (const req of dto.items) {
+      if (!variantById.has(req.variantId)) {
+        throw new BadRequestException(`Catalog item ${req.variantId} not found.`);
+      }
+    }
+
+    const purchaseDate = dto.purchaseDate ? new Date(dto.purchaseDate) : new Date();
+    const stamp = purchaseDate.toISOString().slice(0, 10).replace(/-/g, '');
+    const suffix = randomBytes(2).toString('hex').toUpperCase();
+    const poNumber = `PO-${biz.invoicePrefix}-${stamp}-${suffix}`;
+    const grnNumber = `GRN-${biz.invoicePrefix}-${stamp}-${suffix}`;
+
+    const payAccountCode = ['1000', '1010', '1020'].includes(
+      dto.paymentAccountCode || '',
+    )
+      ? dto.paymentAccountCode!
+      : '1000';
+
+    const result = await this.prisma.client.$transaction(async (tx) => {
+      // 1. Resolve or auto-create Supplier
+      let supplierId = dto.supplierId?.trim() || '';
+      let supplierName = dto.supplierName?.trim() || 'Walk-in / Cash Supplier';
+
+      if (supplierId) {
+        const found = await tx.supplier.findFirst({
+          where: { id: supplierId, organizationId: user.organizationId, businessId },
+          select: { id: true, name: true },
+        });
+        if (!found) throw new NotFoundException('Selected supplier not found.');
+        supplierName = found.name;
+      } else {
+        const existingByName = await tx.supplier.findFirst({
+          where: {
+            organizationId: user.organizationId,
+            businessId,
+            name: { equals: supplierName, mode: 'insensitive' },
+          },
+          select: { id: true, name: true },
+        });
+        if (existingByName) {
+          supplierId = existingByName.id;
+          supplierName = existingByName.name;
+        } else {
+          const supCode = `SUP-${randomBytes(2).toString('hex').toUpperCase()}`;
+          const createdSup = await tx.supplier.create({
+            data: {
+              organizationId: user.organizationId,
+              businessId,
+              code: supCode,
+              name: supplierName,
+              phone: dto.supplierPhone?.trim() || null,
+              country: 'Bangladesh',
+              currency: PurchaseCurrency.BDT,
+              openingPayablePoisha: 0n,
+            },
+            select: { id: true, name: true },
+          });
+          supplierId = createdSup.id;
+          supplierName = createdSup.name;
+        }
+      }
+
+      // 2. Prepare exact integer-poisha line costs & stock quantities
+      let totalGoodsPoisha = 0n;
+      let totalBaseUnits = 0;
+      const debitByInventoryAccount = new Map<string, bigint>();
+      const prepared = dto.items.map((req) => {
+        const v = variantById.get(req.variantId)!;
+        const multiplier =
+          req.buyInPacks && v.purchaseUnitMultiplier > 1
+            ? v.purchaseUnitMultiplier
+            : 1;
+        const baseDisplayQty = Math.max(1, Math.round(req.quantity * multiplier));
+        const storedQty = toStoredQty(baseDisplayQty, v.quantityScale);
+
+        let unitCostPoisha: bigint;
+        if (req.lineTotalBdt !== undefined && req.lineTotalBdt > 0) {
+          const rawTotal = bdtToPoisha(req.lineTotalBdt);
+          unitCostPoisha = rawTotal / BigInt(baseDisplayQty);
+        } else {
+          unitCostPoisha = bdtToPoisha(req.unitCostBdt ?? 0);
+        }
+        const lineTotalPoisha = unitCostPoisha * BigInt(baseDisplayQty);
+        totalGoodsPoisha += lineTotalPoisha;
+        totalBaseUnits += baseDisplayQty;
+
+        const invAcct = v.product.inventoryAccountCode || '1220';
+        debitByInventoryAccount.set(
+          invAcct,
+          (debitByInventoryAccount.get(invAcct) ?? 0n) + lineTotalPoisha,
+        );
+
+        return {
+          variant: v,
+          baseDisplayQty,
+          storedQty,
+          unitCostPoisha,
+          lineTotalPoisha,
+          expiresAt: req.expiresAt ? new Date(req.expiresAt) : null,
+        };
+      });
+
+      const requestedPaidPoisha = bdtToPoisha(dto.paidNowBdt ?? 0);
+      if (requestedPaidPoisha > totalGoodsPoisha) {
+        throw new BadRequestException(
+          'Paid Now amount cannot exceed the total purchase bill.',
+        );
+      }
+
+      // 3. Create auto-received PO
+      const po = await tx.purchaseOrder.create({
+        data: {
+          organizationId: user.organizationId,
+          businessId,
+          poNumber,
+          supplierId,
+          warehouseId: defaultWh.id,
+          status: PurchaseOrderStatus.RECEIVED,
+          approvalStatus: ApprovalStatus.APPROVED,
+          approvedById: user.id,
+          approvedAt: purchaseDate,
+          currency: PurchaseCurrency.BDT,
+          exchangeRatePoisha: 100,
+          subtotalForeignCents: Number(totalGoodsPoisha),
+          subtotalBdtPoisha: totalGoodsPoisha,
+          totalLandedCostPoisha: totalGoodsPoisha,
+          landedPaymentAccount: '2000',
+          receivedAt: purchaseDate,
+          note: dto.note?.trim() || `Quick Purchase from ${supplierName}`,
+          createdById: user.id,
+          items: {
+            create: prepared.map((p) => ({
+              variantId: p.variant.id,
+              quantityOrdered: p.baseDisplayQty,
+              quantityReceived: p.baseDisplayQty,
+              qcRejectedQuantity: 0,
+              unitPriceForeignCents: Number(p.unitCostPoisha),
+              unitPriceBdtPoisha: p.unitCostPoisha,
+              allocatedLandedPerUnitPoisha: 0n,
+              finalLandedUnitCostPoisha: p.unitCostPoisha,
+              lineTotalBdtPoisha: p.lineTotalPoisha,
+              expiresAt: p.expiresAt,
+            })),
+          },
+        },
+      });
+
+      // 4. Receive StockBatches atomically
+      for (const p of prepared) {
+        await this.inventory.receiveBatchInTx(tx, {
+          organizationId: user.organizationId,
+          businessId,
+          warehouseId: defaultWh.id,
+          variantId: p.variant.id,
+          quantity: p.storedQty,
+          unitCostPoisha: p.unitCostPoisha,
+          batchCode: `${grnNumber}-${p.variant.sku}`,
+          sourceType: 'PURCHASE',
+          movementType: 'IN_RECEIPT',
+          expiresAt: p.expiresAt,
+          referenceType: 'PURCHASE_GRN',
+          referenceId: po.id,
+          note: `Quick Purchase ${poNumber} (${supplierName})`,
+          actorUserId: user.id,
+        });
+      }
+
+      const primaryInvAcct = [...debitByInventoryAccount.keys()][0] || '1220';
+      const grn = await tx.goodsReceiptNote.create({
+        data: {
+          organizationId: user.organizationId,
+          businessId,
+          grnNumber,
+          purchaseOrderId: po.id,
+          warehouseId: defaultWh.id,
+          totalGoodsBdtPoisha: totalGoodsPoisha,
+          totalLandedAddonPoisha: 0n,
+          totalInventoryValPoisha: totalGoodsPoisha,
+          receivedQuantity: totalBaseUnits,
+          rejectedQuantity: 0,
+          inventoryAccountCode: primaryInvAcct,
+          receivedById: user.id,
+          note: dto.note?.trim() || `Quick Purchase (${supplierName})`,
+        },
+      });
+
+      // 5. Post balanced Inventory + AP journal
+      if (totalGoodsPoisha > 0n) {
+        const grnLines: BalancedJournalLineInput[] = [];
+        for (const [acct, amt] of debitByInventoryAccount.entries()) {
+          if (amt <= 0n) continue;
+          grnLines.push({
+            accountCode: acct,
+            debitPoisha: amt,
+            creditPoisha: 0n,
+            description: `Purchase received (${poNumber} · ${supplierName})`,
+          });
+        }
+        grnLines.push({
+          accountCode: '2000',
+          debitPoisha: 0n,
+          creditPoisha: totalGoodsPoisha,
+          description: `Supplier bill (${supplierName} · ${poNumber})`,
+        });
+
+        const grnJe = await this.ledger.postBalancedEntryInTx(tx, {
+          organizationId: user.organizationId,
+          businessId,
+          actorUserId: user.id,
+          entryDate: purchaseDate,
+          sourceType: JournalSourceType.PURCHASE_GRN,
+          sourceId: grn.id,
+          description: `Quick Purchase ${poNumber} (${supplierName})`,
+          lines: grnLines,
+        });
+
+        await tx.goodsReceiptNote.update({
+          where: { id: grn.id },
+          data: { journalEntryId: grnJe.id },
+        });
+      }
+
+      // 6. Optional immediate payment (Dr 2000 AP / Cr Cash/Bank/MFS)
+      if (requestedPaidPoisha > 0n) {
+        const payJe = await this.ledger.postBalancedEntryInTx(tx, {
+          organizationId: user.organizationId,
+          businessId,
+          actorUserId: user.id,
+          entryDate: purchaseDate,
+          sourceType: JournalSourceType.SUPPLIER_PAYMENT,
+          sourceId: po.id,
+          description: `Purchase payment to ${supplierName} (${poNumber})`,
+          lines: [
+            {
+              accountCode: '2000',
+              debitPoisha: requestedPaidPoisha,
+              creditPoisha: 0n,
+              description: `Paid ${supplierName} (${poNumber})`,
+            },
+            {
+              accountCode: payAccountCode,
+              debitPoisha: 0n,
+              creditPoisha: requestedPaidPoisha,
+              description: `Payment via ${payAccountCode}`,
+            },
+          ],
+        });
+
+        await tx.supplierPayment.create({
+          data: {
+            organizationId: user.organizationId,
+            businessId,
+            supplierId,
+            purchaseOrderId: po.id,
+            amountPoisha: requestedPaidPoisha,
+            paymentAccountCode: payAccountCode,
+            paymentDate: purchaseDate,
+            referenceNo: poNumber,
+            note: dto.note?.trim() || `Paid at purchase (${poNumber})`,
+            journalEntryId: payJe.id,
+            createdById: user.id,
+          },
+        });
+      }
+
+      const remainingDuePoisha = totalGoodsPoisha - requestedPaidPoisha;
+      return {
+        po,
+        grn,
+        supplierId,
+        supplierName,
+        totalGoodsPoisha,
+        paidNowPoisha: requestedPaidPoisha,
+        remainingDuePoisha,
+      };
+    });
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      action: 'QUICK_PURCHASE_RECORDED',
+      entityType: 'PurchaseOrder',
+      entityId: result.po.id,
+      after: {
+        poNumber: result.po.poNumber,
+        supplierName: result.supplierName,
+        totalGoodsPoisha: result.totalGoodsPoisha,
+        paidNowPoisha: result.paidNowPoisha,
+        remainingDuePoisha: result.remainingDuePoisha,
+      },
+    });
+
+    return result;
   }
 }

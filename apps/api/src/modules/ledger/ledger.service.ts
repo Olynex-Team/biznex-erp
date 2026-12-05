@@ -21,6 +21,7 @@ import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
 import { AuthenticatedUser } from '../../common/auth/auth.decorators';
 import {
+  CashBoxActionDto,
   CreateAccountDto,
   CreateBankReconciliationDto,
   PostJournalEntryDto,
@@ -1002,5 +1003,123 @@ export class LedgerService {
     });
 
     return period;
+  }
+
+  /**
+   * UX-2: Plain-language Cash & Bank Box action (no Debit/Credit jargon required).
+   * - OWNER_DEPOSIT: Dr Cash/Bank/MFS -> Cr 3000 Owner Capital Investment
+   * - OWNER_WITHDRAWAL: Dr 3100 Owner Drawings -> Cr Cash/Bank/MFS
+   * - TRANSFER: Dr Destination Cash/Bank/MFS -> Cr Source Cash/Bank/MFS
+   */
+  async recordCashBoxAction(
+    user: AuthenticatedUser,
+    businessId: string,
+    dto: CashBoxActionDto,
+  ) {
+    const amountPoisha = bdtToPoisha(dto.amountBdt);
+    if (amountPoisha <= 0n) {
+      throw new BadRequestException('Amount must be greater than zero.');
+    }
+
+    const allowedLiquid = ['1000', '1010', '1020'];
+    const labels: Record<string, string> = {
+      '1000': 'Cash in Hand',
+      '1010': 'Bank Account',
+      '1020': 'bKash / Nagad / MFS',
+    };
+    const entryDate = dto.entryDate ? new Date(dto.entryDate) : new Date();
+    const noteSuffix = dto.note?.trim() ? ` — ${dto.note.trim()}` : '';
+
+    if (dto.action === 'OWNER_DEPOSIT') {
+      const target = allowedLiquid.includes(dto.accountCode || '')
+        ? dto.accountCode!
+        : '1000';
+      return this.postBalancedEntry({
+        organizationId: user.organizationId,
+        businessId,
+        actorUserId: user.id,
+        entryDate,
+        sourceType: JournalSourceType.OWNER_CAPITAL,
+        description: `Owner Cash/Capital Added to ${labels[target]}${noteSuffix}`,
+        lines: [
+          {
+            accountCode: target,
+            debitPoisha: amountPoisha,
+            creditPoisha: 0n,
+            description: `Added to ${labels[target]}`,
+          },
+          {
+            accountCode: '3000',
+            debitPoisha: 0n,
+            creditPoisha: amountPoisha,
+            description: 'Owner Capital Investment',
+          },
+        ],
+      });
+    }
+
+    if (dto.action === 'OWNER_WITHDRAWAL') {
+      const source = allowedLiquid.includes(dto.accountCode || '')
+        ? dto.accountCode!
+        : '1000';
+      return this.postBalancedEntry({
+        organizationId: user.organizationId,
+        businessId,
+        actorUserId: user.id,
+        entryDate,
+        sourceType: JournalSourceType.OWNER_CAPITAL,
+        description: `Owner Withdrawal from ${labels[source]}${noteSuffix}`,
+        lines: [
+          {
+            accountCode: '3100',
+            debitPoisha: amountPoisha,
+            creditPoisha: 0n,
+            description: 'Owner Drawings / Withdrawal',
+          },
+          {
+            accountCode: source,
+            debitPoisha: 0n,
+            creditPoisha: amountPoisha,
+            description: `Withdrawn from ${labels[source]}`,
+          },
+        ],
+      });
+    }
+
+    // TRANSFER
+    const fromCode = allowedLiquid.includes(dto.fromAccountCode || '')
+      ? dto.fromAccountCode!
+      : '1000';
+    const toCode = allowedLiquid.includes(dto.toAccountCode || '')
+      ? dto.toAccountCode!
+      : '1010';
+    if (fromCode === toCode) {
+      throw new BadRequestException(
+        'Choose two different accounts for Cash / Bank / MFS transfer.',
+      );
+    }
+
+    return this.postBalancedEntry({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      entryDate,
+      sourceType: JournalSourceType.MANUAL,
+      description: `Transfer ${labels[fromCode]} → ${labels[toCode]}${noteSuffix}`,
+      lines: [
+        {
+          accountCode: toCode,
+          debitPoisha: amountPoisha,
+          creditPoisha: 0n,
+          description: `Transferred into ${labels[toCode]}`,
+        },
+        {
+          accountCode: fromCode,
+          debitPoisha: 0n,
+          creditPoisha: amountPoisha,
+          description: `Transferred out of ${labels[fromCode]}`,
+        },
+      ],
+    });
   }
 }

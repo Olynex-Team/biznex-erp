@@ -66,6 +66,7 @@ import {
   UserRole,
 } from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
+import { CashBoxModal } from '@/components/CashBoxModal';
 import { SmartInsightsPanel } from '@/components/SmartInsightsPanel';
 import {
   AppSelect,
@@ -370,6 +371,7 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
     DEFAULT_OPERATIONAL_SETTINGS,
   );
   const [savingOpSettings, setSavingOpSettings] = useState(false);
+  const [cashBoxOpen, setCashBoxOpen] = useState(false);
 
   // Scheduled automation & nightly reconciliation runs
   const [automationRuns, setAutomationRuns] = useState<
@@ -942,6 +944,167 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
           {/* TAB 1: EXECUTIVE OVERVIEW & BI */}
           {activeTab === 'OVERVIEW' && (
             <div className="space-y-6">
+              {/* Simple BD Quick Action Bar */}
+              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-3 shadow-xs">
+                {canViewFinance && (
+                  <Button
+                    type="button"
+                    variant="brand"
+                    size="sm"
+                    onClick={() => setCashBoxOpen(true)}
+                  >
+                    <Wallet className="h-4 w-4" />
+                    <span>Cash Box (Add Money / Transfer)</span>
+                  </Button>
+                )}
+                <Button asChild variant="outline" size="sm">
+                  <Link href={`/b/${businessId}/procurement?quick=1`}>
+                    <ClipboardList className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+                    <span>Buy / Purchase (1-Step)</span>
+                  </Link>
+                </Button>
+                {biz.featureFlags.mtoJobs && !biz.featureFlags.manufacturing ? (
+                  <Button asChild variant="outline" size="sm">
+                    <Link href={`/b/${businessId}/operations`}>
+                      <Wrench className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                      <span>New Laser Job</span>
+                    </Link>
+                  </Button>
+                ) : (
+                  <Button asChild variant="outline" size="sm">
+                    <Link
+                      href={
+                        biz.featureFlags.offlinePos
+                          ? `/b/${businessId}/pos`
+                          : `/b/${businessId}/orders?new=1`
+                      }
+                    >
+                      <ShoppingCart className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                      <span>
+                        {biz.featureFlags.offlinePos ? 'Counter Sale (POS)' : 'New Order'}
+                      </span>
+                    </Link>
+                  </Button>
+                )}
+                <Button asChild variant="outline" size="sm">
+                  <Link href={`/b/${businessId}/expenses`}>
+                    <Receipt className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+                    <span>Add Expense (Rent / Bill)</span>
+                  </Link>
+                </Button>
+                <Button asChild variant="outline" size="sm">
+                  <Link href={`/b/${businessId}/reports`}>
+                    <TrendingUp className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+                    <span>Simple Reports</span>
+                  </Link>
+                </Button>
+              </div>
+
+              {/* Guided First-Time Setup Checklist (auto-hides once business is active) */}
+              {overview &&
+                canViewFinance &&
+                (BigInt(overview.financials.cashBankMfsPoisha) === 0n ||
+                  BigInt(overview.financials.inventoryAssetPoisha) === 0n ||
+                  (overview.orders.totalRawOrders === 0 &&
+                    overview.orders.offlinePosSales === 0 &&
+                    BigInt(overview.financials.revenuePoisha) === 0n)) && (
+                  <div className="rounded-xl border border-teal-200 bg-teal-50/40 p-4 shadow-xs dark:border-teal-900 dark:bg-teal-950/20">
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-bold text-foreground">
+                          Quick Start Checklist — Set Up {biz.name} in 4 Simple Steps
+                        </h3>
+                        <p className="text-xs text-muted-foreground">
+                          No accounting knowledge needed. Complete these steps and all ledgers
+                          balance automatically.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                      {[
+                        {
+                          done:
+                            BigInt(overview.financials.cashBankMfsPoisha) !== 0n ||
+                            BigInt(overview.capex?.totalInvestedPoisha || '0') > 0n,
+                          title: '1. Add Starting Cash / Bank',
+                          sub: 'Record opening cash or capital',
+                          onClick: () => setCashBoxOpen(true),
+                          href: null,
+                        },
+                        {
+                          done:
+                            BigInt(overview.financials.inventoryAssetPoisha) > 0n ||
+                            BigInt(overview.financials.revenuePoisha) > 0n,
+                          title: '2. Add Products / Materials',
+                          sub: 'Sellable items or raw sheets',
+                          onClick: null,
+                          href: `/b/${businessId}/catalog`,
+                        },
+                        {
+                          done: BigInt(overview.financials.inventoryAssetPoisha) > 0n,
+                          title: '3. Record First Purchase',
+                          sub: '1-step Buy + Paid/Due (বাকি)',
+                          onClick: null,
+                          href: `/b/${businessId}/procurement?quick=1`,
+                        },
+                        {
+                          done:
+                            overview.orders.totalRawOrders > 0 ||
+                            overview.orders.offlinePosSales > 0 ||
+                            BigInt(overview.financials.revenuePoisha) > 0n,
+                          title: '4. Make First Sale / Sync API',
+                          sub: 'Counter sale, Laser job or Website',
+                          onClick: null,
+                          href:
+                            biz.featureFlags.mtoJobs && !biz.featureFlags.manufacturing
+                              ? `/b/${businessId}/operations`
+                              : `/b/${businessId}/orders`,
+                        },
+                      ].map((step) => (
+                        <div
+                          key={step.title}
+                          className={`flex flex-col justify-between rounded-xl border p-3 ${
+                            step.done
+                              ? 'border-emerald-300 bg-emerald-50/70 dark:border-emerald-800 dark:bg-emerald-950/30'
+                              : 'border-border bg-card'
+                          }`}
+                        >
+                          <div>
+                            <div className="flex items-center gap-1.5 text-xs font-bold text-foreground">
+                              <CheckCircle2
+                                className={`h-4 w-4 shrink-0 ${
+                                  step.done ? 'text-emerald-600' : 'text-muted-foreground/40'
+                                }`}
+                              />
+                              <span>{step.title}</span>
+                            </div>
+                            <p className="mt-1 text-xs text-muted-foreground">{step.sub}</p>
+                          </div>
+                          {!step.done && (
+                            <div className="mt-2.5">
+                              {step.onClick ? (
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="brand"
+                                  onClick={step.onClick}
+                                  className="w-full"
+                                >
+                                  Start Now
+                                </Button>
+                              ) : (
+                                <Button asChild size="xs" variant="outline" className="w-full">
+                                  <Link href={step.href!}>Open</Link>
+                                </Button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
               <SmartInsightsPanel mode="business" businessId={businessId} />
               {overview && canViewFinance && (
                 <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -2909,6 +3072,13 @@ BIZNEX_WEBHOOK_SECRET=<webhook_secret_from_creation>
               </div>
             </div>
           </Modal>
+
+          <CashBoxModal
+            businessId={businessId}
+            open={cashBoxOpen}
+            onClose={() => setCashBoxOpen(false)}
+            onSuccess={() => void load()}
+          />
         </div>
       )}
     </AppShell>
