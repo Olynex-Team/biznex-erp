@@ -4,12 +4,19 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import {
+  ApprovalStatus,
   JournalSourceType,
   LandedCostMethod,
   PurchaseCurrency,
   PurchaseOrderStatus,
 } from '@biznex/database';
-import { BalancedJournalLineInput, bdtToPoisha } from '@biznex/shared';
+import {
+  BalancedJournalLineInput,
+  bdtToPoisha,
+  parseOperationalSettings,
+  poishaToBdt,
+  toStoredQty,
+} from '@biznex/shared';
 import { randomBytes } from 'node:crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
@@ -19,9 +26,11 @@ import { LedgerService } from '../ledger/ledger.service';
 import { allocateLandedCosts } from './landed-cost.util';
 import {
   CreatePurchaseOrderDto,
+  CreatePurchaseReturnDto,
   CreateSupplierDto,
   ReceiveGrnDto,
   RecordSupplierPaymentDto,
+  RejectPurchaseOrderDto,
 } from './procurement.dto';
 
 @Injectable()
@@ -47,6 +56,7 @@ export class ProcurementService {
             status: true,
             subtotalBdtPoisha: true,
             totalLandedCostPoisha: true,
+            returnedPoisha: true,
             grns: {
               select: {
                 totalGoodsBdtPoisha: true,
@@ -64,14 +74,16 @@ export class ProcurementService {
 
     return suppliers.map((s) => {
       let totalBilledPoisha = 0n;
+      let totalReturnedPoisha = 0n;
       for (const po of s.purchaseOrders) {
+        totalReturnedPoisha += po.returnedPoisha;
         for (const grn of po.grns) {
           totalBilledPoisha += grn.totalGoodsBdtPoisha;
         }
       }
       const totalPaidPoisha = s.payments.reduce((acc, p) => acc + p.amountPoisha, 0n);
       const outstandingPayablePoisha =
-        s.openingPayablePoisha + totalBilledPoisha - totalPaidPoisha;
+        s.openingPayablePoisha + totalBilledPoisha - totalReturnedPoisha - totalPaidPoisha;
 
       return {
         id: s.id,
@@ -85,6 +97,7 @@ export class ProcurementService {
         currency: s.currency,
         openingPayablePoisha: s.openingPayablePoisha,
         totalBilledPoisha,
+        totalReturnedPoisha,
         totalPaidPoisha,
         outstandingPayablePoisha,
         poCount: s.purchaseOrders.length,
@@ -148,31 +161,31 @@ export class ProcurementService {
     const payCode = dto.paymentAccountCode || '1010';
     const paymentDate = dto.paymentDate ? new Date(dto.paymentDate) : new Date();
 
-    const journal = await this.ledger.postBalancedEntry({
-      organizationId: user.organizationId,
-      businessId,
-      actorUserId: user.id,
-      sourceType: JournalSourceType.SUPPLIER_PAYMENT,
-      sourceId: supplier.id,
-      entryDate: paymentDate,
-      description: `Supplier Payment to ${supplier.name}${dto.referenceNo ? ` (${dto.referenceNo})` : ''}`,
-      lines: [
-        {
-          accountCode: '2000',
-          debitPoisha: amountPoisha,
-          creditPoisha: 0n,
-          description: `Accounts Payable settled (${supplier.name})`,
-        },
-        {
-          accountCode: payCode,
-          debitPoisha: 0n,
-          creditPoisha: amountPoisha,
-          description: `Paid via ${payCode}`,
-        },
-      ],
-    });
-
     const payment = await this.prisma.client.$transaction(async (tx) => {
+      const journal = await this.ledger.postBalancedEntryInTx(tx, {
+        organizationId: user.organizationId,
+        businessId,
+        actorUserId: user.id,
+        sourceType: JournalSourceType.SUPPLIER_PAYMENT,
+        sourceId: supplier.id,
+        entryDate: paymentDate,
+        description: `Supplier Payment to ${supplier.name}${dto.referenceNo ? ` (${dto.referenceNo})` : ''}`,
+        lines: [
+          {
+            accountCode: '2000',
+            debitPoisha: amountPoisha,
+            creditPoisha: 0n,
+            description: `Accounts Payable settled (${supplier.name})`,
+          },
+          {
+            accountCode: payCode,
+            debitPoisha: 0n,
+            creditPoisha: amountPoisha,
+            description: `Paid via ${payCode}`,
+          },
+        ],
+      });
+
       const created = await tx.supplierPayment.create({
         data: {
           organizationId: user.organizationId,
@@ -191,7 +204,7 @@ export class ProcurementService {
 
       if (dto.purchaseOrderId) {
         await tx.purchaseOrder.updateMany({
-          where: { id: dto.purchaseOrderId, businessId },
+          where: { id: dto.purchaseOrderId, organizationId: user.organizationId, businessId },
           data: { paidPoisha: { increment: amountPoisha } },
         });
       }
@@ -237,6 +250,15 @@ export class ProcurementService {
         grns: {
           orderBy: { receivedDate: 'desc' },
         },
+        purchaseReturns: {
+          orderBy: { returnDate: 'desc' },
+          include: {
+            items: {
+              include: { variant: { select: { sku: true, variantName: true } } },
+            },
+          },
+        },
+        approvedBy: { select: { fullName: true } },
       },
       orderBy: { createdAt: 'desc' },
       take: 100,
@@ -251,7 +273,7 @@ export class ProcurementService {
     const [biz, supplier, warehouse] = await Promise.all([
       this.prisma.client.business.findFirst({
         where: { id: businessId, organizationId: user.organizationId },
-        select: { invoicePrefix: true },
+        select: { invoicePrefix: true, operationalSettings: true },
       }),
       this.prisma.client.supplier.findFirst({
         where: {
@@ -327,6 +349,14 @@ export class ProcurementService {
     const suffix = randomBytes(2).toString('hex').toUpperCase();
     const poNumber = `PO-${biz.invoicePrefix}-${stamp}-${suffix}`;
 
+    const totalLandedCostPoisha = subtotalBdtPoisha + totalLandedAddonPoisha;
+    const opSettings = parseOperationalSettings(biz.operationalSettings);
+    const poThresholdBdt = opSettings.poApprovalThresholdBdt || 0;
+    const requiresApproval =
+      poThresholdBdt > 0 &&
+      poishaToBdt(totalLandedCostPoisha) > poThresholdBdt &&
+      !user.isSuperAdmin;
+
     const created = await this.prisma.client.purchaseOrder.create({
       data: {
         organizationId: user.organizationId,
@@ -343,9 +373,16 @@ export class ProcurementService {
         customsDutyPoisha,
         localCarryingPoisha,
         otherLandedPoisha,
-        totalLandedCostPoisha: subtotalBdtPoisha + totalLandedAddonPoisha,
+        totalLandedCostPoisha,
         landedAllocationMethod: method,
         landedPaymentAccount: dto.landedPaymentAccount || '1010',
+        attachmentUrl: dto.attachmentUrl?.trim() || null,
+        approvalStatus: requiresApproval
+          ? ApprovalStatus.PENDING_APPROVAL
+          : ApprovalStatus.APPROVED,
+        ...(requiresApproval
+          ? {}
+          : { approvedById: user.id, approvedAt: new Date() }),
         expectedDate: dto.expectedDate ? new Date(dto.expectedDate) : null,
         createdById: user.id,
         note: dto.note?.trim() || null,
@@ -389,10 +426,25 @@ export class ProcurementService {
       include: {
         supplier: { select: { name: true } },
         business: { select: { invoicePrefix: true } },
-        items: { include: { variant: { select: { sku: true } } } },
+        items: {
+          include: {
+            variant: {
+              select: {
+                sku: true,
+                quantityScale: true,
+                product: { select: { inventoryAccountCode: true } },
+              },
+            },
+          },
+        },
       },
     });
     if (!po) throw new NotFoundException('Purchase order not found.');
+    if (po.approvalStatus !== ApprovalStatus.APPROVED) {
+      throw new BadRequestException(
+        `Purchase order ${po.poNumber} requires management approval before receiving stock (status: ${po.approvalStatus}).`,
+      );
+    }
     if (
       po.status === PurchaseOrderStatus.RECEIVED ||
       po.status === PurchaseOrderStatus.CANCELLED
@@ -404,13 +456,14 @@ export class ProcurementService {
     const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
     const suffix = randomBytes(2).toString('hex').toUpperCase();
     const grnNumber = `GRN-${po.business.invoicePrefix}-${stamp}-${suffix}`;
-    const inventoryAccountCode = dto.inventoryAccountCode || '1220';
+    const explicitInventoryAccount = dto.inventoryAccountCode?.trim() || null;
 
     const grnResult = await this.prisma.client.$transaction(async (tx) => {
       let totalGoodsBdtPoisha = 0n;
       let totalLandedAddonPoisha = 0n;
       let totalPassed = 0;
       let totalRejected = 0;
+      const debitByInventoryAccount = new Map<string, bigint>();
 
       for (const req of dto.items) {
         const line = itemMap.get(req.purchaseOrderItemId);
@@ -437,12 +490,28 @@ export class ProcurementService {
           totalLandedAddonPoisha += lineLanded;
           totalPassed += req.qcPassedQty;
 
+          const itemAccountCode =
+            explicitInventoryAccount ||
+            line.variant.product.inventoryAccountCode ||
+            '1220';
+          debitByInventoryAccount.set(
+            itemAccountCode,
+            (debitByInventoryAccount.get(itemAccountCode) ?? 0n) +
+              lineGoods +
+              lineLanded,
+          );
+
+          const storedQty = toStoredQty(
+            req.qcPassedQty,
+            line.variant.quantityScale,
+          );
+
           await this.inventory.receiveBatchInTx(tx, {
             organizationId: user.organizationId,
             businessId,
             warehouseId: po.warehouseId,
             variantId: line.variantId,
-            quantity: req.qcPassedQty,
+            quantity: storedQty,
             unitCostPoisha: line.finalLandedUnitCostPoisha,
             batchCode: `${grnNumber}-${line.variant.sku}`,
             sourceType: 'PURCHASE',
@@ -473,6 +542,10 @@ export class ProcurementService {
       }
 
       const totalInventoryValPoisha = totalGoodsBdtPoisha + totalLandedAddonPoisha;
+      const primaryInventoryAccountCode =
+        explicitInventoryAccount ||
+        [...debitByInventoryAccount.keys()][0] ||
+        '1220';
 
       const grn = await tx.goodsReceiptNote.create({
         data: {
@@ -486,7 +559,8 @@ export class ProcurementService {
           totalInventoryValPoisha,
           receivedQuantity: totalPassed,
           rejectedQuantity: totalRejected,
-          inventoryAccountCode,
+          inventoryAccountCode: primaryInventoryAccountCode,
+          attachmentUrl: dto.attachmentUrl?.trim() || null,
           receivedById: user.id,
           note: dto.note?.trim() || null,
         },
@@ -509,61 +583,63 @@ export class ProcurementService {
         },
       });
 
-      return grn;
-    });
+      // Atomic Double-Entry Journal inside the same DB transaction
+      if (totalInventoryValPoisha > 0n) {
+        const lines: BalancedJournalLineInput[] = [];
+        for (const [accountCode, debitPoisha] of debitByInventoryAccount.entries()) {
+          if (debitPoisha <= 0n) continue;
+          lines.push({
+            accountCode,
+            debitPoisha,
+            creditPoisha: 0n,
+            description: `Inventory received (${grnNumber} / ${po.poNumber})`,
+          });
+        }
 
-    // Post balanced Double-Entry Journal for GRN
-    if (grnResult.totalInventoryValPoisha > 0n) {
-      const lines: BalancedJournalLineInput[] = [
-        {
-          accountCode: inventoryAccountCode,
-          debitPoisha: grnResult.totalInventoryValPoisha,
-          creditPoisha: 0n,
-          description: `Inventory received (${grnNumber} / ${po.poNumber})`,
-        },
-      ];
-
-      if (po.landedPaymentAccount === '2000') {
-        lines.push({
-          accountCode: '2000',
-          debitPoisha: 0n,
-          creditPoisha: grnResult.totalInventoryValPoisha,
-          description: `Supplier AP + landed costs (${po.supplier.name})`,
-        });
-      } else {
-        if (grnResult.totalGoodsBdtPoisha > 0n) {
+        if (po.landedPaymentAccount === '2000') {
           lines.push({
             accountCode: '2000',
             debitPoisha: 0n,
-            creditPoisha: grnResult.totalGoodsBdtPoisha,
-            description: `Supplier AP (${po.supplier.name} · ${po.poNumber})`,
+            creditPoisha: totalInventoryValPoisha,
+            description: `Supplier AP + landed costs (${po.supplier.name})`,
           });
+        } else {
+          if (totalGoodsBdtPoisha > 0n) {
+            lines.push({
+              accountCode: '2000',
+              debitPoisha: 0n,
+              creditPoisha: totalGoodsBdtPoisha,
+              description: `Supplier AP (${po.supplier.name} · ${po.poNumber})`,
+            });
+          }
+          if (totalLandedAddonPoisha > 0n) {
+            lines.push({
+              accountCode: po.landedPaymentAccount || '1010',
+              debitPoisha: 0n,
+              creditPoisha: totalLandedAddonPoisha,
+              description: `Import freight/customs/carrying (${po.poNumber})`,
+            });
+          }
         }
-        if (grnResult.totalLandedAddonPoisha > 0n) {
-          lines.push({
-            accountCode: po.landedPaymentAccount || '1010',
-            debitPoisha: 0n,
-            creditPoisha: grnResult.totalLandedAddonPoisha,
-            description: `Import freight/customs/carrying (${po.poNumber})`,
-          });
-        }
+
+        const journal = await this.ledger.postBalancedEntryInTx(tx, {
+          organizationId: user.organizationId,
+          businessId,
+          actorUserId: user.id,
+          sourceType: JournalSourceType.PURCHASE_GRN,
+          sourceId: grn.id,
+          description: `Goods Receipt ${grnNumber} (${po.poNumber} · ${po.supplier.name})`,
+          lines,
+        });
+
+        return tx.goodsReceiptNote.update({
+          where: { id: grn.id },
+          data: { journalEntryId: journal.id },
+        });
       }
 
-      const journal = await this.ledger.postBalancedEntry({
-        organizationId: user.organizationId,
-        businessId,
-        actorUserId: user.id,
-        sourceType: JournalSourceType.PURCHASE_GRN,
-        sourceId: grnResult.id,
-        description: `Goods Receipt ${grnNumber} (${po.poNumber} · ${po.supplier.name})`,
-        lines,
-      });
-
-      await this.prisma.client.goodsReceiptNote.update({
-        where: { id: grnResult.id },
-        data: { journalEntryId: journal.id },
-      });
-    }
+      return grn;
+    });
 
     return grnResult;
   }
@@ -662,5 +738,330 @@ export class ProcurementService {
     }
 
     return [...grouped.values()];
+  }
+
+  // ==========================================================================
+  // P2: PO APPROVAL WORKFLOW & PURCHASE RETURN DEBIT NOTES
+  // ==========================================================================
+
+  async approvePurchaseOrder(
+    user: AuthenticatedUser,
+    businessId: string,
+    poId: string,
+  ) {
+    const po = await this.prisma.client.purchaseOrder.findFirst({
+      where: { id: poId, organizationId: user.organizationId, businessId },
+    });
+    if (!po) throw new NotFoundException('Purchase order not found.');
+    if (po.approvalStatus !== ApprovalStatus.PENDING_APPROVAL) {
+      throw new BadRequestException(
+        `PO ${po.poNumber} is already ${po.approvalStatus}.`,
+      );
+    }
+
+    const updated = await this.prisma.client.purchaseOrder.update({
+      where: { id: po.id },
+      data: {
+        approvalStatus: ApprovalStatus.APPROVED,
+        approvedById: user.id,
+        approvedAt: new Date(),
+      },
+    });
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      action: 'PURCHASE_ORDER_APPROVED',
+      entityType: 'PurchaseOrder',
+      entityId: po.id,
+      after: { poNumber: po.poNumber, approvalStatus: ApprovalStatus.APPROVED },
+    });
+
+    return updated;
+  }
+
+  async rejectPurchaseOrder(
+    user: AuthenticatedUser,
+    businessId: string,
+    poId: string,
+    dto: RejectPurchaseOrderDto,
+  ) {
+    const po = await this.prisma.client.purchaseOrder.findFirst({
+      where: { id: poId, organizationId: user.organizationId, businessId },
+    });
+    if (!po) throw new NotFoundException('Purchase order not found.');
+    if (po.approvalStatus !== ApprovalStatus.PENDING_APPROVAL) {
+      throw new BadRequestException(
+        `Only PENDING_APPROVAL purchase orders can be rejected (current: ${po.approvalStatus}).`,
+      );
+    }
+
+    const updated = await this.prisma.client.purchaseOrder.update({
+      where: { id: po.id },
+      data: {
+        approvalStatus: ApprovalStatus.REJECTED,
+        status: PurchaseOrderStatus.CANCELLED,
+        approvedById: user.id,
+        approvedAt: new Date(),
+        rejectedReason: dto.reason.trim(),
+      },
+    });
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      action: 'PURCHASE_ORDER_REJECTED',
+      entityType: 'PurchaseOrder',
+      entityId: po.id,
+      after: { poNumber: po.poNumber, rejectedReason: updated.rejectedReason },
+    });
+
+    return updated;
+  }
+
+  async listPurchaseReturns(organizationId: string, businessId: string) {
+    return this.prisma.client.purchaseReturn.findMany({
+      where: { organizationId, businessId },
+      include: {
+        supplier: { select: { id: true, name: true, code: true } },
+        purchaseOrder: { select: { id: true, poNumber: true } },
+        warehouse: { select: { id: true, name: true, code: true } },
+        createdBy: { select: { fullName: true } },
+        items: {
+          include: {
+            variant: {
+              select: {
+                id: true,
+                sku: true,
+                variantName: true,
+                stockUnit: true,
+                product: { select: { name: true } },
+              },
+            },
+          },
+        },
+      },
+      orderBy: [{ returnDate: 'desc' }, { createdAt: 'desc' }],
+      take: 150,
+    });
+  }
+
+  /**
+   * P2 Purchase Return Debit Note:
+   * Atomically deducts returned raw/finished stock from warehouse (respecting quantityScale)
+   * and posts Dr 2000 Supplier AP / Cr Inventory (1200/1220/1230/1250) + 5000 variance if any.
+   */
+  async createPurchaseReturn(
+    user: AuthenticatedUser,
+    businessId: string,
+    poId: string,
+    dto: CreatePurchaseReturnDto,
+  ) {
+    const po = await this.prisma.client.purchaseOrder.findFirst({
+      where: { id: poId, organizationId: user.organizationId, businessId },
+      include: {
+        supplier: { select: { id: true, name: true } },
+        business: { select: { invoicePrefix: true } },
+        items: {
+          include: {
+            variant: {
+              select: {
+                id: true,
+                sku: true,
+                quantityScale: true,
+                product: { select: { inventoryAccountCode: true } },
+              },
+            },
+          },
+        },
+      },
+    });
+    if (!po) throw new NotFoundException('Purchase order not found.');
+    if (po.status === PurchaseOrderStatus.ORDERED) {
+      throw new BadRequestException(
+        'Cannot issue a Purchase Return Debit Note before goods are received via GRN.',
+      );
+    }
+
+    const variantById = new Map(po.items.map((i) => [i.variantId, i.variant]));
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const suffix = randomBytes(2).toString('hex').toUpperCase();
+    const returnNumber = `DN-${po.business.invoicePrefix}-${stamp}-${suffix}`;
+    const returnDate = dto.returnDate ? new Date(dto.returnDate) : new Date();
+
+    const preparedItems = dto.items.map((item) => {
+      const variant = variantById.get(item.variantId);
+      if (!variant) {
+        throw new BadRequestException(
+          `Variant ${item.variantId} is not part of Purchase Order ${po.poNumber}.`,
+        );
+      }
+      const scale = Math.max(1, variant.quantityScale || 1);
+      const storedQuantity = toStoredQty(item.quantityReturned, scale);
+      if (storedQuantity <= 0) {
+        throw new BadRequestException('Returned quantity must be positive.');
+      }
+      const unitCreditPoisha = bdtToPoisha(item.unitCreditBdt);
+      // lineCreditPoisha = round(unitCreditPoisha * quantityReturned)
+      const lineCreditPoisha = BigInt(
+        Math.round(Number(unitCreditPoisha) * item.quantityReturned),
+      );
+      return {
+        variantId: variant.id,
+        sku: variant.sku,
+        quantityReturned: item.quantityReturned,
+        storedQuantity,
+        unitCreditPoisha,
+        lineCreditPoisha,
+      };
+    });
+
+    const totalCreditPoisha = preparedItems.reduce(
+      (sum, i) => sum + i.lineCreditPoisha,
+      0n,
+    );
+
+    const createdReturn = await this.prisma.client.$transaction(async (tx) => {
+      const deduction = await this.inventory.deductPhysicalStockInTx(tx, {
+        organizationId: user.organizationId,
+        businessId,
+        warehouseId: po.warehouseId,
+        items: preparedItems.map((i) => ({
+          variantId: i.variantId,
+          quantity: i.quantityReturned,
+        })),
+        movementType: 'ADJUSTMENT_SUB',
+        wasReserved: false,
+        referenceType: 'PURCHASE_RETURN',
+        referenceId: returnNumber,
+        note: `Purchase Return Debit Note ${returnNumber} (${po.poNumber}): ${dto.reason.trim()}`,
+        actorUserId: user.id,
+      });
+
+      const totalInventoryCostPoisha = deduction.totalCogsPoisha;
+
+      const lines: BalancedJournalLineInput[] = [];
+      if (totalCreditPoisha > 0n) {
+        lines.push({
+          accountCode: '2000',
+          debitPoisha: totalCreditPoisha,
+          creditPoisha: 0n,
+          description: `Debit Note ${returnNumber} reducing AP (${po.supplier.name})`,
+        });
+      }
+
+      if (deduction.costByInventoryAccount.size > 0) {
+        for (const [acctCode, costPoisha] of deduction.costByInventoryAccount.entries()) {
+          if (costPoisha <= 0n) continue;
+          lines.push({
+            accountCode: acctCode,
+            debitPoisha: 0n,
+            creditPoisha: costPoisha,
+            description: `Returned stock removed from ${acctCode} (${returnNumber})`,
+          });
+        }
+      } else if (totalInventoryCostPoisha > 0n) {
+        lines.push({
+          accountCode: '1200',
+          debitPoisha: 0n,
+          creditPoisha: totalInventoryCostPoisha,
+          description: `Returned stock removed (${returnNumber})`,
+        });
+      }
+
+      // Route any supplier credit vs FIFO inventory book-cost variance cleanly to 5000
+      if (totalCreditPoisha > totalInventoryCostPoisha) {
+        lines.push({
+          accountCode: '5000',
+          debitPoisha: 0n,
+          creditPoisha: totalCreditPoisha - totalInventoryCostPoisha,
+          description: `Purchase return price variance credit (${returnNumber})`,
+        });
+      } else if (totalInventoryCostPoisha > totalCreditPoisha) {
+        lines.push({
+          accountCode: '5000',
+          debitPoisha: totalInventoryCostPoisha - totalCreditPoisha,
+          creditPoisha: 0n,
+          description: `Purchase return price variance loss (${returnNumber})`,
+        });
+      }
+
+      let journalEntryId: string | null = null;
+      if (lines.length >= 2) {
+        const journal = await this.ledger.postBalancedEntryInTx(tx, {
+          organizationId: user.organizationId,
+          businessId,
+          actorUserId: user.id,
+          entryDate: returnDate,
+          sourceType: JournalSourceType.PURCHASE_GRN,
+          sourceId: po.id,
+          description: `Purchase Return Debit Note ${returnNumber} (${po.poNumber} · ${po.supplier.name})`,
+          lines,
+        });
+        journalEntryId = journal.id;
+      }
+
+      const pr = await tx.purchaseReturn.create({
+        data: {
+          organizationId: user.organizationId,
+          businessId,
+          returnNumber,
+          purchaseOrderId: po.id,
+          supplierId: po.supplierId,
+          warehouseId: po.warehouseId,
+          returnDate,
+          totalCreditPoisha,
+          totalInventoryCostPoisha,
+          reason: dto.reason.trim(),
+          attachmentUrl: dto.attachmentUrl?.trim() || null,
+          note: dto.note?.trim() || null,
+          journalEntryId,
+          createdById: user.id,
+          items: {
+            create: preparedItems.map((i) => ({
+              variantId: i.variantId,
+              quantityReturned: i.quantityReturned,
+              storedQuantity: i.storedQuantity,
+              unitCreditPoisha: i.unitCreditPoisha,
+              lineCreditPoisha: i.lineCreditPoisha,
+              inventoryCostPoisha:
+                deduction.perRequestedVariant.get(i.variantId)?.totalCostPoisha ?? 0n,
+            })),
+          },
+        },
+        include: {
+          supplier: { select: { name: true, code: true } },
+          items: { include: { variant: { select: { sku: true, variantName: true } } } },
+        },
+      });
+
+      if (totalCreditPoisha > 0n) {
+        await tx.purchaseOrder.update({
+          where: { id: po.id },
+          data: { returnedPoisha: { increment: totalCreditPoisha } },
+        });
+      }
+
+      return pr;
+    });
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      action: 'PURCHASE_RETURN_CREATED',
+      entityType: 'PurchaseReturn',
+      entityId: createdReturn.id,
+      after: {
+        returnNumber: createdReturn.returnNumber,
+        poNumber: po.poNumber,
+        totalCreditPoisha: createdReturn.totalCreditPoisha,
+        totalInventoryCostPoisha: createdReturn.totalInventoryCostPoisha,
+      },
+    });
+
+    return createdReturn;
   }
 }

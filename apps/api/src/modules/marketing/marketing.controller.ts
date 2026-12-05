@@ -76,4 +76,22 @@ export class MarketingController {
       days !== undefined ? Number(days) : 30,
     );
   }
+
+  @Get('attribution')
+  @RequirePermissions('marketing:read')
+  @ApiOperation({
+    summary:
+      'P3 Ad-ROAS & UTM Campaign Attribution (Blended MER, Platform Breakdown & Campaign ROAS / CPA)',
+  })
+  attribution(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Query('days') days?: string,
+  ) {
+    return this.marketingService.getCampaignAttribution(
+      user.organizationId,
+      businessId,
+      days !== undefined ? Number(days) : 90,
+    );
+  }
 }

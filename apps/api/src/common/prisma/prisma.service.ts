@@ -5,7 +5,7 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { PrismaClient, createPrismaClient } from '@biznex/database';
+import { Prisma, PrismaClient, createPrismaClient } from '@biznex/database';
 import { apiNestLogger } from '../logging/logging.module';
 
 @Injectable()
@@ -65,5 +65,76 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
   async onModuleDestroy() {
     await this.client.$disconnect();
     this.logger.log('Disconnected from PostgreSQL database');
+  }
+
+  /**
+   * Executes a Prisma transaction with PostgreSQL transaction-local Row-Level Security (RLS)
+   * context (`app.current_organization_id`) set via `set_config(..., true)`.
+   * PgBouncer transaction-pooling safe: resets automatically on commit/rollback.
+   */
+  async withTenantContext<T>(
+    organizationId: string,
+    fn: (tx: Prisma.TransactionClient) => Promise<T>,
+  ): Promise<T> {
+    return this.client.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.current_organization_id', ${organizationId}, true)`;
+      return fn(tx);
+    });
+  }
+
+  /**
+   * Live PostgreSQL Row-Level Security (RLS) inspection against pg_tables & pg_policies.
+   */
+  async getRlsStatus(): Promise<{
+    totalTenantTables: number;
+    rlsEnabledTables: number;
+    policyProtectedTables: number;
+    coveragePct: number;
+    unprotectedTables: string[];
+  }> {
+    const rows = await this.client.$queryRaw<
+      Array<{
+        table_name: string;
+        rowsecurity: boolean;
+        has_policy: boolean;
+      }>
+    >`
+      SELECT
+        c.table_name,
+        COALESCE(t.rowsecurity, false) AS rowsecurity,
+        EXISTS (
+          SELECT 1
+          FROM pg_policies p
+          WHERE p.schemaname = 'public'
+            AND p.tablename = c.table_name
+            AND p.policyname = 'biznex_tenant_isolation'
+        ) AS has_policy
+      FROM information_schema.columns c
+      JOIN pg_tables t
+        ON t.schemaname = c.table_schema
+       AND t.tablename = c.table_name
+      WHERE c.table_schema = 'public'
+        AND c.column_name = 'organizationId'
+      ORDER BY c.table_name ASC
+    `;
+
+    const totalTenantTables = rows.length;
+    const rlsEnabledTables = rows.filter((r) => r.rowsecurity).length;
+    const policyProtectedTables = rows.filter((r) => r.rowsecurity && r.has_policy).length;
+    const unprotectedTables = rows
+      .filter((r) => !r.rowsecurity || !r.has_policy)
+      .map((r) => r.table_name);
+    const coveragePct =
+      totalTenantTables > 0
+        ? Math.round((policyProtectedTables / totalTenantTables) * 1000) / 10
+        : 100;
+
+    return {
+      totalTenantTables,
+      rlsEnabledTables,
+      policyProtectedTables,
+      coveragePct,
+      unprotectedTables,
+    };
   }
 }

@@ -35,8 +35,45 @@ export class CreateHqExpenseDto {
   @IsString()
   referenceNo?: string;
 
+  @ApiPropertyOptional({ example: 'https://r2.example.com/receipts/vps-bill.pdf' })
+  @IsOptional()
+  @IsString()
+  attachmentUrl?: string;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
   note?: string;
+}
+
+export class VoidHqExpenseDto {
+  @ApiProperty({ example: 'Duplicate billing entry' })
+  @IsString()
+  reason: string;
+}
+
+export class PostHqCapitalDto {
+  @ApiProperty({ example: 'DEPOSIT', description: 'DEPOSIT | DRAWING' })
+  @IsString()
+  direction: string;
+
+  @ApiProperty({ example: 50000 })
+  @IsNumber()
+  @Min(0.01)
+  amountBdt: number;
+
+  @ApiPropertyOptional({ default: '1010', description: '1000 HQ Cash | 1010 HQ Bank | 1020 HQ MFS' })
+  @IsOptional()
+  @IsString()
+  accountCode?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsDateString()
+  entryDate?: string;
+
+  @ApiPropertyOptional({ example: 'Monthly HQ operating fund transfer' })
+  @IsOptional()
+  @IsString()
+  description?: string;
 }

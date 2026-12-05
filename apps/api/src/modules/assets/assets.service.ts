@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { FixedAssetCategory, JournalSourceType } from '@biznex/database';
 import {
+  BalancedJournalLineInput,
   bdtToPoisha,
   computeCapexRecoverySummary,
   parseOperationalSettings,
@@ -12,7 +13,9 @@ import { AuthenticatedUser } from '../../common/auth/auth.decorators';
 import { LedgerService } from '../ledger/ledger.service';
 import {
   AllocateCapexRecoveryDto,
+  CreateAssetMaintenanceDto,
   CreateFixedAssetDto,
+  DisposeFixedAssetDto,
   RunDepreciationDto,
 } from './assets.dto';
 
@@ -46,6 +49,10 @@ export class AssetsService {
         depreciationRuns: {
           orderBy: { periodMonth: 'desc' },
           take: 6,
+        },
+        maintenanceLogs: {
+          orderBy: { maintenanceDate: 'desc' },
+          take: 5,
         },
       },
       orderBy: [{ isDisposed: 'asc' }, { purchaseDate: 'desc' }],
@@ -113,44 +120,47 @@ export class AssetsService {
     const payCode = dto.paymentAccountCode?.trim() || '1010';
     const purchaseDate = new Date(dto.purchaseDate);
 
-    const journal = await this.ledger.postBalancedEntry({
-      organizationId: user.organizationId,
-      businessId,
-      actorUserId: user.id,
-      sourceType: JournalSourceType.FIXED_ASSET,
-      entryDate: purchaseDate,
-      description: `Fixed Asset Capitalization: ${dto.name.trim()} (${assetCode})`,
-      lines: [
-        {
-          accountCode: '1500',
-          debitPoisha: purchaseCostPoisha,
-          creditPoisha: 0n,
-          description: `${dto.name.trim()} (${assetCode})`,
-        },
-        {
-          accountCode: payCode,
-          debitPoisha: 0n,
-          creditPoisha: purchaseCostPoisha,
-          description: `Asset funding via account ${payCode}`,
-        },
-      ],
-    });
-
-    const created = await this.prisma.client.fixedAsset.create({
-      data: {
+    const created = await this.prisma.client.$transaction(async (tx) => {
+      const journal = await this.ledger.postBalancedEntryInTx(tx, {
         organizationId: user.organizationId,
         businessId,
-        assetCode,
-        name: dto.name.trim(),
-        category: dto.category ?? FixedAssetCategory.MACHINERY,
-        purchaseDate,
-        purchaseCostPoisha,
-        salvageValuePoisha,
-        usefulLifeMonths: dto.usefulLifeMonths ?? 60,
-        paymentAccountCode: payCode,
-        purchaseJournalEntryId: journal.id,
-        note: dto.note?.trim() || null,
-      },
+        actorUserId: user.id,
+        sourceType: JournalSourceType.FIXED_ASSET,
+        entryDate: purchaseDate,
+        description: `Fixed Asset Capitalization: ${dto.name.trim()} (${assetCode})`,
+        lines: [
+          {
+            accountCode: '1500',
+            debitPoisha: purchaseCostPoisha,
+            creditPoisha: 0n,
+            description: `${dto.name.trim()} (${assetCode})`,
+          },
+          {
+            accountCode: payCode,
+            debitPoisha: 0n,
+            creditPoisha: purchaseCostPoisha,
+            description: `Asset funding via account ${payCode}`,
+          },
+        ],
+      });
+
+      return tx.fixedAsset.create({
+        data: {
+          organizationId: user.organizationId,
+          businessId,
+          assetCode,
+          name: dto.name.trim(),
+          category: dto.category ?? FixedAssetCategory.MACHINERY,
+          purchaseDate,
+          purchaseCostPoisha,
+          salvageValuePoisha,
+          usefulLifeMonths: dto.usefulLifeMonths ?? 60,
+          paymentAccountCode: payCode,
+          purchaseJournalEntryId: journal.id,
+          attachmentUrl: dto.attachmentUrl?.trim() || null,
+          note: dto.note?.trim() || null,
+        },
+      });
     });
 
     await this.audit.log({
@@ -222,36 +232,36 @@ export class AssetsService {
       };
     }
 
-    const journal = await this.ledger.postBalancedEntry({
-      organizationId: user.organizationId,
-      businessId,
-      actorUserId: user.id,
-      sourceType: JournalSourceType.DEPRECIATION,
-      description: `Monthly Straight-Line Depreciation (${dto.periodMonth}) — ${eligible.length} asset(s)`,
-      lines: [
-        {
-          accountCode: '6600',
-          debitPoisha: totalDepreciationPoisha,
-          creditPoisha: 0n,
-          description: `Depreciation Expense (${dto.periodMonth})`,
-        },
-        {
-          accountCode: '1510',
-          debitPoisha: 0n,
-          creditPoisha: totalDepreciationPoisha,
-          description: `Accumulated Depreciation (${dto.periodMonth})`,
-        },
-      ],
-    });
+    const journal = await this.prisma.client.$transaction(async (tx) => {
+      const posted = await this.ledger.postBalancedEntryInTx(tx, {
+        organizationId: user.organizationId,
+        businessId,
+        actorUserId: user.id,
+        sourceType: JournalSourceType.DEPRECIATION,
+        description: `Monthly Straight-Line Depreciation (${dto.periodMonth}) — ${eligible.length} asset(s)`,
+        lines: [
+          {
+            accountCode: '6600',
+            debitPoisha: totalDepreciationPoisha,
+            creditPoisha: 0n,
+            description: `Depreciation Expense (${dto.periodMonth})`,
+          },
+          {
+            accountCode: '1510',
+            debitPoisha: 0n,
+            creditPoisha: totalDepreciationPoisha,
+            description: `Accumulated Depreciation (${dto.periodMonth})`,
+          },
+        ],
+      });
 
-    await this.prisma.client.$transaction(async (tx) => {
       for (const item of eligible) {
         await tx.assetDepreciationRun.create({
           data: {
             fixedAssetId: item.assetId,
             periodMonth: dto.periodMonth,
             amountPoisha: item.amountPoisha,
-            journalEntryId: journal.id,
+            journalEntryId: posted.id,
           },
         });
         await tx.fixedAsset.update({
@@ -262,6 +272,8 @@ export class AssetsService {
           },
         });
       }
+
+      return posted;
     });
 
     return {
@@ -413,32 +425,63 @@ export class AssetsService {
         ? payback.periodOperatingProfitPoisha
         : payback.periodRevenuePoisha;
 
-    const saved = await this.prisma.client.capexRecoveryAllocation.upsert({
-      where: {
-        businessId_periodMonth: {
+    const saved = await this.prisma.client.$transaction(async (tx) => {
+      let transferJournalEntryId: string | null = null;
+      if (dto.transferCashToReserve && allocatedPoisha > 0n) {
+        const sourceAcct = dto.sourceAccountCode?.trim() || '1010';
+        const transferJournal = await this.ledger.postBalancedEntryInTx(tx, {
+          organizationId: user.organizationId,
+          businessId,
+          actorUserId: user.id,
+          sourceType: JournalSourceType.FIXED_ASSET,
+          description: `CAPEX Sinking Fund Cash Reserve Transfer (${dto.periodMonth})`,
+          lines: [
+            {
+              accountCode: '1030',
+              debitPoisha: allocatedPoisha,
+              creditPoisha: 0n,
+              description: `CAPEX Sinking Fund Reserve (${dto.periodMonth})`,
+            },
+            {
+              accountCode: sourceAcct,
+              debitPoisha: 0n,
+              creditPoisha: allocatedPoisha,
+              description: `Transferred from ${sourceAcct} into CAPEX Reserve`,
+            },
+          ],
+        });
+        transferJournalEntryId = transferJournal.id;
+      }
+
+      return tx.capexRecoveryAllocation.upsert({
+        where: {
+          businessId_periodMonth: {
+            businessId,
+            periodMonth: dto.periodMonth,
+          },
+        },
+        update: {
+          mode: payback.summary.mode,
+          ratePct: payback.summary.ratePct,
+          basisAmountPoisha,
+          allocatedPoisha,
+          ...(transferJournalEntryId ? { transferJournalEntryId } : {}),
+          note: dto.note?.trim() || null,
+          createdById: user.id,
+        },
+        create: {
+          organizationId: user.organizationId,
           businessId,
           periodMonth: dto.periodMonth,
+          mode: payback.summary.mode,
+          ratePct: payback.summary.ratePct,
+          basisAmountPoisha,
+          allocatedPoisha,
+          transferJournalEntryId,
+          note: dto.note?.trim() || null,
+          createdById: user.id,
         },
-      },
-      update: {
-        mode: payback.summary.mode,
-        ratePct: payback.summary.ratePct,
-        basisAmountPoisha,
-        allocatedPoisha,
-        note: dto.note?.trim() || null,
-        createdById: user.id,
-      },
-      create: {
-        organizationId: user.organizationId,
-        businessId,
-        periodMonth: dto.periodMonth,
-        mode: payback.summary.mode,
-        ratePct: payback.summary.ratePct,
-        basisAmountPoisha,
-        allocatedPoisha,
-        note: dto.note?.trim() || null,
-        createdById: user.id,
-      },
+      });
     });
 
     await this.audit.log({
@@ -452,9 +495,196 @@ export class AssetsService {
         periodMonth: dto.periodMonth,
         mode: saved.mode,
         allocatedPoisha,
+        transferJournalEntryId: saved.transferJournalEntryId,
       },
     });
 
     return saved;
+  }
+
+  /**
+   * Disposes or sells a Fixed Asset atomically, derecognizing 1500 & 1510
+   * and recognizing exact Disposal Gain (4040) or Loss (6900).
+   */
+  async disposeAsset(
+    user: AuthenticatedUser,
+    businessId: string,
+    assetId: string,
+    dto: DisposeFixedAssetDto,
+  ) {
+    const asset = await this.prisma.client.fixedAsset.findFirst({
+      where: { id: assetId, organizationId: user.organizationId, businessId },
+    });
+    if (!asset) throw new NotFoundException('Fixed asset not found.');
+    if (asset.isDisposed) {
+      throw new BadRequestException(`Fixed asset ${asset.assetCode} is already disposed.`);
+    }
+
+    const proceedsPoisha = bdtToPoisha(dto.proceedsBdt);
+    const payCode = dto.paymentAccountCode?.trim() || '1010';
+    const disposalDate = dto.disposalDate ? new Date(dto.disposalDate) : new Date();
+    const netBookValuePoisha =
+      asset.purchaseCostPoisha > asset.accumulatedDepPoisha
+        ? asset.purchaseCostPoisha - asset.accumulatedDepPoisha
+        : 0n;
+
+    const lines: BalancedJournalLineInput[] = [];
+    if (proceedsPoisha > 0n) {
+      lines.push({
+        accountCode: payCode,
+        debitPoisha: proceedsPoisha,
+        creditPoisha: 0n,
+        description: `Disposal proceeds for ${asset.name} (${asset.assetCode})`,
+      });
+    }
+    if (asset.accumulatedDepPoisha > 0n) {
+      lines.push({
+        accountCode: '1510',
+        debitPoisha: asset.accumulatedDepPoisha,
+        creditPoisha: 0n,
+        description: `Clear accumulated depreciation (${asset.assetCode})`,
+      });
+    }
+    if (proceedsPoisha < netBookValuePoisha) {
+      lines.push({
+        accountCode: '6900',
+        debitPoisha: netBookValuePoisha - proceedsPoisha,
+        creditPoisha: 0n,
+        description: `Loss on fixed asset disposal (${asset.assetCode})`,
+      });
+    }
+    lines.push({
+      accountCode: '1500',
+      debitPoisha: 0n,
+      creditPoisha: asset.purchaseCostPoisha,
+      description: `Derecognize fixed asset cost (${asset.assetCode})`,
+    });
+    if (proceedsPoisha > netBookValuePoisha) {
+      lines.push({
+        accountCode: '4040',
+        debitPoisha: 0n,
+        creditPoisha: proceedsPoisha - netBookValuePoisha,
+        description: `Gain on fixed asset disposal (${asset.assetCode})`,
+      });
+    }
+
+    const updated = await this.prisma.client.$transaction(async (tx) => {
+      const journal = await this.ledger.postBalancedEntryInTx(tx, {
+        organizationId: user.organizationId,
+        businessId,
+        actorUserId: user.id,
+        sourceType: JournalSourceType.FIXED_ASSET,
+        sourceId: asset.id,
+        entryDate: disposalDate,
+        description: `Fixed Asset Disposal: ${asset.name} (${asset.assetCode})`,
+        lines,
+      });
+
+      return tx.fixedAsset.update({
+        where: { id: asset.id },
+        data: {
+          isDisposed: true,
+          disposedAt: disposalDate,
+          disposalProceedsPoisha: proceedsPoisha,
+          disposalJournalEntryId: journal.id,
+          note: dto.note?.trim()
+            ? `${asset.note ? `${asset.note} · ` : ''}Disposed: ${dto.note.trim()}`
+            : asset.note,
+        },
+      });
+    });
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      action: 'FIXED_ASSET_DISPOSED',
+      entityType: 'FixedAsset',
+      entityId: asset.id,
+      after: {
+        assetCode: asset.assetCode,
+        proceedsPoisha,
+        netBookValuePoisha,
+        gainOrLossPoisha: proceedsPoisha - netBookValuePoisha,
+      },
+    });
+
+    return updated;
+  }
+
+  async listAssetMaintenance(
+    organizationId: string,
+    businessId: string,
+    assetId: string,
+  ) {
+    return this.prisma.client.assetMaintenanceLog.findMany({
+      where: { organizationId, businessId, fixedAssetId: assetId },
+      include: { createdBy: { select: { fullName: true } } },
+      orderBy: { maintenanceDate: 'desc' },
+      take: 100,
+    });
+  }
+
+  async logAssetMaintenance(
+    user: AuthenticatedUser,
+    businessId: string,
+    assetId: string,
+    dto: CreateAssetMaintenanceDto,
+  ) {
+    const asset = await this.prisma.client.fixedAsset.findFirst({
+      where: { id: assetId, organizationId: user.organizationId, businessId },
+    });
+    if (!asset) throw new NotFoundException('Fixed asset not found.');
+
+    const costPoisha = bdtToPoisha(dto.costBdt);
+    const payCode = dto.paymentAccountCode?.trim() || '1000';
+    const maintenanceDate = dto.maintenanceDate
+      ? new Date(dto.maintenanceDate)
+      : new Date();
+
+    return this.prisma.client.$transaction(async (tx) => {
+      let journalEntryId: string | null = null;
+      if (costPoisha > 0n) {
+        const journal = await this.ledger.postBalancedEntryInTx(tx, {
+          organizationId: user.organizationId,
+          businessId,
+          actorUserId: user.id,
+          sourceType: JournalSourceType.EXPENSE,
+          sourceId: asset.id,
+          entryDate: maintenanceDate,
+          description: `Machine Maintenance (${asset.assetCode}): ${dto.description.trim()}`,
+          lines: [
+            {
+              accountCode: '6500',
+              debitPoisha: costPoisha,
+              creditPoisha: 0n,
+              description: `${asset.name} maintenance: ${dto.description.trim()}`,
+            },
+            {
+              accountCode: payCode,
+              debitPoisha: 0n,
+              creditPoisha: costPoisha,
+              description: `Paid via ${payCode}`,
+            },
+          ],
+        });
+        journalEntryId = journal.id;
+      }
+
+      return tx.assetMaintenanceLog.create({
+        data: {
+          organizationId: user.organizationId,
+          businessId,
+          fixedAssetId: asset.id,
+          maintenanceDate,
+          description: dto.description.trim(),
+          costPoisha,
+          vendorName: dto.vendorName?.trim() || null,
+          paymentAccountCode: payCode,
+          journalEntryId,
+          createdById: user.id,
+        },
+      });
+    });
   }
 }

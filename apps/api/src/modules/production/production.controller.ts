@@ -21,15 +21,20 @@ import {
   CompleteProductionOrderDto,
   ConsumeMtoMaterialDto,
   CreateBomDto,
+  CreateCustomerMaterialLotDto,
   CreateFabricationJobDto,
   CreateMtoJobDto,
   CreateProductionOrderDto,
+  CreateSheetRemnantDto,
   LogScrapDto,
   MaterialTrueUpDto,
+  MoveCustomerMaterialDto,
   QuickDailyOutputDto,
+  RecordMtoJobPaymentDto,
   SellScrapDto,
   StartProductionOrderDto,
   UpdateMtoJobDto,
+  UpdateSheetRemnantStatusDto,
 } from './production.dto';
 
 @ApiTags('Production, BOM & Custom MTO Jobs')
@@ -254,6 +259,26 @@ export class ProductionController {
     return this.productionService.getScrapSummary(user.organizationId, businessId);
   }
 
+  @Get('cost-analytics')
+  @RequirePermissions('production:read')
+  @ApiOperation({
+    summary:
+      'P2 Management Analytics: Variable vs Full Loaded Manufacturing Unit Cost (Khamari) & Laser Machine-Hour Profitability (Cutnex)',
+  })
+  costAnalytics(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Query('period') period?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    return this.productionService.getCostAnalytics(
+      user.organizationId,
+      businessId,
+      { period, from, to },
+    );
+  }
+
   @Post('scrap/log')
   @RequirePermissions('production:manage')
   @ApiOperation({ summary: 'Log daily offcut/wastage in kg (optionally deduct unusable sq.ft. from sheet stock)' })
@@ -274,5 +299,115 @@ export class ProductionController {
     @Body() dto: SellScrapDto,
   ) {
     return this.productionService.sellScrap(user, businessId, dto);
+  }
+
+  // --- Cutnex Sheet Remnants, Customer Material Custody & Job Payments/Invoices ---
+
+  @Get('remnants')
+  @RequirePermissions('production:read')
+  @ApiOperation({ summary: 'List reusable rectangular sheet remnants on the Cutnex offcut rack' })
+  listRemnants(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Query('status') status?: string,
+  ) {
+    return this.productionService.listSheetRemnants(
+      user.organizationId,
+      businessId,
+      status,
+    );
+  }
+
+  @Post('remnants')
+  @RequirePermissions('production:manage')
+  @ApiOperation({ summary: 'Register a usable rectangular metal sheet remnant' })
+  createRemnant(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Body() dto: CreateSheetRemnantDto,
+  ) {
+    return this.productionService.createSheetRemnant(user, businessId, dto);
+  }
+
+  @Patch('remnants/:remnantId/status')
+  @RequirePermissions('production:manage')
+  @ApiOperation({ summary: 'Mark a sheet remnant as CONSUMED (by job), SCRAPPED, or AVAILABLE' })
+  updateRemnantStatus(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('remnantId') remnantId: string,
+    @Body() dto: UpdateSheetRemnantStatusDto,
+  ) {
+    return this.productionService.updateSheetRemnantStatus(
+      user,
+      businessId,
+      remnantId,
+      dto,
+    );
+  }
+
+  @Get('customer-materials')
+  @RequirePermissions('production:read')
+  @ApiOperation({ summary: 'List off-balance-sheet customer-supplied material custody lots' })
+  listCustomerMaterials(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Query('status') status?: string,
+  ) {
+    return this.productionService.listCustomerMaterialLots(
+      user.organizationId,
+      businessId,
+      status,
+    );
+  }
+
+  @Post('customer-materials')
+  @RequirePermissions('production:manage')
+  @ApiOperation({ summary: 'Receive customer-supplied sheet lot into off-balance-sheet custody' })
+  createCustomerMaterialLot(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Body() dto: CreateCustomerMaterialLotDto,
+  ) {
+    return this.productionService.createCustomerMaterialLot(user, businessId, dto);
+  }
+
+  @Post('customer-materials/:lotId/move')
+  @RequirePermissions('production:manage')
+  @ApiOperation({ summary: 'Record cut, return, or scrap movement against a customer material custody lot' })
+  moveCustomerMaterial(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('lotId') lotId: string,
+    @Body() dto: MoveCustomerMaterialDto,
+  ) {
+    return this.productionService.moveCustomerMaterial(user, businessId, lotId, dto);
+  }
+
+  @Post('mto/:jobId/payments')
+  @RequirePermissions('production:manage')
+  @ApiOperation({ summary: 'Collect due payment or advance deposit on a Cutnex MTO / fabrication job' })
+  recordMtoJobPayment(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('jobId') jobId: string,
+    @Body() dto: RecordMtoJobPaymentDto,
+  ) {
+    return this.productionService.recordMtoJobPayment(user, businessId, jobId, dto);
+  }
+
+  @Get('mto/:jobId/invoice')
+  @RequirePermissions('production:read')
+  @ApiOperation({ summary: 'Get printable Job Invoice payload (material vs cutting breakdown & payment ledger)' })
+  getMtoJobInvoice(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('jobId') jobId: string,
+  ) {
+    return this.productionService.getMtoJobInvoice(
+      user.organizationId,
+      businessId,
+      jobId,
+    );
   }
 }

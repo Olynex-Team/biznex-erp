@@ -3,12 +3,14 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { Prisma, WebhookDeliveryStatus, WebsiteConnector } from '@biznex/database';
 import { loggedFetch } from '@biznex/logger';
 import { CredentialVaultService } from '../crypto/credential-vault.service';
 import { apiNestLogger } from '../logging/logging.module';
 import { PrismaService } from '../prisma/prisma.service';
+import { QueueProducerService } from '../queues/queue-producer.service';
 import {
   signWebhookPayload,
   truncateResponseSnippet,
@@ -21,6 +23,7 @@ export class WebhookDispatcherService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly vault: CredentialVaultService,
+    @Optional() private readonly queues?: QueueProducerService,
   ) {}
 
   async deliverToConnector(
@@ -177,6 +180,29 @@ export class WebhookDispatcherService {
         },
       });
       if (connectors.length === 0) return [];
+
+      // If BullMQ + Redis is configured, offload delivery with 5x exponential backoff to apps/worker
+      if (this.queues?.isEnabled()) {
+        const queuedResults = await Promise.allSettled(
+          connectors
+            .filter((c) => Boolean(c.webhookUrl))
+            .map(async (c) => {
+              const enq = await this.queues!.enqueueWebhookDelivery({
+                organizationId,
+                businessId,
+                connectorId: c.id,
+                event: eventName,
+                targetUrl: c.webhookUrl!,
+                payload,
+              });
+              if (enq.queued) {
+                return { queued: true, connectorId: c.id, jobId: enq.jobId };
+              }
+              return this.deliverToConnector(c, eventName, payload);
+            }),
+        );
+        return queuedResults;
+      }
 
       return await Promise.allSettled(
         connectors

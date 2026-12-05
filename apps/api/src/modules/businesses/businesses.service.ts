@@ -31,6 +31,7 @@ import {
   UpdateFeatureFlagsDto,
   UpdateOperationalSettingsDto,
   UpdateWebsiteConnectorDto,
+  UpsertExternalSkuMappingDto,
 } from './businesses.dto';
 
 @Injectable()
@@ -658,5 +659,125 @@ export class BusinessesService {
       businessId,
       connectorId,
     );
+  }
+
+  async listSkuMappings(user: AuthenticatedUser, businessId: string) {
+    return this.prisma.client.externalSkuMapping.findMany({
+      where: { organizationId: user.organizationId, businessId },
+      include: {
+        variant: {
+          select: {
+            id: true,
+            sku: true,
+            variantName: true,
+            retailPricePoisha: true,
+            product: { select: { id: true, name: true } },
+          },
+        },
+        connector: {
+          select: { id: true, name: true, domain: true },
+        },
+      },
+      orderBy: { externalSku: 'asc' },
+    });
+  }
+
+  async upsertSkuMapping(
+    user: AuthenticatedUser,
+    businessId: string,
+    dto: UpsertExternalSkuMappingDto,
+  ) {
+    const externalSku = dto.externalSku.trim();
+    const variant = await this.prisma.client.productVariant.findFirst({
+      where: {
+        id: dto.variantId,
+        organizationId: user.organizationId,
+        businessId,
+      },
+      select: { id: true, sku: true },
+    });
+    if (!variant) {
+      throw new NotFoundException('Target ProductVariant not found in this business.');
+    }
+
+    const mapping = await this.prisma.client.externalSkuMapping.upsert({
+      where: {
+        businessId_externalSku: {
+          businessId,
+          externalSku,
+        },
+      },
+      create: {
+        organizationId: user.organizationId,
+        businessId,
+        connectorId: dto.connectorId ?? null,
+        externalSku,
+        variantId: variant.id,
+        note: dto.note?.trim() || null,
+      },
+      update: {
+        connectorId: dto.connectorId ?? null,
+        variantId: variant.id,
+        note: dto.note?.trim() || null,
+      },
+      include: {
+        variant: {
+          select: {
+            id: true,
+            sku: true,
+            variantName: true,
+            product: { select: { id: true, name: true } },
+          },
+        },
+        connector: {
+          select: { id: true, name: true, domain: true },
+        },
+      },
+    });
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      action: 'EXTERNAL_SKU_MAPPING_UPSERTED',
+      entityType: 'ExternalSkuMapping',
+      entityId: mapping.id,
+      after: { externalSku, variantId: variant.id, canonicalSku: variant.sku },
+    });
+
+    return mapping;
+  }
+
+  async deleteSkuMapping(
+    user: AuthenticatedUser,
+    businessId: string,
+    mappingId: string,
+  ) {
+    const existing = await this.prisma.client.externalSkuMapping.findFirst({
+      where: {
+        id: mappingId,
+        organizationId: user.organizationId,
+        businessId,
+      },
+    });
+    if (!existing) {
+      throw new NotFoundException('External SKU mapping not found.');
+    }
+
+    await this.prisma.client.externalSkuMapping.delete({
+      where: { id: mappingId },
+    });
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      action: 'EXTERNAL_SKU_MAPPING_DELETED',
+      entityType: 'ExternalSkuMapping',
+      entityId: mappingId,
+      before: { externalSku: existing.externalSku, variantId: existing.variantId },
+    });
+
+    return { deleted: true, id: mappingId };
   }
 }

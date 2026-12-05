@@ -75,6 +75,18 @@ export const BusinessOperationalSettingsSchema = z.object({
     .default('REVENUE_PCT'),
   capexRecoveryPct: z.number().min(0).max(100).default(10),
   includeDepreciationInOperatingPnl: z.boolean().default(false),
+  expenseApprovalThresholdBdt: z.number().min(0).default(0),
+  poApprovalThresholdBdt: z.number().min(0).default(0),
+  autoAlertPhone: z.string().max(30).default(''),
+  enableLowStockAlerts: z.boolean().default(true),
+  enableFefoExpiryAlerts: z.boolean().default(true),
+  enableAutoCourierPolling: z.boolean().default(true),
+  vatEnabled: z.boolean().default(false),
+  binNumber: z.string().max(40).default(''),
+  tinNumber: z.string().max(40).default(''),
+  defaultVatRatePct: z.number().min(0).max(100).default(15),
+  vatPricingMode: z.enum(['INCLUSIVE', 'EXCLUSIVE']).default('INCLUSIVE'),
+  mushakSeriesPrefix: z.string().max(12).default('M63'),
   whatsappTemplates: WhatsAppTemplatesSchema.default({
     confirmBn:
       'আসসালামু আলাইকুম {name}, {businessName} থেকে আপনার অর্ডার #{orderNumber} (মোট ৳{total}) কনফার্ম করা হয়েছে। শীঘ্রই পার্সেল পাঠানো হবে।',

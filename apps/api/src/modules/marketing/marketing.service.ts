@@ -67,46 +67,50 @@ export class MarketingService {
     }
 
     const payCode = dto.paymentAccountCode || '1010';
-    const journal = await this.ledger.postBalancedEntry({
-      organizationId: user.organizationId,
-      businessId,
-      actorUserId: user.id,
-      sourceType: JournalSourceType.EXPENSE,
-      entryDate: new Date(dto.spendDate),
-      description: `Ad Spend (${dto.platform}${dto.campaignName ? ` · ${dto.campaignName}` : ''})`,
-      lines: [
-        {
-          accountCode: '6000',
-          debitPoisha: bdtAmountPoisha,
-          creditPoisha: 0n,
-          description: dto.campaignName || `${dto.platform} Ad Spend`,
-        },
-        {
-          accountCode: payCode,
-          debitPoisha: 0n,
-          creditPoisha: bdtAmountPoisha,
-          description: `Ad payment (${dto.platform})`,
-        },
-      ],
-    });
+    const spendDate = new Date(dto.spendDate);
 
-    return this.prisma.client.adSpendEntry.create({
-      data: {
+    return this.prisma.client.$transaction(async (tx) => {
+      const journal = await this.ledger.postBalancedEntryInTx(tx, {
         organizationId: user.organizationId,
         businessId,
-        spendDate: new Date(dto.spendDate),
-        platform: dto.platform as AdPlatform,
-        productId: dto.productId || null,
-        campaignName: dto.campaignName?.trim() || null,
-        usdAmountCents,
-        exchangeRatePoishaPerUsd,
-        bdtAmountPoisha,
-        paymentAccountCode: payCode,
-        note: dto.note?.trim() || null,
-        journalEntryId: journal.id,
-        createdById: user.id,
-      },
-      include: { product: { select: { id: true, name: true } } },
+        actorUserId: user.id,
+        sourceType: JournalSourceType.EXPENSE,
+        entryDate: spendDate,
+        description: `Ad Spend (${dto.platform}${dto.campaignName ? ` · ${dto.campaignName}` : ''})`,
+        lines: [
+          {
+            accountCode: '6000',
+            debitPoisha: bdtAmountPoisha,
+            creditPoisha: 0n,
+            description: dto.campaignName || `${dto.platform} Ad Spend`,
+          },
+          {
+            accountCode: payCode,
+            debitPoisha: 0n,
+            creditPoisha: bdtAmountPoisha,
+            description: `Ad payment (${dto.platform})`,
+          },
+        ],
+      });
+
+      return tx.adSpendEntry.create({
+        data: {
+          organizationId: user.organizationId,
+          businessId,
+          spendDate,
+          platform: dto.platform as AdPlatform,
+          productId: dto.productId || null,
+          campaignName: dto.campaignName?.trim() || null,
+          usdAmountCents,
+          exchangeRatePoishaPerUsd,
+          bdtAmountPoisha,
+          paymentAccountCode: payCode,
+          note: dto.note?.trim() || null,
+          journalEntryId: journal.id,
+          createdById: user.id,
+        },
+        include: { product: { select: { id: true, name: true } } },
+      });
     });
   }
 
@@ -700,5 +704,212 @@ export class MarketingService {
     });
 
     return { deleted: true, id: entry.id };
+  }
+
+  /**
+   * P3 Ad-ROAS & UTM Campaign Attribution Engine:
+   * Correlates manual AdSpendEntry rows (by platform & campaignName) against
+   * website/online orders (by utmSource / utmCampaign / fbclid) to compute
+   * Blended MER, Delivered CPA, Platform Spend, and Campaign-level ROAS & Return Rate.
+   */
+  async getCampaignAttribution(
+    organizationId: string,
+    businessId: string,
+    days = 90,
+  ) {
+    const cutoff =
+      days > 0 ? new Date(Date.now() - days * 24 * 60 * 60 * 1000) : null;
+
+    const [adEntries, orders] = await Promise.all([
+      this.prisma.client.adSpendEntry.findMany({
+        where: {
+          organizationId,
+          businessId,
+          ...(cutoff ? { spendDate: { gte: cutoff } } : {}),
+        },
+        select: {
+          platform: true,
+          campaignName: true,
+          bdtAmountPoisha: true,
+        },
+      }),
+      this.prisma.client.order.findMany({
+        where: {
+          organizationId,
+          businessId,
+          isOfflineSale: false,
+          ...(cutoff ? { createdAt: { gte: cutoff } } : {}),
+        },
+        select: {
+          status: true,
+          totalPoisha: true,
+          utmSource: true,
+          utmCampaign: true,
+          fbclid: true,
+        },
+      }),
+    ]);
+
+    let totalAdSpendPoisha = 0n;
+    let totalDeliveredRevenuePoisha = 0n;
+    let totalDeliveredOrders = 0;
+
+    const platformMap = new Map<
+      string,
+      {
+        platform: string;
+        adSpendPoisha: bigint;
+        attributedOrders: number;
+        deliveredOrders: number;
+        returnedOrders: number;
+        deliveredRevenuePoisha: bigint;
+      }
+    >();
+
+    const campaignMap = new Map<
+      string,
+      {
+        campaign: string;
+        platform: string;
+        adSpendPoisha: bigint;
+        rawOrders: number;
+        deliveredOrders: number;
+        returnedOrders: number;
+        deliveredRevenuePoisha: bigint;
+      }
+    >();
+
+    const ensurePlatform = (platform: string) => {
+      const key = platform.toUpperCase();
+      let row = platformMap.get(key);
+      if (!row) {
+        row = {
+          platform: key,
+          adSpendPoisha: 0n,
+          attributedOrders: 0,
+          deliveredOrders: 0,
+          returnedOrders: 0,
+          deliveredRevenuePoisha: 0n,
+        };
+        platformMap.set(key, row);
+      }
+      return row;
+    };
+
+    const ensureCampaign = (campaign: string, platform: string) => {
+      const key = campaign.trim().toLowerCase() || '(unattributed)';
+      let row = campaignMap.get(key);
+      if (!row) {
+        row = {
+          campaign: campaign.trim() || '(Unattributed / Direct)',
+          platform: platform.toUpperCase(),
+          adSpendPoisha: 0n,
+          rawOrders: 0,
+          deliveredOrders: 0,
+          returnedOrders: 0,
+          deliveredRevenuePoisha: 0n,
+        };
+        campaignMap.set(key, row);
+      }
+      return row;
+    };
+
+    for (const ad of adEntries) {
+      totalAdSpendPoisha += ad.bdtAmountPoisha;
+      const pRow = ensurePlatform(ad.platform);
+      pRow.adSpendPoisha += ad.bdtAmountPoisha;
+      const cRow = ensureCampaign(ad.campaignName || `${ad.platform} General`, ad.platform);
+      cRow.adSpendPoisha += ad.bdtAmountPoisha;
+    }
+
+    for (const ord of orders) {
+      const isDelivered =
+        ord.status === OrderStatus.DELIVERED ||
+        ord.status === OrderStatus.PARTIAL_DELIVERED;
+      const isReturned = ord.status === OrderStatus.RETURNED;
+
+      if (isDelivered) {
+        totalDeliveredOrders++;
+        totalDeliveredRevenuePoisha += ord.totalPoisha;
+      }
+
+      const src = (ord.utmSource || '').toLowerCase();
+      const inferredPlatform = ord.fbclid || src.includes('fb') || src.includes('meta') || src.includes('ig')
+        ? 'META'
+        : src.includes('google') || src.includes('gclid')
+          ? 'GOOGLE'
+          : src.includes('tiktok')
+            ? 'TIKTOK'
+            : 'OTHER';
+
+      const pRow = ensurePlatform(inferredPlatform);
+      pRow.attributedOrders++;
+      if (isDelivered) {
+        pRow.deliveredOrders++;
+        pRow.deliveredRevenuePoisha += ord.totalPoisha;
+      }
+      if (isReturned) pRow.returnedOrders++;
+
+      const campName = ord.utmCampaign?.trim() || `${inferredPlatform} General`;
+      const cRow = ensureCampaign(campName, inferredPlatform);
+      cRow.rawOrders++;
+      if (isDelivered) {
+        cRow.deliveredOrders++;
+        cRow.deliveredRevenuePoisha += ord.totalPoisha;
+      }
+      if (isReturned) cRow.returnedOrders++;
+    }
+
+    const blendedMer =
+      totalAdSpendPoisha > 0n
+        ? Math.round(
+            (Number(totalDeliveredRevenuePoisha) / Number(totalAdSpendPoisha)) * 100,
+          ) / 100
+        : 0;
+    const blendedDeliveredCpaPoisha =
+      totalDeliveredOrders > 0
+        ? totalAdSpendPoisha / BigInt(totalDeliveredOrders)
+        : 0n;
+
+    return {
+      periodDays: days,
+      summary: {
+        totalAdSpendPoisha,
+        totalDeliveredRevenuePoisha,
+        totalDeliveredOrders,
+        blendedMer,
+        blendedDeliveredCpaPoisha,
+      },
+      byPlatform: [...platformMap.values()].map((p) => {
+        const roas =
+          p.adSpendPoisha > 0n
+            ? Math.round(
+                (Number(p.deliveredRevenuePoisha) / Number(p.adSpendPoisha)) * 100,
+              ) / 100
+            : 0;
+        const deliveredCpaPoisha =
+          p.deliveredOrders > 0 ? p.adSpendPoisha / BigInt(p.deliveredOrders) : 0n;
+        const shipped = p.deliveredOrders + p.returnedOrders;
+        const returnRatePct =
+          shipped > 0 ? Math.round((p.returnedOrders / shipped) * 1000) / 10 : 0;
+        return { ...p, roas, deliveredCpaPoisha, returnRatePct };
+      }),
+      byCampaign: [...campaignMap.values()]
+        .map((c) => {
+          const roas =
+            c.adSpendPoisha > 0n
+              ? Math.round(
+                  (Number(c.deliveredRevenuePoisha) / Number(c.adSpendPoisha)) * 100,
+                ) / 100
+              : 0;
+          const deliveredCpaPoisha =
+            c.deliveredOrders > 0 ? c.adSpendPoisha / BigInt(c.deliveredOrders) : 0n;
+          const shipped = c.deliveredOrders + c.returnedOrders;
+          const returnRatePct =
+            shipped > 0 ? Math.round((c.returnedOrders / shipped) * 1000) / 10 : 0;
+          return { ...c, roas, deliveredCpaPoisha, returnRatePct };
+        })
+        .sort((a, b) => Number(b.deliveredRevenuePoisha - a.deliveredRevenuePoisha)),
+    };
   }
 }

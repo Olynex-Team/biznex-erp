@@ -91,6 +91,43 @@ export class ConnectController {
     private readonly couriersService: CouriersService,
   ) {}
 
+  /**
+   * P1: Resolve storefront external SKUs / product slugs via ExternalSkuMapping table
+   * (case-insensitive matching so "khamari-smart-weeder" maps seamlessly to "KHM-NIRANI-STD").
+   */
+  private async resolveExternalSkuMap(
+    organizationId: string,
+    businessId: string,
+    rawSkus: string[],
+  ): Promise<Map<string, { variantId: string; sku: string }>> {
+    const cleaned = [...new Set(rawSkus.map((s) => s.trim()).filter(Boolean))];
+    if (cleaned.length === 0) return new Map();
+
+    const candidates = [
+      ...new Set(cleaned.flatMap((s) => [s, s.toLowerCase(), s.toUpperCase()])),
+    ];
+
+    const mappings = await this.prisma.client.externalSkuMapping.findMany({
+      where: {
+        organizationId,
+        businessId,
+        externalSku: { in: candidates },
+      },
+      include: {
+        variant: { select: { id: true, sku: true } },
+      },
+    });
+
+    const map = new Map<string, { variantId: string; sku: string }>();
+    for (const m of mappings) {
+      map.set(m.externalSku.toLowerCase(), {
+        variantId: m.variant.id,
+        sku: m.variant.sku,
+      });
+    }
+    return map;
+  }
+
   @Post('orders')
   @ApiOperation({
     summary:
@@ -105,6 +142,12 @@ export class ConnectController {
     const payStatus = dto.paymentStatus
       ? (dto.paymentStatus.toUpperCase() as PaymentStatus)
       : undefined;
+
+    const skuMap = await this.resolveExternalSkuMap(
+      ctx.organizationId,
+      ctx.businessId,
+      dto.items.map((i) => i.externalSku),
+    );
 
     const { order, deduplicated } = await this.ordersService.createOrderInternal({
       organizationId: ctx.organizationId,
@@ -121,14 +164,18 @@ export class ConnectController {
       upazila: dto.customer.upazila,
       customerIp: dto.customerIp || req.ip,
       customerNote: dto.note,
-      items: dto.items.map((i) => ({
-        sku: i.externalSku,
-        title: i.title,
-        quantity: i.quantity,
-        unitPriceBdt: i.unitPriceBdt,
-        variantLabel: i.variantLabel,
-        mtoSpec: i.mtoSpec,
-      })),
+      items: dto.items.map((i) => {
+        const mapped = skuMap.get(i.externalSku.trim().toLowerCase());
+        return {
+          variantId: mapped?.variantId,
+          sku: mapped?.sku ?? i.externalSku,
+          title: i.title,
+          quantity: i.quantity,
+          unitPriceBdt: i.unitPriceBdt,
+          variantLabel: i.variantLabel,
+          mtoSpec: i.mtoSpec,
+        };
+      }),
       deliveryChargeBdt: dto.deliveryChargeBdt ?? 0,
       discountBdt: dto.discountBdt ?? 0,
       paymentMethod: Object.values(PaymentMethod).includes(method)
@@ -205,15 +252,37 @@ export class ConnectController {
     @Query('skus') skusRaw?: string,
   ) {
     const ctx = req.websiteContext;
-    const skuList = (skusRaw || '')
+    const rawRequested = (skusRaw || '')
       .split(',')
-      .map((s) => s.trim().toUpperCase())
+      .map((s) => s.trim())
       .filter(Boolean);
+
+    const skuMap = await this.resolveExternalSkuMap(
+      ctx.organizationId,
+      ctx.businessId,
+      rawRequested,
+    );
+
+    const canonicalSkuSet = new Set<string>();
+    const requestedExternalByVariantId = new Map<string, string[]>();
+    for (const raw of rawRequested) {
+      const mapped = skuMap.get(raw.toLowerCase());
+      if (mapped) {
+        canonicalSkuSet.add(mapped.sku);
+        const list = requestedExternalByVariantId.get(mapped.variantId) || [];
+        list.push(raw);
+        requestedExternalByVariantId.set(mapped.variantId, list);
+      } else {
+        canonicalSkuSet.add(raw.toUpperCase());
+      }
+    }
+    const skuList = Array.from(canonicalSkuSet);
 
     const variants = await this.prisma.client.productVariant.findMany({
       where: {
         businessId: ctx.businessId,
         isActive: true,
+        product: { isActive: true, isSellableOnline: true },
         ...(skuList.length > 0 ? { sku: { in: skuList } } : {}),
       },
       include: {
@@ -238,8 +307,10 @@ export class ConnectController {
       businessId: ctx.businessId,
       items: variants.map((v) => {
         const available = computeSellableStock(v.product, v);
+        const mappedExternalSkus = requestedExternalByVariantId.get(v.id) ?? [];
         return {
           sku: v.sku,
+          externalSkus: mappedExternalSkus,
           quantityAvailable: available,
           inStock: available > 0,
         };
@@ -267,6 +338,7 @@ export class ConnectController {
         organizationId: ctx.organizationId,
         businessId: ctx.businessId,
         isActive: true,
+        isSellableOnline: true,
         ...(category ? { category: { equals: category, mode: 'insensitive' } } : {}),
         ...(collection ? { collections: { has: collection } } : {}),
         ...(search
@@ -528,12 +600,25 @@ export class ConnectController {
 
     const ctx = req.websiteContext;
     const normalized = parseWooCommerceOrderPayload(payload);
+    const skuMap = await this.resolveExternalSkuMap(
+      ctx.organizationId,
+      ctx.businessId,
+      normalized.items.map((i) => i.sku),
+    );
 
     const { order, deduplicated } = await this.ordersService.createOrderInternal({
       organizationId: ctx.organizationId,
       businessId: ctx.businessId,
       source: OrderSource.WEBSITE,
       ...normalized,
+      items: normalized.items.map((i) => {
+        const mapped = skuMap.get(i.sku.trim().toLowerCase());
+        return {
+          ...i,
+          variantId: mapped?.variantId,
+          sku: mapped?.sku ?? i.sku,
+        };
+      }),
     });
 
     return {
@@ -560,12 +645,25 @@ export class ConnectController {
 
     const ctx = req.websiteContext;
     const normalized = parseShopifyOrderPayload(payload);
+    const skuMap = await this.resolveExternalSkuMap(
+      ctx.organizationId,
+      ctx.businessId,
+      normalized.items.map((i) => i.sku),
+    );
 
     const { order, deduplicated } = await this.ordersService.createOrderInternal({
       organizationId: ctx.organizationId,
       businessId: ctx.businessId,
       source: OrderSource.WEBSITE,
       ...normalized,
+      items: normalized.items.map((i) => {
+        const mapped = skuMap.get(i.sku.trim().toLowerCase());
+        return {
+          ...i,
+          variantId: mapped?.variantId,
+          sku: mapped?.sku ?? i.sku,
+        };
+      }),
     });
 
     return {

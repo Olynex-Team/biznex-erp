@@ -6,6 +6,7 @@ import {
   IsOptional,
   IsString,
   IsUrl,
+  IsUUID,
   Length,
   Matches,
 } from 'class-validator';
@@ -258,6 +259,63 @@ export class UpdateOperationalSettingsDto {
 
   @ApiPropertyOptional()
   @IsOptional()
+  expenseApprovalThresholdBdt?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  poApprovalThresholdBdt?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  autoAlertPhone?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  enableLowStockAlerts?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  enableFefoExpiryAlerts?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  enableAutoCourierPolling?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  vatEnabled?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  binNumber?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  tinNumber?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  defaultVatRatePct?: number;
+
+  @ApiPropertyOptional({ enum: ['INCLUSIVE', 'EXCLUSIVE'] })
+  @IsOptional()
+  @IsString()
+  vatPricingMode?: 'INCLUSIVE' | 'EXCLUSIVE';
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  mushakSeriesPrefix?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
   @IsObject()
   whatsappTemplates?: Record<string, string>;
 
@@ -283,4 +341,26 @@ export class UpdateWebsiteConnectorDto {
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+}
+
+
+export class UpsertExternalSkuMappingDto {
+  @ApiProperty({ example: 'khamari-smart-weeder' })
+  @IsString()
+  @Length(1, 120)
+  externalSku: string;
+
+  @ApiProperty({ description: 'Target Biznex ProductVariant UUID' })
+  @IsUUID()
+  variantId: string;
+
+  @ApiPropertyOptional({ description: 'Optional specific WebsiteConnector UUID' })
+  @IsOptional()
+  @IsUUID()
+  connectorId?: string;
+
+  @ApiPropertyOptional({ example: 'Maps Khamari landing page slug to Smart Nirani SKU' })
+  @IsOptional()
+  @IsString()
+  note?: string;
 }

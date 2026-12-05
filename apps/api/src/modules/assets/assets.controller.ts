@@ -18,7 +18,9 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AssetsService } from './assets.service';
 import {
   AllocateCapexRecoveryDto,
+  CreateAssetMaintenanceDto,
   CreateFixedAssetDto,
+  DisposeFixedAssetDto,
   RunDepreciationDto,
 } from './assets.dto';
 
@@ -87,5 +89,44 @@ export class AssetsController {
     @Body() dto: RunDepreciationDto,
   ) {
     return this.assetsService.runMonthlyDepreciation(user, businessId, dto);
+  }
+
+  @Post(':assetId/dispose')
+  @RequirePermissions('accounting:post')
+  @ApiOperation({ summary: 'Dispose or sell a fixed asset with atomic gain/loss double-entry journal' })
+  disposeAsset(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('assetId') assetId: string,
+    @Body() dto: DisposeFixedAssetDto,
+  ) {
+    return this.assetsService.disposeAsset(user, businessId, assetId, dto);
+  }
+
+  @Get(':assetId/maintenance')
+  @RequirePermissions('accounting:read')
+  @ApiOperation({ summary: 'List maintenance & servicing logs for a fixed asset' })
+  listMaintenance(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('assetId') assetId: string,
+  ) {
+    return this.assetsService.listAssetMaintenance(
+      user.organizationId,
+      businessId,
+      assetId,
+    );
+  }
+
+  @Post(':assetId/maintenance')
+  @RequirePermissions('accounting:post')
+  @ApiOperation({ summary: 'Log fixed asset maintenance/servicing (auto-posts Dr 6500 / Cr Cash/Bank)' })
+  logMaintenance(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('assetId') assetId: string,
+    @Body() dto: CreateAssetMaintenanceDto,
+  ) {
+    return this.assetsService.logAssetMaintenance(user, businessId, assetId, dto);
   }
 }

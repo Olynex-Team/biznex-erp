@@ -21,6 +21,8 @@ import {
   AddOrderNoteDto,
   BulkUpdateOrderStatusDto,
   CreateManualOrderDto,
+  CreateOrderExchangeDto,
+  CreateOrderRefundDto,
   CreatePosSaleDto,
   OrderPicklistDto,
   UpdateOrderDto,
@@ -221,5 +223,35 @@ export class OrdersController {
     @Body() dto: AddOrderNoteDto,
   ) {
     return this.ordersService.addNote(user, businessId, orderId, dto);
+  }
+
+  @Post(':orderId/refunds')
+  @RequirePermissions('orders:write')
+  @ApiOperation({
+    summary:
+      'Record customer refund (posts Dr 2200 pre-delivery advance refund OR Dr 4100 post-delivery sales refund)',
+  })
+  recordRefund(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('orderId') orderId: string,
+    @Body() dto: CreateOrderRefundDto,
+  ) {
+    return this.ordersService.recordOrderRefund(user, businessId, orderId, dto);
+  }
+
+  @Post(':orderId/exchange')
+  @RequirePermissions('orders:write')
+  @ApiOperation({
+    summary:
+      'Create a linked replacement/exchange order and optionally queue warehouse return inspection on original order',
+  })
+  createExchange(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('orderId') orderId: string,
+    @Body() dto: CreateOrderExchangeDto,
+  ) {
+    return this.ordersService.createExchangeOrder(user, businessId, orderId, dto);
   }
 }

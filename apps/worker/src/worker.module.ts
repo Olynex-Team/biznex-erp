@@ -7,8 +7,11 @@ import { WorkerPrismaService } from './worker-prisma.service';
 import {
   CourierSyncProcessor,
   FraudCheckProcessor,
+  ReportExportProcessor,
   WebhookDeliveryProcessor,
 } from './processors';
+import { AutomationProcessor } from './automation.processor';
+import { AutomationSchedulerService } from './scheduler.service';
 
 @Module({
   imports: [
@@ -44,6 +47,7 @@ import {
       { name: BIZNEX_QUEUES.COURIER_SYNC },
       { name: BIZNEX_QUEUES.WEBHOOK_DELIVERY },
       { name: BIZNEX_QUEUES.REPORT_EXPORT },
+      { name: BIZNEX_QUEUES.AUTOMATION },
     ),
   ],
   providers: [
@@ -51,6 +55,9 @@ import {
     WebhookDeliveryProcessor,
     FraudCheckProcessor,
     CourierSyncProcessor,
+    ReportExportProcessor,
+    AutomationProcessor,
+    AutomationSchedulerService,
   ],
 })
 export class WorkerModule {}

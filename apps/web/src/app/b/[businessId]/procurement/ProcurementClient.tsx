@@ -8,20 +8,26 @@ import {
   Download,
   Globe,
   PackageCheck,
+  Paperclip,
   Plus,
   PlusCircle,
+  RotateCcw,
   Trash2,
   TrendingUp,
+  Upload,
   Wallet,
+  XCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { formatBdt, poishaToBdt } from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
 import {
   AppSelect,
+  Badge,
   Button,
   Input,
   Label,
+  Modal,
   PageHeader,
   SlideOver,
   StatusBadge,
@@ -74,10 +80,32 @@ interface PoRow {
   totalLandedCostPoisha: string;
   landedAllocationMethod: string;
   paidPoisha: string;
+  returnedPoisha?: string;
+  approvalStatus?: 'APPROVED' | 'PENDING_APPROVAL' | 'REJECTED' | 'VOIDED';
+  attachmentUrl?: string | null;
+  rejectedReason?: string | null;
   createdAt: string;
   supplier: { id: string; code: string; name: string; country: string };
   items: PoItemRow[];
   grns: Array<{ id: string; grnNumber: string; receivedQuantity: number; rejectedQuantity: number }>;
+}
+
+interface PurchaseReturnRow {
+  id: string;
+  returnNumber: string;
+  returnDate: string;
+  totalCreditPoisha: string;
+  totalInventoryCostPoisha: string;
+  reason: string;
+  attachmentUrl?: string | null;
+  supplier: { name: string; code: string };
+  purchaseOrder: { poNumber: string };
+  items: Array<{
+    id: string;
+    quantityReturned: number;
+    lineCreditPoisha: string;
+    variant: { sku: string; variantName: string; product: { name: string } };
+  }>;
 }
 
 interface PriceHistoryRow {
@@ -108,14 +136,26 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
   const urlSearchParams = useSearchParams();
   const appliedQueryRef = useRef(false);
 
-  const [tab, setTab] = useState<'POS' | 'SUPPLIERS' | 'HISTORY'>('POS');
+  const [tab, setTab] = useState<'POS' | 'RETURNS' | 'SUPPLIERS' | 'HISTORY'>('POS');
   const [poDrawerOpen, setPoDrawerOpen] = useState(false);
   const [supplierDrawerOpen, setSupplierDrawerOpen] = useState(false);
   const [suppliers, setSuppliers] = useState<SupplierRow[]>([]);
   const [pos, setPos] = useState<PoRow[]>([]);
+  const [returnsList, setReturnsList] = useState<PurchaseReturnRow[]>([]);
   const [history, setHistory] = useState<PriceHistoryRow[]>([]);
   const [variants, setVariants] = useState<VariantOption[]>([]);
   const [submitting, setSubmitting] = useState(false);
+  const [poAttachmentUrl, setPoAttachmentUrl] = useState('');
+  const [poUploading, setPoUploading] = useState(false);
+
+  // Reject PO & Purchase Return Debit Note Modals
+  const [rejectPo, setRejectPo] = useState<PoRow | null>(null);
+  const [rejectPoReason, setRejectPoReason] = useState('');
+  const [returnPo, setReturnPo] = useState<PoRow | null>(null);
+  const [returnReason, setReturnReason] = useState('');
+  const [returnLines, setReturnLines] = useState<
+    Array<{ variantId: string; label: string; quantityReturned: number; unitCreditBdt: number }>
+  >([]);
 
   // New Supplier form
   const [supName, setSupName] = useState('');
@@ -145,24 +185,28 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
 
   // Receive GRN modal
   const [receivingPo, setReceivingPo] = useState<PoRow | null>(null);
-  const [grnAccount, setGrnAccount] = useState('1220');
+  const [grnAccount, setGrnAccount] = useState('AUTO');
   const [grnLines, setGrnLines] = useState<
     Record<string, { passed: number; rejected: number; expiresAt: string }>
   >({});
 
   async function load() {
     try {
-      const [s, p, h, products] = await Promise.all([
+      const [s, p, h, products, rets] = await Promise.all([
         apiRequest<SupplierRow[]>(`/businesses/${businessId}/procurement/suppliers`),
         apiRequest<PoRow[]>(`/businesses/${businessId}/procurement/purchase-orders`),
         apiRequest<PriceHistoryRow[]>(`/businesses/${businessId}/procurement/price-history`),
         apiRequest<Array<{ name: string; variants: Array<{ id: string; sku: string; variantName: string }> }>>(
           `/businesses/${businessId}/catalog/products`,
         ),
+        apiRequest<PurchaseReturnRow[]>(`/businesses/${businessId}/procurement/returns`).catch(
+          () => [],
+        ),
       ]);
       setSuppliers(s);
       setPos(p);
       setHistory(h);
+      setReturnsList(rets);
       const flat: VariantOption[] = [];
       for (const prod of products) {
         for (const v of prod.variants) {
@@ -261,6 +305,112 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
     }
   }
 
+  async function handlePoFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setPoUploading(true);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Read failed'));
+        reader.readAsDataURL(file);
+      });
+      const res = await apiRequest<{ url: string }>('/uploads/receipt', {
+        method: 'POST',
+        body: { fileName: file.name, mimeType: file.type, dataBase64: dataUrl },
+      });
+      setPoAttachmentUrl(res.url);
+      toast.success('PO quotation/invoice attached');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Upload failed');
+    } finally {
+      setPoUploading(false);
+    }
+  }
+
+  async function handleApprovePo(po: PoRow) {
+    setSubmitting(true);
+    try {
+      await apiRequest(`/businesses/${businessId}/procurement/purchase-orders/${po.id}/approve`, {
+        method: 'POST',
+        body: {},
+      });
+      toast.success(`PO ${po.poNumber} approved for receiving`);
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Approval failed');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleRejectPoSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!rejectPo) return;
+    setSubmitting(true);
+    try {
+      await apiRequest(`/businesses/${businessId}/procurement/purchase-orders/${rejectPo.id}/reject`, {
+        method: 'POST',
+        body: { reason: rejectPoReason },
+      });
+      toast.success(`PO ${rejectPo.poNumber} rejected`);
+      setRejectPo(null);
+      setRejectPoReason('');
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Rejection failed');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  function openReturnModal(po: PoRow) {
+    setReturnPo(po);
+    setReturnReason('');
+    setReturnLines(
+      po.items.map((it) => ({
+        variantId: it.variantId,
+        label: `${it.variant.product.name} (${it.variant.sku})`,
+        quantityReturned: 0,
+        unitCreditBdt: poishaToBdt(it.unitPriceBdtPoisha),
+      })),
+    );
+  }
+
+  async function handleSubmitPurchaseReturn(e: React.FormEvent) {
+    e.preventDefault();
+    if (!returnPo) return;
+    const activeLines = returnLines.filter((l) => l.quantityReturned > 0);
+    if (activeLines.length === 0) {
+      return toast.error('Enter at least one returned quantity > 0.');
+    }
+    setSubmitting(true);
+    try {
+      await apiRequest(
+        `/businesses/${businessId}/procurement/purchase-orders/${returnPo.id}/returns`,
+        {
+          method: 'POST',
+          body: {
+            reason: returnReason,
+            items: activeLines.map((l) => ({
+              variantId: l.variantId,
+              quantityReturned: Number(l.quantityReturned),
+              unitCreditBdt: Number(l.unitCreditBdt),
+            })),
+          },
+        },
+      );
+      toast.success('Purchase Return Debit Note posted (Dr 2000 AP / Cr Inventory)');
+      setReturnPo(null);
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Purchase return failed');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   async function handleCreatePo(e: React.FormEvent) {
     e.preventDefault();
     const valid = poItems.filter((i) => i.variantId);
@@ -269,30 +419,39 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
     }
     setSubmitting(true);
     try {
-      await apiRequest(`/businesses/${businessId}/procurement/purchase-orders`, {
-        method: 'POST',
-        body: {
-          supplierId: poSupplierId,
-          currency: poCurrency,
-          exchangeRateBdt: poCurrency === 'BDT' ? 1 : Number(poRate),
-          freightCostBdt: Number(freightBdt || 0),
-          customsDutyBdt: Number(customsBdt || 0),
-          localCarryingBdt: Number(carryingBdt || 0),
-          landedAllocationMethod: allocMethod,
-          landedPaymentAccount: landedPayAcct,
-          items: valid.map((i) => ({
-            variantId: i.variantId,
-            quantityOrdered: Number(i.quantityOrdered),
-            unitPriceForeign: Number(i.unitPriceForeign),
-            weightGrams: Number(i.weightGrams || 0),
-            expiresAt: i.expiresAt || undefined,
-          })),
+      const created = await apiRequest<{ approvalStatus?: string }>(
+        `/businesses/${businessId}/procurement/purchase-orders`,
+        {
+          method: 'POST',
+          body: {
+            supplierId: poSupplierId,
+            currency: poCurrency,
+            exchangeRateBdt: poCurrency === 'BDT' ? 1 : Number(poRate),
+            freightCostBdt: Number(freightBdt || 0),
+            customsDutyBdt: Number(customsBdt || 0),
+            localCarryingBdt: Number(carryingBdt || 0),
+            landedAllocationMethod: allocMethod,
+            landedPaymentAccount: landedPayAcct,
+            attachmentUrl: poAttachmentUrl.trim() || undefined,
+            items: valid.map((i) => ({
+              variantId: i.variantId,
+              quantityOrdered: Number(i.quantityOrdered),
+              unitPriceForeign: Number(i.unitPriceForeign),
+              weightGrams: Number(i.weightGrams || 0),
+              expiresAt: i.expiresAt || undefined,
+            })),
+          },
         },
-      });
-      toast.success('Purchase Order created with allocated Landed Unit Costs');
+      );
+      toast.success(
+        created.approvalStatus === 'PENDING_APPROVAL'
+          ? 'PO exceeds threshold — queued for management approval'
+          : 'Purchase Order created with allocated Landed Unit Costs',
+      );
       setFreightBdt(0);
       setCustomsBdt(0);
       setCarryingBdt(0);
+      setPoAttachmentUrl('');
       setPoItems([{ variantId: '', quantityOrdered: 100, unitPriceForeign: 100, weightGrams: 0, expiresAt: '' }]);
       setPoDrawerOpen(false);
       await load();
@@ -332,7 +491,9 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
         {
           method: 'POST',
           body: {
-            inventoryAccountCode: grnAccount,
+            ...(grnAccount && grnAccount !== 'AUTO'
+              ? { inventoryAccountCode: grnAccount }
+              : {}),
             items,
           },
         },
@@ -398,10 +559,13 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
               </Button>
               <Tabs
                 value={tab}
-                onValueChange={(v) => setTab(v as 'POS' | 'SUPPLIERS' | 'HISTORY')}
+                onValueChange={(v) =>
+                  setTab(v as 'POS' | 'RETURNS' | 'SUPPLIERS' | 'HISTORY')
+                }
               >
                 <TabsList>
                   <TabsTrigger value="POS">Purchase Orders ({pos.length})</TabsTrigger>
+                  <TabsTrigger value="RETURNS">Debit Notes ({returnsList.length})</TabsTrigger>
                   <TabsTrigger value="SUPPLIERS">Suppliers &amp; AP ({suppliers.length})</TabsTrigger>
                   <TabsTrigger value="HISTORY">Price Inflation ({history.length})</TabsTrigger>
                 </TabsList>
@@ -431,11 +595,14 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
                       value={grnAccount}
                       onValueChange={setGrnAccount}
                       options={[
-                        { value: '1220', label: '1220 Finished Goods' },
+                        { value: 'AUTO', label: 'Auto (Per Item Type)' },
                         { value: '1200', label: '1200 Raw Materials' },
+                        { value: '1220', label: '1220 Finished Goods' },
                         { value: '1230', label: '1230 Packaging' },
+                        { value: '1250', label: '1250 Consumables & Gas' },
+                        { value: '1260', label: '1260 Machine Spare Parts' },
                       ]}
-                      triggerClassName="w-48 h-9"
+                      triggerClassName="w-56 h-9"
                     />
                     <Button
                       type="button"
@@ -572,7 +739,27 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
                               </p>
                             </td>
                             <td className="py-3 pr-3">
-                              <StatusBadge status={po.status} />
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <StatusBadge status={po.status} />
+                                {po.approvalStatus && po.approvalStatus !== 'APPROVED' && (
+                                  <Badge
+                                    variant={
+                                      po.approvalStatus === 'PENDING_APPROVAL'
+                                        ? 'warning'
+                                        : 'destructive'
+                                    }
+                                  >
+                                    {po.approvalStatus}
+                                  </Badge>
+                                )}
+                                {po.attachmentUrl && (
+                                  <Button asChild variant="outline" size="xs">
+                                    <a href={po.attachmentUrl} target="_blank" rel="noreferrer">
+                                      <Paperclip className="h-3 w-3" /> Doc
+                                    </a>
+                                  </Button>
+                                )}
+                              </div>
                             </td>
                             <td className="py-3 pr-3 font-mono text-muted-foreground">
                               {po.currency} @ ৳{(po.exchangeRatePoisha / 100).toFixed(2)}
@@ -585,17 +772,62 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
                             </td>
                             <td className="py-3 pr-3 text-right font-mono font-extrabold text-foreground">
                               {formatBdt(po.totalLandedCostPoisha)}
+                              {po.returnedPoisha && BigInt(po.returnedPoisha) > 0n && (
+                                <p className="text-xs font-normal text-rose-600 dark:text-rose-400">
+                                  Returned: −{formatBdt(po.returnedPoisha)}
+                                </p>
+                              )}
                             </td>
                             <td className="py-3 text-right">
-                              {po.status !== 'RECEIVED' && po.status !== 'CANCELLED' && (
-                                <Button
-                                  type="button"
-                                  size="xs"
-                                  onClick={() => openReceiveGrn(po)}
-                                >
-                                  Receive GRN
-                                </Button>
-                              )}
+                              <div className="flex justify-end gap-1.5">
+                                {po.approvalStatus === 'PENDING_APPROVAL' && (
+                                  <>
+                                    <Button
+                                      type="button"
+                                      variant="brand"
+                                      size="xs"
+                                      disabled={submitting}
+                                      onClick={() => void handleApprovePo(po)}
+                                    >
+                                      <CheckCircle2 className="h-3.5 w-3.5" /> Approve
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      size="xs"
+                                      disabled={submitting}
+                                      onClick={() => {
+                                        setRejectPo(po);
+                                        setRejectPoReason('');
+                                      }}
+                                    >
+                                      <XCircle className="h-3.5 w-3.5 text-rose-600" /> Reject
+                                    </Button>
+                                  </>
+                                )}
+                                {(po.approvalStatus || 'APPROVED') === 'APPROVED' &&
+                                  po.status !== 'RECEIVED' &&
+                                  po.status !== 'CANCELLED' && (
+                                    <Button
+                                      type="button"
+                                      size="xs"
+                                      onClick={() => openReceiveGrn(po)}
+                                    >
+                                      Receive GRN
+                                    </Button>
+                                  )}
+                                {(po.status === 'RECEIVED' ||
+                                  po.status === 'PARTIAL_RECEIVED') && (
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="xs"
+                                    onClick={() => openReturnModal(po)}
+                                  >
+                                    <RotateCcw className="h-3.5 w-3.5" /> Debit Note
+                                  </Button>
+                                )}
+                              </div>
                             </td>
                           </tr>
                         );
@@ -606,6 +838,69 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
               </div>
             </div>
           </>
+        )}
+
+        {tab === 'RETURNS' && (
+          <div className="rounded-xl border border-border bg-card p-5 shadow-xs">
+            <div className="mb-3 flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-foreground">
+                  Purchase Return Debit Notes (Supplier Credit Adjustments)
+                </h3>
+                <p className="text-sm text-muted-foreground">
+                  Deducts returned stock from warehouse batches and posts Dr 2000 Supplier AP / Cr Inventory.
+                </p>
+              </div>
+              <Badge variant="outline">{returnsList.length} Debit Note(s)</Badge>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-border text-xs uppercase text-muted-foreground">
+                  <tr>
+                    <th className="py-2.5 pr-3">Debit Note # / Date</th>
+                    <th className="py-2.5 pr-3">PO # / Supplier</th>
+                    <th className="py-2.5 pr-3">Returned Items &amp; Reason</th>
+                    <th className="py-2.5 text-right">Supplier Credit (AP ↓)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/70">
+                  {returnsList.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="py-8 text-center text-muted-foreground">
+                        No Purchase Return Debit Notes posted yet. Click &ldquo;Debit Note&rdquo; on a received PO to return defective goods.
+                      </td>
+                    </tr>
+                  ) : (
+                    returnsList.map((r) => (
+                      <tr key={r.id}>
+                        <td className="py-3 pr-3 font-mono">
+                          <p className="font-bold text-teal-700 dark:text-teal-400">{r.returnNumber}</p>
+                          <p className="text-xs text-muted-foreground">
+                            {new Date(r.returnDate).toLocaleDateString()}
+                          </p>
+                        </td>
+                        <td className="py-3 pr-3">
+                          <p className="font-semibold text-foreground">{r.supplier.name}</p>
+                          <p className="font-mono text-xs text-muted-foreground">{r.purchaseOrder.poNumber}</p>
+                        </td>
+                        <td className="py-3 pr-3">
+                          <p className="text-foreground">{r.reason}</p>
+                          <p className="font-mono text-xs text-muted-foreground">
+                            {r.items
+                              .map((it) => `${it.variant.sku} ×${it.quantityReturned}`)
+                              .join(', ')}
+                          </p>
+                        </td>
+                        <td className="py-3 text-right font-mono font-bold text-emerald-700 dark:text-emerald-400">
+                          {formatBdt(r.totalCreditPoisha)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
         )}
 
         {tab === 'SUPPLIERS' && (
@@ -1000,6 +1295,24 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
             ))}
           </div>
 
+          <div className="space-y-2 rounded-lg border border-border bg-muted/30 p-3">
+            <Label className="flex items-center gap-1.5 text-xs font-semibold">
+              <Upload className="h-3.5 w-3.5" /> Supplier Invoice / Quotation Attachment
+            </Label>
+            <Input
+              type="file"
+              accept="image/jpeg,image/png,image/webp,application/pdf"
+              disabled={poUploading}
+              onChange={handlePoFileChange}
+            />
+            <Input
+              value={poAttachmentUrl}
+              onChange={(e) => setPoAttachmentUrl(e.target.value)}
+              placeholder="Or paste document URL (https://...)"
+              className="font-mono text-xs"
+            />
+          </div>
+
           <div className="flex justify-end gap-2 pt-2">
             <Button
               type="button"
@@ -1008,7 +1321,7 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
             >
               Cancel
             </Button>
-            <Button type="submit" variant="brand" disabled={submitting}>
+            <Button type="submit" variant="brand" disabled={submitting || poUploading}>
               {submitting ? 'Creating PO...' : 'Create Purchase Order'}
             </Button>
           </div>
@@ -1076,6 +1389,111 @@ export function ProcurementClient({ businessId }: { businessId: string }) {
           </div>
         </form>
       </SlideOver>
+
+      {/* Reject PO Modal */}
+      <Modal
+        open={Boolean(rejectPo)}
+        onClose={() => setRejectPo(null)}
+        title={rejectPo ? `Reject Purchase Order — ${rejectPo.poNumber}` : 'Reject PO'}
+        size="sm"
+      >
+        <form onSubmit={handleRejectPoSubmit} className="space-y-3 text-sm">
+          <Input
+            required
+            placeholder="Reason for rejecting PO *"
+            value={rejectPoReason}
+            onChange={(e) => setRejectPoReason(e.target.value)}
+          />
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setRejectPo(null)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="destructive" disabled={submitting}>
+              Reject PO
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Purchase Return Debit Note Modal */}
+      <Modal
+        open={Boolean(returnPo)}
+        onClose={() => setReturnPo(null)}
+        title={returnPo ? `Issue Purchase Return Debit Note — ${returnPo.poNumber}` : 'Debit Note'}
+        subtitle="Deducts returned stock from warehouse and reduces Supplier Accounts Payable (Dr 2000 / Cr Inventory)."
+        size="md"
+      >
+        <form onSubmit={handleSubmitPurchaseReturn} className="space-y-3 text-sm">
+          <div>
+            <Label className="mb-1 block">Return Reason *</Label>
+            <Input
+              required
+              placeholder="e.g. Defective metal sheets / wrong gauge delivered"
+              value={returnReason}
+              onChange={(e) => setReturnReason(e.target.value)}
+            />
+          </div>
+          <div className="space-y-2">
+            <Label className="block">Items to Return (Display Units)</Label>
+            {returnLines.map((line, idx) => (
+              <div
+                key={line.variantId}
+                className="grid grid-cols-12 items-center gap-2 rounded-lg border border-border p-2.5"
+              >
+                <div className="col-span-6 text-xs font-semibold text-foreground">
+                  {line.label}
+                </div>
+                <div className="col-span-3">
+                  <Label className="text-[11px]">Return Qty</Label>
+                  <Input
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    value={line.quantityReturned}
+                    onChange={(e) =>
+                      setReturnLines((prev) =>
+                        prev.map((row, i) =>
+                          i === idx
+                            ? { ...row, quantityReturned: Number(e.target.value) }
+                            : row,
+                        ),
+                      )
+                    }
+                    className="h-8 font-mono"
+                  />
+                </div>
+                <div className="col-span-3">
+                  <Label className="text-[11px]">Unit Credit (৳)</Label>
+                  <Input
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    value={line.unitCreditBdt}
+                    onChange={(e) =>
+                      setReturnLines((prev) =>
+                        prev.map((row, i) =>
+                          i === idx
+                            ? { ...row, unitCreditBdt: Number(e.target.value) }
+                            : row,
+                        ),
+                      )
+                    }
+                    className="h-8 font-mono"
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setReturnPo(null)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="brand" disabled={submitting}>
+              {submitting ? 'Posting...' : 'Post Debit Note'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </AppShell>
   );
 }

@@ -6,21 +6,21 @@ import {
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { hasPermission, Permission } from '@biznex/shared';
+import { PrismaService } from '../prisma/prisma.service';
 import { AuthenticatedUser, PERMISSIONS_KEY } from './auth.decorators';
 
 @Injectable()
 export class PermissionsGuard implements CanActivate {
-  constructor(private readonly reflector: Reflector) {}
+  constructor(
+    private readonly reflector: Reflector,
+    private readonly prisma: PrismaService,
+  ) {}
 
-  canActivate(context: ExecutionContext): boolean {
+  async canActivate(context: ExecutionContext): Promise<boolean> {
     const required = this.reflector.getAllAndOverride<Permission[]>(
       PERMISSIONS_KEY,
       [context.getHandler(), context.getClass()],
     );
-
-    if (!required || required.length === 0) {
-      return true;
-    }
 
     const req = context.switchToHttp().getRequest<{
       user?: AuthenticatedUser;
@@ -30,21 +30,37 @@ export class PermissionsGuard implements CanActivate {
     }>();
 
     const user = req.user;
+    if (!required || required.length === 0) {
+      if (user) {
+        const businessId = this.extractBusinessId(req);
+        if (businessId) {
+          await this.assertBusinessBelongsToOrganization(
+            businessId,
+            user.organizationId,
+          );
+        }
+      }
+      return true;
+    }
+
     if (!user) {
       throw new ForbiddenException('Missing authenticated session.');
     }
 
-    // Super Admin holds all permissions within their own Organization
+    const businessId = this.extractBusinessId(req);
+
+    // Always enforce Organization -> Business tenant isolation (including for Super Admin)
+    if (businessId) {
+      await this.assertBusinessBelongsToOrganization(
+        businessId,
+        user.organizationId,
+      );
+    }
+
+    // Super Admin holds all permissions strictly within their own Organization
     if (user.isSuperAdmin) {
       return true;
     }
-
-    const businessId =
-      req.params?.businessId ||
-      (typeof req.headers?.['x-business-id'] === 'string'
-        ? req.headers['x-business-id']
-        : undefined) ||
-      (typeof req.body?.businessId === 'string' ? req.body.businessId : undefined);
 
     if (businessId) {
       const membership = user.memberships.find((m) => m.businessId === businessId);
@@ -72,5 +88,34 @@ export class PermissionsGuard implements CanActivate {
       );
     }
     return true;
+  }
+
+  private extractBusinessId(req: {
+    params?: Record<string, string>;
+    headers?: Record<string, string | string[] | undefined>;
+    body?: Record<string, unknown>;
+  }): string | undefined {
+    return (
+      req.params?.businessId ||
+      (typeof req.headers?.['x-business-id'] === 'string'
+        ? req.headers['x-business-id']
+        : undefined) ||
+      (typeof req.body?.businessId === 'string' ? req.body.businessId : undefined)
+    );
+  }
+
+  private async assertBusinessBelongsToOrganization(
+    businessId: string,
+    organizationId: string,
+  ): Promise<void> {
+    const owned = await this.prisma.client.business.findFirst({
+      where: { id: businessId, organizationId },
+      select: { id: true },
+    });
+    if (!owned) {
+      throw new ForbiddenException(
+        'Business workspace does not belong to your organization.',
+      );
+    }
   }
 }

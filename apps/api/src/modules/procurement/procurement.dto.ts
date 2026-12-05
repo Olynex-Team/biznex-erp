@@ -155,6 +155,11 @@ export class CreatePurchaseOrderDto {
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
+  attachmentUrl?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
   note?: string;
 
   @ApiProperty({ type: [PurchaseOrderItemInputDto] })
@@ -188,10 +193,18 @@ export class ReceiveGrnItemDto {
 }
 
 export class ReceiveGrnDto {
-  @ApiPropertyOptional({ default: '1220', description: '1200 Raw Materials | 1220 Finished Goods | 1230 Packaging' })
+  @ApiPropertyOptional({
+    description:
+      'Optional GL override (omit for per-item auto routing): 1200 Raw Materials | 1220 Finished Goods | 1230 Packaging | 1250 Consumables & Gas | 1260 Spare Parts',
+  })
   @IsOptional()
   @IsString()
   inventoryAccountCode?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  attachmentUrl?: string;
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -236,4 +249,55 @@ export class RecordSupplierPaymentDto {
   @IsOptional()
   @IsString()
   note?: string;
+}
+
+
+export class RejectPurchaseOrderDto {
+  @ApiProperty({ example: 'Unit cost above negotiated supplier contract' })
+  @IsString()
+  reason: string;
+}
+
+export class PurchaseReturnItemInputDto {
+  @ApiProperty()
+  @IsString()
+  variantId: string;
+
+  @ApiProperty({ example: 2, description: 'Returned quantity in display units (supports decimals for sqft/kg)' })
+  @IsNumber()
+  @Min(0.01)
+  quantityReturned: number;
+
+  @ApiProperty({ example: 1500, description: 'Agreed supplier credit per display unit in BDT' })
+  @IsNumber()
+  @Min(0)
+  unitCreditBdt: number;
+}
+
+export class CreatePurchaseReturnDto {
+  @ApiProperty({ example: 'Defective rust-stained sheets returned to supplier' })
+  @IsString()
+  reason: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  returnDate?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  attachmentUrl?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  note?: string;
+
+  @ApiProperty({ type: [PurchaseReturnItemInputDto] })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ValidateNested({ each: true })
+  @Type(() => PurchaseReturnItemInputDto)
+  items: PurchaseReturnItemInputDto[];
 }

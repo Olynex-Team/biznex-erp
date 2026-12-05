@@ -165,14 +165,27 @@ export default function MotherDashboardPage() {
   const { t } = useLocale();
   const [data, setData] = useState<MotherOverview | null>(null);
   const [analytics, setAnalytics] = useState<MotherAnalytics | null>(null);
+  const [period, setPeriod] = useState<string>('ALL');
+  const [customFrom, setCustomFrom] = useState<string>('');
+  const [customTo, setCustomTo] = useState<string>('');
   const [months, setMonths] = useState(6);
   const [viewMode, setViewMode] = useState<'CARDS' | 'TABLE'>('CARDS');
   const [auditSearch, setAuditSearch] = useState('');
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    const qs = new URLSearchParams();
+    if (period && period !== 'ALL') qs.set('period', period);
+    if (period === 'CUSTOM') {
+      if (customFrom) qs.set('from', customFrom);
+      if (customTo) qs.set('to', customTo);
+    }
+    const overviewUrl = qs.toString()
+      ? `/mother/overview?${qs.toString()}`
+      : '/mother/overview';
+
     Promise.all([
-      apiRequest<MotherOverview>('/mother/overview'),
+      apiRequest<MotherOverview>(overviewUrl),
       apiRequest<MotherAnalytics>(`/mother/analytics?months=${months}`),
     ])
       .then(([ov, an]) => {
@@ -182,7 +195,7 @@ export default function MotherDashboardPage() {
       .catch((err) =>
         setError(err instanceof Error ? err.message : 'Failed to load overview'),
       );
-  }, [months]);
+  }, [months, period, customFrom, customTo]);
 
   const chartSeries = useMemo(() => {
     if (!analytics) return [];
@@ -284,6 +297,35 @@ export default function MotherDashboardPage() {
             badge={`${data.counts.activeBusinesses} Active Business(es)`}
             actions={
               <>
+                <AppSelect
+                  value={period}
+                  onValueChange={(v) => setPeriod(v)}
+                  triggerClassName="w-40"
+                  options={[
+                    { value: 'ALL', label: 'All Time (P&L)' },
+                    { value: 'TODAY', label: 'Today' },
+                    { value: 'THIS_MONTH', label: 'This Month' },
+                    { value: 'LAST_MONTH', label: 'Last Month' },
+                    { value: 'THIS_QUARTER', label: 'This Quarter' },
+                    { value: 'CUSTOM', label: 'Custom Dates' },
+                  ]}
+                />
+                {period === 'CUSTOM' && (
+                  <div className="flex items-center gap-1.5">
+                    <Input
+                      type="date"
+                      value={customFrom}
+                      onChange={(e) => setCustomFrom(e.target.value)}
+                      className="h-9 w-36 text-xs"
+                    />
+                    <Input
+                      type="date"
+                      value={customTo}
+                      onChange={(e) => setCustomTo(e.target.value)}
+                      className="h-9 w-36 text-xs"
+                    />
+                  </div>
+                )}
                 <AppSelect
                   value={String(months)}
                   onValueChange={(v) => setMonths(Number(v))}

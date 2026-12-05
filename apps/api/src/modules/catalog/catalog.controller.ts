@@ -55,11 +55,13 @@ export class CatalogController {
     @CurrentUser() user: AuthenticatedUser,
     @Param('businessId') businessId: string,
     @Query('q') q?: string,
+    @Query('channel') channel?: string,
   ) {
     return this.catalogService.searchVariants(
       user.organizationId,
       businessId,
       q,
+      channel,
     );
   }
 

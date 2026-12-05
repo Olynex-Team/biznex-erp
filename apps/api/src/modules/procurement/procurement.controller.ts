@@ -18,9 +18,11 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { ProcurementService } from './procurement.service';
 import {
   CreatePurchaseOrderDto,
+  CreatePurchaseReturnDto,
   CreateSupplierDto,
   ReceiveGrnDto,
   RecordSupplierPaymentDto,
+  RejectPurchaseOrderDto,
 } from './procurement.dto';
 
 @ApiTags('Procurement, Suppliers & Import Landed Costing')
@@ -104,6 +106,54 @@ export class ProcurementController {
     @Body() dto: ReceiveGrnDto,
   ) {
     return this.procurementService.receiveGrn(user, businessId, poId, dto);
+  }
+
+  @Post('purchase-orders/:poId/approve')
+  @RequirePermissions('expenses:approve')
+  @ApiOperation({ summary: 'Approve a threshold-gated Purchase Order so goods can be received' })
+  approvePurchaseOrder(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('poId') poId: string,
+  ) {
+    return this.procurementService.approvePurchaseOrder(user, businessId, poId);
+  }
+
+  @Post('purchase-orders/:poId/reject')
+  @RequirePermissions('expenses:approve')
+  @ApiOperation({ summary: 'Reject a pending Purchase Order with reason' })
+  rejectPurchaseOrder(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('poId') poId: string,
+    @Body() dto: RejectPurchaseOrderDto,
+  ) {
+    return this.procurementService.rejectPurchaseOrder(user, businessId, poId, dto);
+  }
+
+  @Get('returns')
+  @RequirePermissions('procurement:read')
+  @ApiOperation({ summary: 'List Purchase Return Debit Notes posted against suppliers' })
+  listPurchaseReturns(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+  ) {
+    return this.procurementService.listPurchaseReturns(user.organizationId, businessId);
+  }
+
+  @Post('purchase-orders/:poId/returns')
+  @RequirePermissions('procurement:manage')
+  @ApiOperation({
+    summary:
+      'Create a Purchase Return Debit Note (deducts physical warehouse stock & posts Dr 2000 AP / Cr Inventory)',
+  })
+  createPurchaseReturn(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('poId') poId: string,
+    @Body() dto: CreatePurchaseReturnDto,
+  ) {
+    return this.procurementService.createPurchaseReturn(user, businessId, poId, dto);
   }
 
   @Get('price-history')

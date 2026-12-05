@@ -23,7 +23,14 @@ import {
   Upload,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { formatBdt, formatStockQty, poishaToBdt, ProductDeliveryRates } from '@biznex/shared';
+import {
+  formatBdt,
+  formatStockQty,
+  ITEM_TYPE_DEFAULTS,
+  type ItemTypeKey,
+  poishaToBdt,
+  ProductDeliveryRates,
+} from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
 import {
   AppSelect,
@@ -89,6 +96,14 @@ interface ProductRow {
   tags?: string[];
   description?: string | null;
   sourcingMode: string;
+  itemType?: ItemTypeKey;
+  inventoryAccountCode?: string;
+  trackInventory?: boolean;
+  isSellableInPos?: boolean;
+  isSellableOnline?: boolean;
+  isPurchasable?: boolean;
+  isConsumableInBom?: boolean;
+  allowNegativeStock?: boolean;
   isBundle: boolean;
   trackExpiry: boolean;
   lowStockAlertAt: number;
@@ -155,6 +170,10 @@ export function CatalogClient({ businessId }: { businessId: string }) {
   const [tagsText, setTagsText] = useState('');
   const [description, setDescription] = useState('');
   const [sourcingMode, setSourcingMode] = useState('PURCHASED');
+  const [itemType, setItemType] = useState<ItemTypeKey>('TRADING_GOOD');
+  const [isSellableInPos, setIsSellableInPos] = useState(true);
+  const [isSellableOnline, setIsSellableOnline] = useState(true);
+  const [allowNegativeStock, setAllowNegativeStock] = useState(false);
   const [lowStockAlertAt, setLowStockAlertAt] = useState(10);
   const [imageUrl, setImageUrl] = useState('');
   const [galleryUrlsText, setGalleryUrlsText] = useState('');
@@ -323,6 +342,10 @@ export function CatalogClient({ businessId }: { businessId: string }) {
     setTagsText('');
     setDescription('');
     setSourcingMode('PURCHASED');
+    setItemType('TRADING_GOOD');
+    setIsSellableInPos(true);
+    setIsSellableOnline(true);
+    setAllowNegativeStock(false);
     setLowStockAlertAt(10);
     setImageUrl('');
     setGalleryUrlsText('');
@@ -359,6 +382,10 @@ export function CatalogClient({ businessId }: { businessId: string }) {
     setTagsText((p.tags || []).join(', '));
     setDescription(p.description || '');
     setSourcingMode(p.sourcingMode);
+    setItemType((p.itemType as ItemTypeKey) || 'TRADING_GOOD');
+    setIsSellableInPos(p.isSellableInPos ?? true);
+    setIsSellableOnline(p.isSellableOnline ?? true);
+    setAllowNegativeStock(p.allowNegativeStock ?? false);
     setLowStockAlertAt(p.lowStockAlertAt);
     setImageUrl(p.imageUrl || '');
     setGalleryUrlsText((p.galleryUrls || []).join(', '));
@@ -501,6 +528,13 @@ export function CatalogClient({ businessId }: { businessId: string }) {
               tags,
               description: description || undefined,
               sourcingMode,
+              itemType,
+              inventoryAccountCode:
+                ITEM_TYPE_DEFAULTS[itemType]?.inventoryAccountCode || '1220',
+              trackInventory: ITEM_TYPE_DEFAULTS[itemType]?.trackInventory ?? true,
+              isSellableInPos,
+              isSellableOnline,
+              allowNegativeStock,
               lowStockAlertAt: Number(lowStockAlertAt),
               imageUrl: imageUrl || undefined,
               galleryUrls,
@@ -556,6 +590,15 @@ export function CatalogClient({ businessId }: { businessId: string }) {
             tags,
             description: description || undefined,
             sourcingMode,
+            itemType,
+            inventoryAccountCode:
+              ITEM_TYPE_DEFAULTS[itemType]?.inventoryAccountCode || '1220',
+            trackInventory: ITEM_TYPE_DEFAULTS[itemType]?.trackInventory ?? true,
+            isSellableInPos,
+            isSellableOnline,
+            isPurchasable: ITEM_TYPE_DEFAULTS[itemType]?.isPurchasable ?? true,
+            isConsumableInBom: ITEM_TYPE_DEFAULTS[itemType]?.isConsumableInBom ?? false,
+            allowNegativeStock,
             isBundle,
             trackExpiry,
             lowStockAlertAt: Number(lowStockAlertAt),
@@ -998,6 +1041,23 @@ export function CatalogClient({ businessId }: { businessId: string }) {
                               {p.variants.length} Variant(s)
                             </Badge>
                             <StatusBadge status={p.sourcingMode} />
+                            {p.itemType && (
+                              <Badge
+                                variant={
+                                  p.itemType === 'RAW_MATERIAL' ||
+                                  p.itemType === 'PACKAGING_MATERIAL' ||
+                                  p.itemType === 'CONSUMABLE' ||
+                                  p.itemType === 'SPARE_PART'
+                                    ? 'warning'
+                                    : 'info'
+                                }
+                              >
+                                {ITEM_TYPE_DEFAULTS[p.itemType]?.label || p.itemType}
+                              </Badge>
+                            )}
+                            {p.isSellableInPos === false && (
+                              <Badge variant="outline">Hidden from POS</Badge>
+                            )}
                             {p.isBundle && <Badge variant="outline">COMBO</Badge>}
                             {p.deliveryRates?.isCustom && (
                               <Badge variant="outline">
@@ -1428,6 +1488,58 @@ export function CatalogClient({ businessId }: { businessId: string }) {
                   { value: 'SERVICE', label: 'Service (No Stock)' },
                 ]}
               />
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-border bg-muted/35 p-3.5 space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <Label className="mb-1.5 block">ERP Item Type &amp; GL Account</Label>
+                <AppSelect
+                  value={itemType}
+                  onValueChange={(val) => {
+                    const nextType = val as ItemTypeKey;
+                    setItemType(nextType);
+                    const def = ITEM_TYPE_DEFAULTS[nextType];
+                    if (def) {
+                      setIsSellableInPos(def.isSellableInPos);
+                      setIsSellableOnline(def.isSellableOnline);
+                    }
+                  }}
+                  options={[
+                    { value: 'FINISHED_GOOD', label: 'Finished Good (1220)' },
+                    { value: 'TRADING_GOOD', label: 'Trading / Resale Good (1220)' },
+                    { value: 'RAW_MATERIAL', label: 'Raw Material (1200)' },
+                    { value: 'PACKAGING_MATERIAL', label: 'Packaging Material (1230)' },
+                    { value: 'CONSUMABLE', label: 'Factory Consumable / Gas (1250)' },
+                    { value: 'SPARE_PART', label: 'Machine Spare Part (1260)' },
+                    { value: 'SERVICE', label: 'Service / Non-Stock' },
+                  ]}
+                />
+              </div>
+              <div className="flex flex-col justify-center text-xs text-muted-foreground">
+                <span>
+                  GL Asset Account:{' '}
+                  <strong className="font-mono text-foreground">
+                    {ITEM_TYPE_DEFAULTS[itemType]?.inventoryAccountCode || '1220'}
+                  </strong>
+                </span>
+                <span>Controls stock valuation account, POS visibility &amp; storefront sync.</span>
+              </div>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2">
+                <span className="text-xs font-semibold text-foreground">Sell in POS</span>
+                <Switch checked={isSellableInPos} onCheckedChange={setIsSellableInPos} />
+              </div>
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2">
+                <span className="text-xs font-semibold text-foreground">Sell Online</span>
+                <Switch checked={isSellableOnline} onCheckedChange={setIsSellableOnline} />
+              </div>
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2">
+                <span className="text-xs font-semibold text-foreground">Allow Negative Stock</span>
+                <Switch checked={allowNegativeStock} onCheckedChange={setAllowNegativeStock} />
+              </div>
             </div>
           </div>
 

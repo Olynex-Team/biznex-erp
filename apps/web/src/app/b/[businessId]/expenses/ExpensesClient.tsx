@@ -1,7 +1,17 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { Download, PlusCircle, Receipt, Search, Trash2 } from 'lucide-react';
+import {
+  Ban,
+  CheckCircle2,
+  Download,
+  Paperclip,
+  PlusCircle,
+  Receipt,
+  Search,
+  Upload,
+  XCircle,
+} from 'lucide-react';
 import {
   Bar,
   BarChart,
@@ -18,10 +28,10 @@ import {
   AppSelect,
   Badge,
   Button,
-  ConfirmDialog,
   Input,
   KpiCard,
   Label,
+  Modal,
   PageHeader,
   SlideOver,
   exportToCsv,
@@ -37,17 +47,29 @@ interface ExpenseRow {
   amountPoisha: string;
   title: string;
   vendorName?: string | null;
+  attachmentUrl?: string | null;
+  approvalStatus?: 'APPROVED' | 'PENDING_APPROVAL' | 'REJECTED' | 'VOIDED';
+  rejectedReason?: string | null;
+  voidReason?: string | null;
+  approvedBy?: { fullName: string } | null;
+  voidedBy?: { fullName: string } | null;
 }
 
 export function ExpensesClient({ businessId }: { businessId: string }) {
   const [items, setItems] = useState<ExpenseRow[]>([]);
   const [totalPoisha, setTotalPoisha] = useState('0');
+  const [pendingCount, setPendingCount] = useState(0);
+  const [pendingPoisha, setPendingPoisha] = useState('0');
   const [byCategory, setByCategory] = useState<Record<string, string>>({});
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState('ALL');
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState<ExpenseRow | null>(null);
-  const [deleting, setDeleting] = useState(false);
+
+  const [voidTarget, setVoidTarget] = useState<ExpenseRow | null>(null);
+  const [voidReason, setVoidReason] = useState('');
+  const [rejectTarget, setRejectTarget] = useState<ExpenseRow | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [actionBusy, setActionBusy] = useState(false);
 
   const [expenseDate, setExpenseDate] = useState(new Date().toISOString().slice(0, 10));
   const [category, setCategory] = useState('RENT_UTILITIES');
@@ -55,16 +77,22 @@ export function ExpensesClient({ businessId }: { businessId: string }) {
   const [amountBdt, setAmountBdt] = useState(0);
   const [paymentAccountCode, setPaymentAccountCode] = useState('1000');
   const [vendorName, setVendorName] = useState('');
+  const [attachmentUrl, setAttachmentUrl] = useState('');
+  const [uploadingFile, setUploadingFile] = useState(false);
 
   async function load() {
     try {
       const res = await apiRequest<{
         items: ExpenseRow[];
         totalPoisha: string;
+        pendingApprovalCount?: number;
+        pendingApprovalPoisha?: string;
         byCategory: Record<string, string>;
       }>(`/businesses/${businessId}/expenses`);
       setItems(res.items);
       setTotalPoisha(res.totalPoisha);
+      setPendingCount(res.pendingApprovalCount || 0);
+      setPendingPoisha(res.pendingApprovalPoisha || '0');
       setByCategory(res.byCategory || {});
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to load expenses');
@@ -99,24 +127,61 @@ export function ExpensesClient({ businessId }: { businessId: string }) {
     [byCategory],
   );
 
+  async function handleReceiptFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingFile(true);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Failed to read file'));
+        reader.readAsDataURL(file);
+      });
+      const res = await apiRequest<{ url: string }>('/uploads/receipt', {
+        method: 'POST',
+        body: {
+          fileName: file.name,
+          mimeType: file.type || 'application/octet-stream',
+          dataBase64: dataUrl,
+        },
+      });
+      setAttachmentUrl(res.url);
+      toast.success('Receipt attached');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Receipt upload failed');
+    } finally {
+      setUploadingFile(false);
+    }
+  }
+
   async function handleAdd(e: React.FormEvent) {
     e.preventDefault();
     try {
-      await apiRequest(`/businesses/${businessId}/expenses`, {
-        method: 'POST',
-        body: {
-          expenseDate,
-          category,
-          title,
-          amountBdt: Number(amountBdt),
-          paymentAccountCode,
-          vendorName: vendorName || undefined,
+      const created = await apiRequest<{ approvalStatus?: string }>(
+        `/businesses/${businessId}/expenses`,
+        {
+          method: 'POST',
+          body: {
+            expenseDate,
+            category,
+            title,
+            amountBdt: Number(amountBdt),
+            paymentAccountCode,
+            vendorName: vendorName || undefined,
+            attachmentUrl: attachmentUrl.trim() || undefined,
+          },
         },
-      });
-      toast.success('Expense recorded & auto-posted to Double-Entry Ledger');
+      );
+      toast.success(
+        created.approvalStatus === 'PENDING_APPROVAL'
+          ? 'Expense exceeds threshold — queued for management approval'
+          : 'Expense recorded & auto-posted to Double-Entry Ledger',
+      );
       setTitle('');
       setAmountBdt(0);
       setVendorName('');
+      setAttachmentUrl('');
       setDrawerOpen(false);
       await load();
     } catch (err) {
@@ -124,20 +189,59 @@ export function ExpensesClient({ businessId }: { businessId: string }) {
     }
   }
 
-  async function handleDelete() {
-    if (!deleteTarget) return;
-    setDeleting(true);
+  async function handleApprove(ex: ExpenseRow) {
+    setActionBusy(true);
     try {
-      await apiRequest(`/businesses/${businessId}/expenses/${deleteTarget.id}`, {
-        method: 'DELETE',
+      await apiRequest(`/businesses/${businessId}/expenses/${ex.id}/approve`, {
+        method: 'POST',
+        body: {},
       });
-      toast.success('Expense deleted & balanced journal reversal posted');
-      setDeleteTarget(null);
+      toast.success('Expense approved & posted to Double-Entry Ledger');
       await load();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Delete failed');
+      toast.error(err instanceof Error ? err.message : 'Approval failed');
     } finally {
-      setDeleting(false);
+      setActionBusy(false);
+    }
+  }
+
+  async function handleRejectSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!rejectTarget) return;
+    setActionBusy(true);
+    try {
+      await apiRequest(`/businesses/${businessId}/expenses/${rejectTarget.id}/reject`, {
+        method: 'POST',
+        body: { reason: rejectReason },
+      });
+      toast.success('Expense request rejected');
+      setRejectTarget(null);
+      setRejectReason('');
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Rejection failed');
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  async function handleVoidSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!voidTarget) return;
+    setActionBusy(true);
+    try {
+      await apiRequest(`/businesses/${businessId}/expenses/${voidTarget.id}/void`, {
+        method: 'POST',
+        body: { reason: voidReason },
+      });
+      toast.success('Expense soft-voided & balanced reversal journal posted');
+      setVoidTarget(null);
+      setVoidReason('');
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Void failed');
+    } finally {
+      setActionBusy(false);
     }
   }
 
@@ -178,11 +282,15 @@ export function ExpensesClient({ businessId }: { businessId: string }) {
 
         <div className="grid gap-4 sm:grid-cols-3">
           <KpiCard
-            label="Total Operating Expenses"
+            label="Total Approved Expenses"
             value={formatBdt(totalPoisha)}
             icon={Receipt}
             tone="rose"
-            sub={`${items.length} ledger voucher(s)`}
+            sub={
+              pendingCount > 0
+                ? `${pendingCount} pending approval (${formatBdt(pendingPoisha)})`
+                : `${items.length} ledger voucher(s)`
+            }
           />
           <div className="rounded-xl border border-border bg-card p-5 shadow-xs sm:col-span-2">
             <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-muted-foreground">
@@ -245,44 +353,121 @@ export function ExpensesClient({ businessId }: { businessId: string }) {
                   <th className="py-2.5 pr-3">Date</th>
                   <th className="py-2.5 pr-3">Title / Vendor</th>
                   <th className="py-2.5 pr-3">Category (CoA)</th>
+                  <th className="py-2.5 pr-3">Status / Receipt</th>
                   <th className="py-2.5 pr-3 text-right">Amount</th>
                   <th className="py-2.5 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/70">
-                {filteredItems.map((ex) => (
-                  <tr key={ex.id} className="hover:bg-muted/40">
-                    <td className="py-3 pr-3 font-mono">
-                      {new Date(ex.expenseDate).toLocaleDateString()}
-                    </td>
-                    <td className="py-3 pr-3">
-                      <p className="font-bold text-foreground">{ex.title}</p>
-                      {ex.vendorName && (
-                        <p className="text-sm text-muted-foreground">{ex.vendorName}</p>
-                      )}
-                    </td>
-                    <td className="py-3 pr-3">
-                      <Badge variant="secondary" className="font-mono">
-                        {ex.category} ({ex.accountCode})
-                      </Badge>
-                    </td>
-                    <td className="py-3 pr-3 text-right font-mono font-bold text-rose-700 dark:text-rose-400">
-                      {formatBdt(ex.amountPoisha)}
-                    </td>
-                    <td className="py-3 text-right">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-sm"
-                        onClick={() => setDeleteTarget(ex)}
-                        className="text-rose-500 hover:bg-rose-50 hover:text-rose-700"
-                        title="Delete & Reverse Journal"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
-                    </td>
-                  </tr>
-                ))}
+                {filteredItems.map((ex) => {
+                  const status = ex.approvalStatus || 'APPROVED';
+                  return (
+                    <tr
+                      key={ex.id}
+                      className={`hover:bg-muted/40 ${status === 'VOIDED' ? 'opacity-60' : ''}`}
+                    >
+                      <td className="py-3 pr-3 font-mono">
+                        {new Date(ex.expenseDate).toLocaleDateString()}
+                      </td>
+                      <td className="py-3 pr-3">
+                        <p className={`font-bold text-foreground ${status === 'VOIDED' ? 'line-through' : ''}`}>
+                          {ex.title}
+                        </p>
+                        {ex.vendorName && (
+                          <p className="text-sm text-muted-foreground">{ex.vendorName}</p>
+                        )}
+                        {ex.voidReason && (
+                          <p className="text-xs text-rose-600 dark:text-rose-400">
+                            Voided: {ex.voidReason}
+                          </p>
+                        )}
+                        {ex.rejectedReason && (
+                          <p className="text-xs text-rose-600 dark:text-rose-400">
+                            Rejected: {ex.rejectedReason}
+                          </p>
+                        )}
+                      </td>
+                      <td className="py-3 pr-3">
+                        <Badge variant="secondary" className="font-mono">
+                          {ex.category} ({ex.accountCode})
+                        </Badge>
+                      </td>
+                      <td className="py-3 pr-3">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge
+                            variant={
+                              status === 'APPROVED'
+                                ? 'success'
+                                : status === 'PENDING_APPROVAL'
+                                  ? 'warning'
+                                  : 'destructive'
+                            }
+                          >
+                            {status}
+                          </Badge>
+                          {ex.attachmentUrl && (
+                            <Button asChild variant="outline" size="xs">
+                              <a
+                                href={ex.attachmentUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                              >
+                                <Paperclip className="h-3 w-3" /> Receipt
+                              </a>
+                            </Button>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-3 pr-3 text-right font-mono font-bold text-rose-700 dark:text-rose-400">
+                        {formatBdt(ex.amountPoisha)}
+                      </td>
+                      <td className="py-3 text-right">
+                        <div className="flex justify-end gap-1">
+                          {status === 'PENDING_APPROVAL' && (
+                            <>
+                              <Button
+                                type="button"
+                                variant="brand"
+                                size="xs"
+                                disabled={actionBusy}
+                                onClick={() => void handleApprove(ex)}
+                              >
+                                <CheckCircle2 className="h-3.5 w-3.5" /> Approve
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                disabled={actionBusy}
+                                onClick={() => {
+                                  setRejectTarget(ex);
+                                  setRejectReason('');
+                                }}
+                              >
+                                <XCircle className="h-3.5 w-3.5 text-rose-600" /> Reject
+                              </Button>
+                            </>
+                          )}
+                          {status !== 'VOIDED' && status !== 'REJECTED' && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              onClick={() => {
+                                setVoidTarget(ex);
+                                setVoidReason('');
+                              }}
+                              className="text-rose-600 hover:bg-rose-50 hover:text-rose-700"
+                              title="Soft-Void & Reverse Journal"
+                            >
+                              <Ban className="h-3.5 w-3.5" /> Void
+                            </Button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -362,28 +547,95 @@ export function ExpensesClient({ businessId }: { businessId: string }) {
             onChange={(e) => setVendorName(e.target.value)}
             placeholder="Landlord / Vendor (optional)"
           />
+          <div className="space-y-2 rounded-lg border border-border bg-muted/30 p-3">
+            <Label className="flex items-center gap-1.5 text-xs font-semibold">
+              <Upload className="h-3.5 w-3.5" /> Receipt / Voucher Attachment (JPG, PNG, PDF)
+            </Label>
+            <Input
+              type="file"
+              accept="image/jpeg,image/png,image/webp,application/pdf"
+              disabled={uploadingFile}
+              onChange={handleReceiptFileChange}
+            />
+            <Input
+              value={attachmentUrl}
+              onChange={(e) => setAttachmentUrl(e.target.value)}
+              placeholder="Or paste receipt URL (https://...)"
+              className="text-xs font-mono"
+            />
+          </div>
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="outline" onClick={() => setDrawerOpen(false)}>
               Cancel
             </Button>
-            <Button type="submit">Record Expense &amp; Post</Button>
+            <Button type="submit" disabled={uploadingFile}>
+              Record Expense &amp; Post
+            </Button>
           </div>
         </form>
       </SlideOver>
 
-      <ConfirmDialog
-        open={Boolean(deleteTarget)}
-        onClose={() => setDeleteTarget(null)}
-        onConfirm={handleDelete}
-        loading={deleting}
-        title="Delete Expense & Post Reversal?"
-        description={
-          deleteTarget
-            ? `Deleting "${deleteTarget.title}" (${formatBdt(deleteTarget.amountPoisha)}) posts a balanced reversing journal entry in Accounting.`
+      {/* Soft-Void Expense Modal */}
+      <Modal
+        open={Boolean(voidTarget)}
+        onClose={() => setVoidTarget(null)}
+        title="Soft-Void Expense & Post Reversal"
+        subtitle={
+          voidTarget
+            ? `Preserves audit record and posts balanced GL reversal for "${voidTarget.title}" (${formatBdt(voidTarget.amountPoisha)}).`
             : ''
         }
-        confirmLabel="Delete & Reverse"
-      />
+        size="sm"
+      >
+        <form onSubmit={handleVoidSubmit} className="space-y-3 text-sm">
+          <div>
+            <Label className="mb-1 block">Reason for Voiding *</Label>
+            <Input
+              required
+              placeholder="e.g. Duplicate rent entry / wrong amount"
+              value={voidReason}
+              onChange={(e) => setVoidReason(e.target.value)}
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setVoidTarget(null)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="destructive" disabled={actionBusy}>
+              {actionBusy ? 'Voiding...' : 'Void & Reverse'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Reject Pending Expense Modal */}
+      <Modal
+        open={Boolean(rejectTarget)}
+        onClose={() => setRejectTarget(null)}
+        title="Reject Expense Request"
+        subtitle={rejectTarget ? `${rejectTarget.title} (${formatBdt(rejectTarget.amountPoisha)})` : ''}
+        size="sm"
+      >
+        <form onSubmit={handleRejectSubmit} className="space-y-3 text-sm">
+          <div>
+            <Label className="mb-1 block">Rejection Reason *</Label>
+            <Input
+              required
+              placeholder="e.g. Missing receipt or over budget"
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setRejectTarget(null)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="destructive" disabled={actionBusy}>
+              Reject Expense
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </AppShell>
   );
 }

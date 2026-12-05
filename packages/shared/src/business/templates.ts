@@ -163,12 +163,17 @@ export const DEFAULT_BD_CHART_OF_ACCOUNTS: ReadonlyArray<ChartOfAccountSeed> = [
   { code: '1000', name: 'Cash in Hand', type: 'ASSET', subType: 'CASH', isSystem: true },
   { code: '1010', name: 'Bank Accounts', type: 'ASSET', subType: 'BANK', isSystem: true },
   { code: '1020', name: 'MFS & Payment Gateway Clearing (bKash/Nagad/EPS)', type: 'ASSET', subType: 'MFS_CLEARING', isSystem: true },
+  { code: '1030', name: 'CAPEX Sinking Fund / Cash Reserve', type: 'ASSET', subType: 'BANK', isSystem: true },
   { code: '1100', name: 'Courier COD Receivable', type: 'ASSET', subType: 'COURIER_RECEIVABLE', isSystem: true },
   { code: '1110', name: 'Customer & B2B Dealer Receivable', type: 'ASSET', subType: 'ACCOUNTS_RECEIVABLE', isSystem: true },
+  { code: '1130', name: 'Employee Salary Advances Receivable', type: 'ASSET', subType: 'EMPLOYEE_ADVANCE', isSystem: true },
   { code: '1200', name: 'Raw Material Inventory', type: 'ASSET', subType: 'INVENTORY_RAW', isSystem: true },
   { code: '1210', name: 'Work-in-Progress (WIP) Inventory', type: 'ASSET', subType: 'INVENTORY_WIP', isSystem: true },
   { code: '1220', name: 'Finished Goods Inventory', type: 'ASSET', subType: 'INVENTORY_FINISHED', isSystem: true },
   { code: '1230', name: 'Packaging Materials Inventory', type: 'ASSET', subType: 'INVENTORY_PACKAGING', isSystem: true },
+  { code: '1240', name: 'Goods in Transit (Courier Shipments)', type: 'ASSET', subType: 'INVENTORY_TRANSIT', isSystem: true },
+  { code: '1250', name: 'Factory Consumables & Gas Inventory', type: 'ASSET', subType: 'INVENTORY_CONSUMABLE', isSystem: true },
+  { code: '1260', name: 'Machine Spare Parts Inventory', type: 'ASSET', subType: 'INVENTORY_SPARE', isSystem: true },
   { code: '1500', name: 'Factory Machinery & Fixed Assets', type: 'ASSET', subType: 'FIXED_ASSET', isSystem: true },
   { code: '1510', name: 'Accumulated Depreciation', type: 'ASSET', subType: 'CONTRA_ASSET', isSystem: true },
 
@@ -187,9 +192,11 @@ export const DEFAULT_BD_CHART_OF_ACCOUNTS: ReadonlyArray<ChartOfAccountSeed> = [
   // Revenue (4xxx)
   { code: '4000', name: 'Online E-Commerce Sales Revenue', type: 'REVENUE', subType: 'ONLINE_SALES', isSystem: true },
   { code: '4010', name: 'Offline Showroom & POS Sales Revenue', type: 'REVENUE', subType: 'OFFLINE_SALES', isSystem: true },
+  { code: '4015', name: 'Sheet & Raw Material Direct Sales Revenue', type: 'REVENUE', subType: 'MATERIAL_SALES', isSystem: true },
   { code: '4020', name: 'Wholesale & B2B Dealer Sales Revenue', type: 'REVENUE', subType: 'WHOLESALE_SALES', isSystem: true },
   { code: '4030', name: 'Delivery Charge Collected', type: 'REVENUE', subType: 'SHIPPING_INCOME', isSystem: true },
   { code: '4040', name: 'Scrap & Wastage Recovery Revenue', type: 'REVENUE', subType: 'SCRAP_RECOVERY', isSystem: true },
+  { code: '4050', name: 'Laser Cutting & Custom Fabrication Service Revenue', type: 'REVENUE', subType: 'SERVICE_REVENUE', isSystem: true },
   { code: '4100', name: 'Sales Discounts & Allowances', type: 'REVENUE', subType: 'CONTRA_REVENUE', isSystem: true },
 
   // Cost of Goods Sold (5xxx)
@@ -203,10 +210,13 @@ export const DEFAULT_BD_CHART_OF_ACCOUNTS: ReadonlyArray<ChartOfAccountSeed> = [
   // Operating Expenses (6xxx)
   { code: '6000', name: 'Digital Marketing & Ad Spend', type: 'EXPENSE', subType: 'MARKETING', isSystem: true },
   { code: '6100', name: 'Building Rent & Utilities', type: 'EXPENSE', subType: 'RENT_UTILITIES', isSystem: true },
+  { code: '6190', name: 'Factory Overhead Absorbed (Contra-Expense)', type: 'EXPENSE', subType: 'OVERHEAD_ABSORBED', isSystem: true },
   { code: '6200', name: 'Staff Salaries, Overtime & Commissions', type: 'EXPENSE', subType: 'PAYROLL', isSystem: true },
+  { code: '6290', name: 'Factory Direct Labour Absorbed (Contra-Expense)', type: 'EXPENSE', subType: 'LABOUR_ABSORBED', isSystem: true },
   { code: '6300', name: 'Call Center, SMS & Communication', type: 'EXPENSE', subType: 'COMMUNICATION', isSystem: true },
   { code: '6400', name: 'Software, Hosting & Technology', type: 'EXPENSE', subType: 'TECHNOLOGY', isSystem: true },
   { code: '6500', name: 'Machine Maintenance & Repair', type: 'EXPENSE', subType: 'MAINTENANCE', isSystem: true },
   { code: '6600', name: 'Depreciation Expense', type: 'EXPENSE', subType: 'DEPRECIATION', isSystem: true },
+  { code: '6800', name: 'Loan Interest & Finance Cost', type: 'EXPENSE', subType: 'FINANCE_COST', isSystem: true },
   { code: '6900', name: 'Miscellaneous & Other Losses', type: 'EXPENSE', subType: 'OTHER', isSystem: true },
 ];

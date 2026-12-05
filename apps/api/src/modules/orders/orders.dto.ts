@@ -3,6 +3,8 @@ import { Type } from 'class-transformer';
 import {
   ArrayMinSize,
   IsArray,
+  IsBoolean,
+  IsDateString,
   IsEnum,
   IsInt,
   IsNumber,
@@ -238,6 +240,17 @@ export class CreatePosSaleDto {
   paymentSplits: PosPaymentSplitDto[];
 }
 
+export class DeliveredItemQtyDto {
+  @ApiProperty()
+  @IsUUID()
+  orderItemId: string;
+
+  @ApiProperty({ example: 1 })
+  @IsInt()
+  @Min(0)
+  deliveredQuantity: number;
+}
+
 export class UpdateOrderStatusDto {
   @ApiProperty({ enum: OrderStatusDto })
   @IsEnum(OrderStatusDto)
@@ -275,6 +288,13 @@ export class UpdateOrderStatusDto {
   @IsOptional()
   @IsString()
   cancelReasonNote?: string;
+
+  @ApiPropertyOptional({ type: [DeliveredItemQtyDto] })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => DeliveredItemQtyDto)
+  deliveredItems?: DeliveredItemQtyDto[];
 }
 
 export class AddOrderNoteDto {
@@ -405,4 +425,77 @@ export class OrderPicklistDto {
   @ArrayMinSize(1)
   @IsUUID('all', { each: true })
   orderIds: string[];
+}
+
+
+export class CreateOrderRefundDto {
+  @ApiProperty({ example: 500 })
+  @IsNumber()
+  @Min(0.01)
+  amountBdt: number;
+
+  @ApiPropertyOptional({
+    example: '1020',
+    description: '1000 Cash | 1010 Bank | 1020 MFS (bKash/Nagad)',
+    default: '1020',
+  })
+  @IsOptional()
+  @IsString()
+  paymentAccountCode?: string;
+
+  @ApiProperty({ example: 'Customer cancelled advance order / partial damaged refund' })
+  @IsString()
+  reason: string;
+
+  @ApiPropertyOptional({ example: 'BKASH-REF-9912' })
+  @IsOptional()
+  @IsString()
+  referenceNo?: string;
+
+  @ApiPropertyOptional({ example: '2026-12-05' })
+  @IsOptional()
+  @IsDateString()
+  refundDate?: string;
+}
+
+export class CreateOrderExchangeDto {
+  @ApiProperty({ type: [OrderItemInputDto] })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ValidateNested({ each: true })
+  @Type(() => OrderItemInputDto)
+  items: OrderItemInputDto[];
+
+  @ApiPropertyOptional({ example: 0, default: 0 })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  deliveryChargeBdt?: number;
+
+  @ApiPropertyOptional({ example: 0, default: 0 })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  discountBdt?: number;
+
+  @ApiPropertyOptional({ example: 0, default: 0 })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  advancePaidBdt?: number;
+
+  @ApiPropertyOptional({ enum: PaymentMethodDto, default: PaymentMethodDto.COD })
+  @IsOptional()
+  @IsEnum(PaymentMethodDto)
+  paymentMethod?: PaymentMethodDto;
+
+  @ApiPropertyOptional({ example: 'Size exchange M -> L' })
+  @IsOptional()
+  @IsString()
+  reason?: string;
+
+  @ApiPropertyOptional({ default: true })
+  @IsOptional()
+  @IsBoolean()
+  queueReturnInspection?: boolean;
 }

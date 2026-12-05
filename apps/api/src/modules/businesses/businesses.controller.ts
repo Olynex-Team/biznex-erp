@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   Patch,
@@ -25,6 +26,7 @@ import {
   UpdateFeatureFlagsDto,
   UpdateOperationalSettingsDto,
   UpdateWebsiteConnectorDto,
+  UpsertExternalSkuMappingDto,
 } from './businesses.dto';
 
 @ApiTags('Businesses')
@@ -133,6 +135,38 @@ export class BusinessesController {
     @Body() dto: CreateWebsiteConnectorDto,
   ) {
     return this.businessesService.createConnector(user, businessId, dto);
+  }
+
+  @Get(':businessId/connectors/sku-mappings')
+  @RequirePermissions('business:manage_integrations')
+  @ApiOperation({ summary: 'List external storefront SKU/slug -> Biznex variant mappings' })
+  listSkuMappings(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+  ) {
+    return this.businessesService.listSkuMappings(user, businessId);
+  }
+
+  @Post(':businessId/connectors/sku-mappings')
+  @RequirePermissions('business:manage_integrations')
+  @ApiOperation({ summary: 'Create or update an external storefront SKU/slug -> Biznex variant mapping' })
+  upsertSkuMapping(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Body() dto: UpsertExternalSkuMappingDto,
+  ) {
+    return this.businessesService.upsertSkuMapping(user, businessId, dto);
+  }
+
+  @Delete(':businessId/connectors/sku-mappings/:mappingId')
+  @RequirePermissions('business:manage_integrations')
+  @ApiOperation({ summary: 'Remove an external SKU mapping' })
+  deleteSkuMapping(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('mappingId') mappingId: string,
+  ) {
+    return this.businessesService.deleteSkuMapping(user, businessId, mappingId);
   }
 
   @Get(':businessId/connectors/deliveries')

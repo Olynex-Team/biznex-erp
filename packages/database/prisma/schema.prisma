@@ -93,6 +93,42 @@ enum ProductSourcingMode {
   SERVICE
 }
 
+enum ItemType {
+  FINISHED_GOOD
+  TRADING_GOOD
+  RAW_MATERIAL
+  PACKAGING_MATERIAL
+  CONSUMABLE
+  SPARE_PART
+  SERVICE
+  SCRAP_RECOVERABLE
+}
+
+enum FiscalPeriodStatus {
+  OPEN
+  CLOSED
+}
+
+enum SheetRemnantStatus {
+  AVAILABLE
+  CONSUMED
+  SCRAPPED
+}
+
+enum CustomerMaterialStatus {
+  IN_CUSTODY
+  PARTIAL_USED
+  CONSUMED
+  RETURNED
+}
+
+enum CustomerMaterialMoveType {
+  IN_RECEIPT
+  OUT_CUT
+  OUT_RETURN
+  SCRAP
+}
+
 enum StockMovementType {
   IN_RECEIPT
   PRODUCTION_ISSUE
@@ -345,6 +381,13 @@ enum WebhookDeliveryStatus {
   FAILED
 }
 
+enum ApprovalStatus {
+  APPROVED
+  PENDING_APPROVAL
+  REJECTED
+  VOIDED
+}
+
 // ============================================================================
 // TIER 1: ORGANIZATION (MOTHER COMPANY / FUTURE SAAS TENANT)
 // ============================================================================
@@ -422,6 +465,32 @@ model Organization {
   scrapLogs                ScrapLog[]
   scrapSales               ScrapSale[]
 
+  // P0 Enterprise Accounting Integrity
+  fiscalPeriods            FiscalPeriod[]
+
+  // P1 Operations, Cutnex Remnants/Custody, CRM, Refunds, Assets & SKU Mapping
+  customers                Customer[]
+  orderRefunds             OrderRefund[]
+  sheetRemnants            SheetRemnant[]
+  customerMaterialLots     CustomerMaterialLot[]
+  mtoJobPayments           MtoJobPayment[]
+  assetMaintenanceLogs     AssetMaintenanceLog[]
+  externalSkuMappings      ExternalSkuMapping[]
+
+  // P2 Advanced ERP: Purchase Returns & Mother HQ Double-Entry Ledger
+  purchaseReturns          PurchaseReturn[]
+  hqAccounts               HqAccount[]
+  hqJournalEntries         HqJournalEntry[]
+  hqJournalLines           HqJournalLine[]
+
+  // P3 Automation & Scheduled Reconciliation Logs
+  automationRunLogs        AutomationRunLog[]
+
+  // P4 SaaS Expansion: Bangladesh VAT / Mushak-6.3 & Billing Webhooks
+  vatChallans              VatChallan[]
+  vatTreasuryPayments      VatTreasuryPayment[]
+  billingWebhookEvents     BillingWebhookEvent[]
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
@@ -474,6 +543,23 @@ model User {
   createdChallans      DealerChallan[]      @relation("ChallanCreator")
   dealerPayments       DealerPayment[]      @relation("DealerPaymentCreator")
   hqExpenses           HqExpense[]          @relation("HqExpenseCreator")
+  closedFiscalPeriods  FiscalPeriod[]       @relation("FiscalPeriodCloser")
+  createdOrderRefunds  OrderRefund[]        @relation("OrderRefundCreator")
+  createdMtoPayments   MtoJobPayment[]      @relation("MtoJobPaymentCreator")
+  createdMaintenanceLogs AssetMaintenanceLog[] @relation("MaintenanceLogCreator")
+  customerMaterialMoves  CustomerMaterialMovement[] @relation("CustomerMaterialMoveActor")
+
+  // P2 approvals, soft-void, purchase returns & HQ ledger
+  approvedExpenses       Expense[]             @relation("ExpenseApprover")
+  voidedExpenses         Expense[]             @relation("ExpenseVoider")
+  approvedPurchaseOrders PurchaseOrder[]       @relation("PoApprover")
+  createdPurchaseReturns PurchaseReturn[]      @relation("PurchaseReturnCreator")
+  voidedHqExpenses       HqExpense[]           @relation("HqExpenseVoider")
+  hqJournalEntries       HqJournalEntry[]      @relation("HqJournalAuthor")
+
+  // P4 VAT / Mushak-6.3
+  issuedVatChallans      VatChallan[]          @relation("VatChallanCreator")
+  vatTreasuryPayments    VatTreasuryPayment[]  @relation("VatTreasuryCreator")
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -580,6 +666,22 @@ model Business {
   scrapLogs                ScrapLog[]
   scrapSales               ScrapSale[]
 
+  // P0 Enterprise Accounting Integrity
+  fiscalPeriods            FiscalPeriod[]
+
+  // P1 Operations, Cutnex Remnants/Custody, CRM, Refunds, Assets & SKU Mapping
+  customers                Customer[]
+  orderRefunds             OrderRefund[]
+  sheetRemnants            SheetRemnant[]
+  customerMaterialLots     CustomerMaterialLot[]
+  mtoJobPayments           MtoJobPayment[]
+  assetMaintenanceLogs     AssetMaintenanceLog[]
+  externalSkuMappings      ExternalSkuMapping[]
+  purchaseReturns          PurchaseReturn[]
+  automationRunLogs        AutomationRunLog[]
+  vatChallans              VatChallan[]
+  vatTreasuryPayments      VatTreasuryPayment[]
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -625,6 +727,7 @@ model Warehouse {
   productionOrders  ProductionOrder[]
   purchaseOrders    PurchaseOrder[]
   goodsReceiptNotes GoodsReceiptNote[]
+  purchaseReturns   PurchaseReturn[]
   dealerChallans    DealerChallan[]
 
   createdAt DateTime @default(now())
@@ -679,6 +782,7 @@ model WebsiteConnector {
   organization Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   business     Business             @relation(fields: [businessId], references: [id], onDelete: Cascade)
   deliveryLogs WebhookDeliveryLog[]
+  skuMappings  ExternalSkuMapping[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -745,9 +849,17 @@ model Product {
   category          String?
   collections       String[]            @default([])
   tags              String[]            @default([])
-  description       String?
-  sourcingMode      ProductSourcingMode @default(PURCHASED)
-  isBundle          Boolean             @default(false)
+  description          String?
+  sourcingMode         ProductSourcingMode @default(PURCHASED)
+  itemType             ItemType            @default(TRADING_GOOD)
+  inventoryAccountCode String              @default("1220")
+  trackInventory       Boolean             @default(true)
+  isSellableInPos      Boolean             @default(true)
+  isSellableOnline     Boolean             @default(true)
+  isPurchasable        Boolean             @default(true)
+  isConsumableInBom    Boolean             @default(false)
+  allowNegativeStock   Boolean             @default(false)
+  isBundle             Boolean             @default(false)
   trackExpiry       Boolean             @default(false)
   lowStockAlertAt   Int                 @default(10)
   imageUrl          String?
@@ -810,6 +922,9 @@ model ProductVariant {
   purchaseOrderItems     PurchaseOrderItem[]
   dealerChallanItems     DealerChallanItem[]
   scrapLogs              ScrapLog[]
+  sheetRemnants          SheetRemnant[]
+  externalSkuMappings    ExternalSkuMapping[]
+  purchaseReturnItems    PurchaseReturnItem[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -931,6 +1046,8 @@ model Order {
   isOfflineSale       Boolean         @default(false)
 
   // Customer info
+  customerId          String?
+  parentOrderId       String?
   customerName        String
   customerPhone       String
   normalizedPhone     String
@@ -952,6 +1069,14 @@ model Order {
   duePoisha            BigInt         @default(0)
   totalCogsPoisha      BigInt         @default(0)
   parcelWeightGrams    Int?
+
+  // P4 Bangladesh VAT & NBR Mushak-6.3 metadata
+  vatRatePct           Float          @default(0)
+  vatMode              String         @default("NONE") // NONE | INCLUSIVE | EXCLUSIVE
+  taxableValuePoisha   BigInt         @default(0)
+  vatAmountPoisha      BigInt         @default(0)
+  mushakNumber         String?
+  mushakIssuedAt       DateTime?
 
   // Payment breakdown
   paymentMethod       PaymentMethod   @default(COD)
@@ -992,6 +1117,9 @@ model Order {
 
   organization      Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   business          Business           @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  customer          Customer?          @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  parentOrder       Order?             @relation("OrderExchange", fields: [parentOrderId], references: [id], onDelete: SetNull)
+  exchangeOrders    Order[]            @relation("OrderExchange")
   assignedTo        User?              @relation("OrderModerator", fields: [assignedToId], references: [id], onDelete: SetNull)
   createdBy         User?              @relation("OrderCreator", fields: [createdById], references: [id], onDelete: SetNull)
   items             OrderItem[]
@@ -999,6 +1127,8 @@ model Order {
   shipment          Shipment?
   returnInspections ReturnInspection[]
   mtoJobTickets     MtoJobTicket[]
+  refunds           OrderRefund[]
+  vatChallan        VatChallan?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1020,8 +1150,9 @@ model OrderItem {
   sku             String
   title           String
   variantLabel    String?
-  quantity        Int
-  unitPricePoisha BigInt
+  quantity          Int
+  deliveredQuantity Int?
+  unitPricePoisha   BigInt
   unitCostPoisha  BigInt  @default(0) // Locked historical batch unit cost at deduction
   lineTotalPoisha BigInt
   mtoSpec         Json?   // Custom Make-to-Order job details (e.g. Cutnex plate text/size)
@@ -1091,10 +1222,11 @@ model Shipment {
   providerStatus      String?
   status              ShipmentStatus  @default(PENDING_BOOKING)
 
-  codAmountPoisha     BigInt          @default(0)
-  deliveryFeePoisha   BigInt          @default(0)
-  codFeePoisha        BigInt          @default(0)
-  returnFeePoisha     BigInt          @default(0)
+  codAmountPoisha        BigInt          @default(0)
+  deliveryFeePoisha      BigInt          @default(0)
+  codFeePoisha           BigInt          @default(0)
+  postedCourierFeePoisha BigInt          @default(0)
+  returnFeePoisha        BigInt          @default(0)
   netReceivablePoisha BigInt          @default(0)
 
   bookingInProgress   Boolean         @default(false)
@@ -1230,17 +1362,29 @@ model Expense {
   vendorName         String?
   title              String
   note               String?
+  attachmentUrl      String?
+  approvalStatus     ApprovalStatus  @default(APPROVED)
+  approvedById       String?
+  approvedAt         DateTime?
+  rejectedReason     String?
+  voidedAt           DateTime?
+  voidedById         String?
+  voidReason         String?
+  voidJournalEntryId String?
   journalEntryId     String?
   createdById        String?
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
   createdBy    User?        @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  approvedBy   User?        @relation("ExpenseApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+  voidedBy     User?        @relation("ExpenseVoider", fields: [voidedById], references: [id], onDelete: SetNull)
 
   createdAt DateTime @default(now())
 
   @@index([businessId, expenseDate])
   @@index([businessId, category, expenseDate])
+  @@index([businessId, approvalStatus, expenseDate])
 }
 
 // ============================================================================
@@ -1483,9 +1627,13 @@ model MtoJobTicket {
   materialChargePoisha   BigInt       @default(0)
   cuttingChargePoisha    BigInt       @default(0)
   gasConsumableCostPoisha BigInt      @default(0)
+  machineMinutes         Int          @default(0)
+  gasConsumedUnits       Float?
+  customerId             String?
   customerName           String?
   customerPhone          String?
   paymentMethod          String?
+  paidPoisha             BigInt       @default(0)
   materialCostPoisha     BigInt       @default(0)
   labourCostPoisha   BigInt       @default(0)
   overheadPoisha     BigInt       @default(0)
@@ -1495,14 +1643,18 @@ model MtoJobTicket {
   createdById        String?
   note               String?
 
-  organization     Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  business         Business           @relation(fields: [businessId], references: [id], onDelete: Cascade)
-  order            Order?             @relation(fields: [orderId], references: [id], onDelete: SetNull)
-  orderItem        OrderItem?         @relation(fields: [orderItemId], references: [id], onDelete: SetNull)
-  variant          ProductVariant?    @relation(fields: [variantId], references: [id], onDelete: SetNull)
-  assignedEmployee Employee?          @relation(fields: [assignedEmployeeId], references: [id], onDelete: SetNull)
-  createdBy        User?              @relation("MtoCreator", fields: [createdById], references: [id], onDelete: SetNull)
-  materialUsages   MtoMaterialUsage[]
+  organization              Organization               @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business                  Business                   @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  customer                  Customer?                  @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  order                     Order?                     @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  orderItem                 OrderItem?                 @relation(fields: [orderItemId], references: [id], onDelete: SetNull)
+  variant                   ProductVariant?            @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  assignedEmployee          Employee?                  @relation(fields: [assignedEmployeeId], references: [id], onDelete: SetNull)
+  createdBy                 User?                      @relation("MtoCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  materialUsages            MtoMaterialUsage[]
+  payments                  MtoJobPayment[]
+  consumedRemnants          SheetRemnant[]
+  customerMaterialMovements CustomerMaterialMovement[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1548,8 +1700,9 @@ model Supplier {
 
   organization   Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   business       Business          @relation(fields: [businessId], references: [id], onDelete: Cascade)
-  purchaseOrders PurchaseOrder[]
-  payments       SupplierPayment[]
+  purchaseOrders  PurchaseOrder[]
+  purchaseReturns PurchaseReturn[]
+  payments        SupplierPayment[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1582,19 +1735,27 @@ model PurchaseOrder {
   landedPaymentAccount   String              @default("1010") // Account paying freight/customs (1000|1010|2000)
 
   paidPoisha             BigInt              @default(0)
+  returnedPoisha         BigInt              @default(0)
+  attachmentUrl          String?
+  approvalStatus         ApprovalStatus      @default(APPROVED)
+  approvedById           String?
+  approvedAt             DateTime?
+  rejectedReason         String?
   expectedDate           DateTime?
   receivedAt             DateTime?
   createdById            String?
   note                   String?
 
-  organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  business     Business            @relation(fields: [businessId], references: [id], onDelete: Cascade)
-  supplier     Supplier            @relation(fields: [supplierId], references: [id], onDelete: Restrict)
-  warehouse    Warehouse           @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
-  createdBy    User?               @relation("PoCreator", fields: [createdById], references: [id], onDelete: SetNull)
-  items        PurchaseOrderItem[]
-  grns         GoodsReceiptNote[]
-  payments     SupplierPayment[]
+  organization    Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business        Business            @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  supplier        Supplier            @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  warehouse       Warehouse           @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  createdBy       User?               @relation("PoCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  approvedBy      User?               @relation("PoApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+  items           PurchaseOrderItem[]
+  grns            GoodsReceiptNote[]
+  purchaseReturns PurchaseReturn[]
+  payments        SupplierPayment[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1639,6 +1800,7 @@ model GoodsReceiptNote {
   receivedQuantity        Int      @default(0)
   rejectedQuantity        Int      @default(0)
   inventoryAccountCode    String   @default("1220") // 1200 Raw Materials or 1220 Finished Goods
+  attachmentUrl           String?
   journalEntryId          String?
   receivedById            String?
   note                    String?
@@ -1849,11 +2011,16 @@ model FixedAsset {
   purchaseJournalEntryId String?
   lastDepreciatedMonth   String?            // YYYY-MM
   isDisposed             Boolean            @default(false)
+  disposedAt             DateTime?
+  disposalProceedsPoisha BigInt?
+  disposalJournalEntryId String?
+  attachmentUrl          String?
   note                   String?
 
   organization     Organization           @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   business         Business               @relation(fields: [businessId], references: [id], onDelete: Cascade)
   depreciationRuns AssetDepreciationRun[]
+  maintenanceLogs  AssetMaintenanceLog[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1971,8 +2138,9 @@ model DealerChallanItem {
   variantId       String
   sku             String
   title           String
-  quantity        Int
-  unitPricePoisha BigInt
+  quantity          Int
+  deliveredQuantity Int?
+  unitPricePoisha   BigInt
   unitCostPoisha  BigInt @default(0)
   lineTotalPoisha BigInt
 
@@ -2012,20 +2180,27 @@ model DealerPayment {
 // ============================================================================
 
 model HqExpense {
-  id             String   @id @default(uuid())
-  organizationId String
-  expenseDate    DateTime @default(now())
-  category       String   // ERP_HOSTING | LEGAL_TAX | GROUP_RENT | MANAGEMENT | SOFTWARE | OTHER
-  title          String
-  vendorName     String?
-  amountPoisha   BigInt
-  paymentMethod  String   @default("BANK") // BANK | CASH | MFS | CARD
-  referenceNo    String?
-  note           String?
-  createdById    String?
+  id                 String    @id @default(uuid())
+  organizationId     String
+  expenseDate        DateTime  @default(now())
+  category           String    // ERP_HOSTING | LEGAL_TAX | GROUP_RENT | MANAGEMENT | SOFTWARE | OTHER
+  title              String
+  vendorName         String?
+  amountPoisha       BigInt
+  paymentMethod      String    @default("BANK") // BANK | CASH | MFS | CARD
+  referenceNo        String?
+  attachmentUrl      String?
+  journalEntryId     String?
+  voidedAt           DateTime?
+  voidedById         String?
+  voidReason         String?
+  voidJournalEntryId String?
+  note               String?
+  createdById        String?
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   createdBy    User?        @relation("HqExpenseCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  voidedBy     User?        @relation("HqExpenseVoider", fields: [voidedById], references: [id], onDelete: SetNull)
 
   createdAt DateTime @default(now())
 
@@ -2175,8 +2350,9 @@ model CapexRecoveryAllocation {
   mode              String
   ratePct           Float    @default(0)
   basisAmountPoisha BigInt   @default(0)
-  allocatedPoisha   BigInt
-  note              String?
+  allocatedPoisha        BigInt
+  transferJournalEntryId String?
+  note                   String?
   createdById       String?
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
@@ -2230,4 +2406,458 @@ model ScrapSale {
   createdAt DateTime @default(now())
 
   @@index([organizationId, businessId, soldAt])
+}
+
+// ============================================================================
+// P0 ENTERPRISE ACCOUNTING INTEGRITY: FISCAL PERIOD CLOSING & LOCKS
+// ============================================================================
+
+model FiscalPeriod {
+  id             String             @id @default(uuid())
+  organizationId String
+  businessId     String
+  periodMonth    String             // YYYY-MM (Asia/Dhaka)
+  status         FiscalPeriodStatus @default(OPEN)
+  closedAt       DateTime?
+  closedById     String?
+  note           String?
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  closedBy     User?        @relation("FiscalPeriodCloser", fields: [closedById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([businessId, periodMonth])
+  @@index([organizationId, businessId, status])
+}
+
+// ============================================================================
+// P1 CORE OPERATIONAL COMPLETENESS: CRM, REFUNDS, CUTNEX REMNANTS/CUSTODY,
+// FIXED ASSET MAINTENANCE & EXTERNAL SKU MAPPINGS
+// ============================================================================
+
+model Customer {
+  id              String   @id @default(uuid())
+  organizationId  String
+  businessId      String
+  normalizedPhone String
+  name            String
+  phone           String
+  email           String?
+  address         String?
+  district        String?
+  upazila         String?
+  creditLimitPoisha BigInt @default(0)
+  tags            String[] @default([])
+  note            String?
+  isActive        Boolean  @default(true)
+
+  organization         Organization          @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business             Business              @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  orders               Order[]
+  mtoJobTickets        MtoJobTicket[]
+  customerMaterialLots CustomerMaterialLot[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([businessId, normalizedPhone])
+  @@index([organizationId, businessId, isActive])
+}
+
+model OrderRefund {
+  id                 String   @id @default(uuid())
+  organizationId     String
+  businessId         String
+  orderId            String
+  refundDate         DateTime @default(now())
+  amountPoisha       BigInt
+  paymentAccountCode String   @default("1020") // 1000 Cash | 1010 Bank | 1020 MFS
+  reason             String
+  referenceNo        String?
+  journalEntryId     String?
+  createdById        String?
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  order        Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  createdBy    User?        @relation("OrderRefundCreator", fields: [createdById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+
+  @@index([organizationId, businessId, refundDate])
+  @@index([orderId])
+}
+
+model SheetRemnant {
+  id                  String             @id @default(uuid())
+  organizationId      String
+  businessId          String
+  sourceVariantId     String?
+  remnantCode         String
+  materialLabel       String
+  thicknessMm         Float?
+  widthInch           Float
+  heightInch          Float
+  areaSqFt            Float
+  estimatedCostPoisha BigInt             @default(0)
+  status              SheetRemnantStatus @default(AVAILABLE)
+  consumedByJobId     String?
+  note                String?
+
+  organization  Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business      Business        @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  sourceVariant ProductVariant? @relation(fields: [sourceVariantId], references: [id], onDelete: SetNull)
+  consumedByJob MtoJobTicket?   @relation(fields: [consumedByJobId], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([businessId, remnantCode])
+  @@index([organizationId, businessId, status])
+}
+
+model CustomerMaterialLot {
+  id                  String                 @id @default(uuid())
+  organizationId      String
+  businessId          String
+  customerId          String?
+  customerName        String
+  customerPhone       String
+  lotCode             String
+  materialDescription String
+  thicknessMm         Float?
+  sheetCount          Int                    @default(1)
+  totalAreaSqFt       Float
+  remainingAreaSqFt   Float
+  status              CustomerMaterialStatus @default(IN_CUSTODY)
+  note                String?
+  receivedAt          DateTime               @default(now())
+
+  organization Organization               @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business                   @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  customer     Customer?                  @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  movements    CustomerMaterialMovement[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([businessId, lotCode])
+  @@index([organizationId, businessId, status])
+}
+
+model CustomerMaterialMovement {
+  id             String                   @id @default(uuid())
+  lotId          String
+  type           CustomerMaterialMoveType
+  areaSqFt       Float
+  mtoJobTicketId String?
+  note           String?
+  createdById    String?
+  createdAt      DateTime                 @default(now())
+
+  lot          CustomerMaterialLot @relation(fields: [lotId], references: [id], onDelete: Cascade)
+  mtoJobTicket MtoJobTicket?       @relation(fields: [mtoJobTicketId], references: [id], onDelete: SetNull)
+  createdBy    User?               @relation("CustomerMaterialMoveActor", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([lotId, createdAt])
+}
+
+model MtoJobPayment {
+  id                 String   @id @default(uuid())
+  organizationId     String
+  businessId         String
+  mtoJobTicketId     String
+  paymentDate        DateTime @default(now())
+  amountPoisha       BigInt
+  paymentAccountCode String   @default("1000")
+  referenceNo        String?
+  note               String?
+  journalEntryId     String?
+  createdById        String?
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  mtoJobTicket MtoJobTicket @relation(fields: [mtoJobTicketId], references: [id], onDelete: Cascade)
+  createdBy    User?        @relation("MtoJobPaymentCreator", fields: [createdById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+
+  @@index([organizationId, businessId, paymentDate])
+  @@index([mtoJobTicketId])
+}
+
+model AssetMaintenanceLog {
+  id                 String   @id @default(uuid())
+  organizationId     String
+  businessId         String
+  fixedAssetId       String
+  maintenanceDate    DateTime @default(now())
+  description        String
+  costPoisha         BigInt   @default(0)
+  vendorName         String?
+  paymentAccountCode String   @default("1000")
+  journalEntryId     String?
+  createdById        String?
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  fixedAsset   FixedAsset   @relation(fields: [fixedAssetId], references: [id], onDelete: Cascade)
+  createdBy    User?        @relation("MaintenanceLogCreator", fields: [createdById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+
+  @@index([organizationId, businessId, maintenanceDate])
+  @@index([fixedAssetId])
+}
+
+model ExternalSkuMapping {
+  id             String  @id @default(uuid())
+  organizationId String
+  businessId     String
+  connectorId    String?
+  externalSku    String
+  variantId      String
+  note           String?
+
+  organization Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business          @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  connector    WebsiteConnector? @relation(fields: [connectorId], references: [id], onDelete: SetNull)
+  variant      ProductVariant    @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([businessId, externalSku])
+  @@index([organizationId, businessId])
+}
+
+
+// ============================================================================
+// P2 ADVANCED ERP: PURCHASE RETURN DEBIT NOTES & MOTHER HQ DOUBLE-ENTRY LEDGER
+// ============================================================================
+
+model PurchaseReturn {
+  id                       String   @id @default(uuid())
+  organizationId           String
+  businessId               String
+  returnNumber             String
+  purchaseOrderId          String
+  supplierId               String
+  warehouseId              String
+  returnDate               DateTime @default(now())
+  totalCreditPoisha        BigInt   @default(0)
+  totalInventoryCostPoisha BigInt   @default(0)
+  reason                   String
+  attachmentUrl            String?
+  note                     String?
+  journalEntryId           String?
+  createdById              String?
+
+  organization  Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business      Business             @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  purchaseOrder PurchaseOrder        @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  supplier      Supplier             @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  warehouse     Warehouse            @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  createdBy     User?                @relation("PurchaseReturnCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  items         PurchaseReturnItem[]
+
+  createdAt DateTime @default(now())
+
+  @@unique([businessId, returnNumber])
+  @@index([organizationId, businessId, returnDate])
+  @@index([purchaseOrderId])
+}
+
+model PurchaseReturnItem {
+  id                  String @id @default(uuid())
+  purchaseReturnId    String
+  variantId           String
+  quantityReturned    Float
+  storedQuantity      Int
+  unitCreditPoisha    BigInt
+  lineCreditPoisha    BigInt
+  inventoryCostPoisha BigInt @default(0)
+
+  purchaseReturn PurchaseReturn @relation(fields: [purchaseReturnId], references: [id], onDelete: Cascade)
+  variant        ProductVariant @relation(fields: [variantId], references: [id], onDelete: Restrict)
+
+  @@index([purchaseReturnId])
+  @@index([variantId])
+}
+
+model HqAccount {
+  id             String      @id @default(uuid())
+  organizationId String
+  code           String
+  name           String
+  type           AccountType
+  subType        String
+  isSystem       Boolean     @default(true)
+  isActive       Boolean     @default(true)
+
+  organization Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  journalLines HqJournalLine[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([organizationId, code])
+  @@index([organizationId, type])
+}
+
+model HqJournalEntry {
+  id                String   @id @default(uuid())
+  organizationId    String
+  entryNumber       String
+  entryDate         DateTime @default(now())
+  sourceType        String   // HQ_CAPITAL | HQ_EXPENSE | HQ_REVERSAL | HQ_TRANSFER | HQ_MANUAL
+  sourceId          String?
+  description       String
+  totalDebitPoisha  BigInt
+  totalCreditPoisha BigInt
+  reversedEntryId   String?
+  createdById       String?
+
+  organization Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy    User?           @relation("HqJournalAuthor", fields: [createdById], references: [id], onDelete: SetNull)
+  lines        HqJournalLine[]
+
+  createdAt DateTime @default(now())
+
+  @@unique([organizationId, entryNumber])
+  @@index([organizationId, entryDate])
+  @@index([organizationId, sourceType])
+}
+
+model HqJournalLine {
+  id               String  @id @default(uuid())
+  organizationId   String
+  hqJournalEntryId String
+  hqAccountId      String
+  debitPoisha      BigInt  @default(0)
+  creditPoisha     BigInt  @default(0)
+  description      String?
+
+  organization   Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  hqJournalEntry HqJournalEntry @relation(fields: [hqJournalEntryId], references: [id], onDelete: Cascade)
+  hqAccount      HqAccount      @relation(fields: [hqAccountId], references: [id], onDelete: Restrict)
+
+  @@index([organizationId, hqAccountId])
+  @@index([hqJournalEntryId])
+}
+
+
+// ============================================================================
+// P3 AUTOMATION & SCHEDULED RECONCILIATION RUN LOGS
+// ============================================================================
+
+model AutomationRunLog {
+  id             String   @id @default(uuid())
+  organizationId String
+  businessId     String?
+  jobType        String   // COURIER_POLL | STOCK_EXPIRY_ALERT | NIGHTLY_RECONCILIATION
+  status         String   // SUCCESS | WARNING | FAILED
+  triggeredBy    String   @default("CRON") // CRON | MANUAL
+  summaryText    String
+  metricsJson    Json?
+  durationMs     Int?
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business?    @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, businessId, createdAt])
+  @@index([jobType, createdAt])
+}
+
+
+// ============================================================================
+// P4 SAAS EXPANSION: BANGLADESH VAT (MUSHAK-6.3) & BILLING WEBHOOK AUDIT
+// ============================================================================
+
+model VatChallan {
+  id                 String   @id @default(uuid())
+  organizationId     String
+  businessId         String
+  orderId            String?  @unique
+  challanNumber      String
+  periodMonth        String   // YYYY-MM (Asia/Dhaka) for Mushak-9.1 monthly filing
+  issuedAt           DateTime @default(now())
+  sellerName         String
+  sellerBin          String   @default("")
+  sellerAddress      String   @default("")
+  buyerName          String
+  buyerPhone         String?
+  buyerBin           String?
+  buyerAddress       String?
+  vehicleNumber      String?
+  vatMode            String   @default("INCLUSIVE") // INCLUSIVE | EXCLUSIVE
+  vatRatePct         Float    @default(15)
+  taxableValuePoisha BigInt
+  sdAmountPoisha     BigInt   @default(0)
+  vatAmountPoisha    BigInt
+  grossTotalPoisha   BigInt
+  itemsJson          Json
+  status             String   @default("ISSUED") // ISSUED | VOIDED
+  journalEntryId     String?
+  note               String?
+  createdById        String?
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  order        Order?       @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  createdBy    User?        @relation("VatChallanCreator", fields: [createdById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([businessId, challanNumber])
+  @@index([organizationId, businessId, periodMonth])
+  @@index([businessId, issuedAt])
+}
+
+model VatTreasuryPayment {
+  id                 String   @id @default(uuid())
+  organizationId     String
+  businessId         String
+  periodMonth        String   // YYYY-MM
+  challanCode        String   // NBR e-Challan / Sonali Bank Treasury Ref
+  paymentDate        DateTime @default(now())
+  amountPoisha       BigInt
+  paymentAccountCode String   @default("1010")
+  note               String?
+  journalEntryId     String?
+  createdById        String?
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  createdBy    User?        @relation("VatTreasuryCreator", fields: [createdById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+
+  @@index([organizationId, businessId, periodMonth])
+}
+
+model BillingWebhookEvent {
+  id               String          @id @default(uuid())
+  organizationId   String?
+  provider         BillingProvider
+  externalEventId  String          @unique
+  invoiceNumber    String?
+  gatewayTrxId     String?
+  eventType        String
+  signatureValid   Boolean         @default(false)
+  processingStatus String          @default("RECEIVED") // PROCESSED | IGNORED | REJECTED | FAILED
+  summaryMessage   String?
+  payloadJson      Json
+  processedAt      DateTime?
+  createdAt        DateTime        @default(now())
+
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, createdAt])
+  @@index([provider, invoiceNumber])
 }

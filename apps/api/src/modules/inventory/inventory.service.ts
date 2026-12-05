@@ -10,6 +10,7 @@ import {
   StockMovementType,
 } from '@biznex/database';
 import {
+  BalancedJournalLineInput,
   bdtToPoisha,
   calculateScaledCostPoisha,
   convertPurchasePacksToBaseQty,
@@ -87,8 +88,12 @@ export class InventoryService {
     const variants = await tx.productVariant.findMany({
       where: { businessId, id: { in: variantIds } },
       include: {
-        product: { select: { isBundle: true, sourcingMode: true } },
-        bundleComponents: true,
+        product: { select: { isBundle: true, sourcingMode: true, trackInventory: true } },
+        bundleComponents: {
+          include: {
+            componentVariant: { select: { id: true, quantityScale: true } },
+          },
+        },
       },
     });
     const map = new Map(variants.map((v) => [v.id, v]));
@@ -97,16 +102,21 @@ export class InventoryService {
     for (const item of items) {
       const v = map.get(item.variantId);
       if (!v) continue;
-      if (v.product.sourcingMode === 'SERVICE') continue;
+      if (v.product.sourcingMode === 'SERVICE' || !v.product.trackInventory) continue;
 
       if (v.product.isBundle && v.bundleComponents.length > 0) {
         for (const comp of v.bundleComponents) {
+          const storedDelta = toStoredQty(
+            comp.quantity * item.quantity,
+            comp.componentVariant.quantityScale,
+          );
           const prev = totals.get(comp.componentVariantId) ?? 0;
-          totals.set(comp.componentVariantId, prev + comp.quantity * item.quantity);
+          totals.set(comp.componentVariantId, prev + storedDelta);
         }
       } else {
+        const storedDelta = toStoredQty(item.quantity, v.quantityScale);
         const prev = totals.get(v.id) ?? 0;
-        totals.set(v.id, prev + item.quantity);
+        totals.set(v.id, prev + storedDelta);
       }
     }
     return totals;
@@ -354,44 +364,44 @@ export class InventoryService {
         },
       });
 
-      return { batch, level, movement };
-    });
-
-    if (unitCostPoisha > 0n) {
-      await this.prisma.client.productVariant
-        .update({
+      if (unitCostPoisha > 0n) {
+        await tx.productVariant.update({
           where: { id: variant.id },
           data: { defaultCostPoisha: unitCostPoisha },
-        })
-        .catch(() => {});
-    }
+        });
+      }
 
-    // Auto-post double-entry accounting when total cost > 0
-    if (totalCostPoisha > 0n) {
-      const creditCode = dto.creditAccountCode || '2000'; // Default Supplier Payable (or 1000 Cash / 1010 Bank / 3000 Capital)
-      await this.ledger.postBalancedEntry({
-        organizationId: user.organizationId,
-        businessId,
-        actorUserId: user.id,
-        sourceType: JournalSourceType.PURCHASE_GRN,
-        sourceId: result.batch.id,
-        description: `Stock receipt ${variant.sku} x${dto.quantity} (${batchCode})`,
-        lines: [
-          {
-            accountCode: '1220',
-            debitPoisha: totalCostPoisha,
-            creditPoisha: 0n,
-            description: `Finished Goods Inventory (${variant.sku})`,
-          },
-          {
-            accountCode: creditCode,
-            debitPoisha: 0n,
-            creditPoisha: totalCostPoisha,
-            description: `Inventory funding (${batchCode})`,
-          },
-        ],
-      });
-    }
+      // Atomic double-entry posting to the exact ItemType Inventory Account (1200 RM / 1220 FG / 1230 Pack / 1250 Consumables)
+      if (totalCostPoisha > 0n) {
+        const inventoryAccountCode =
+          variant.product.inventoryAccountCode || '1220';
+        const creditCode = dto.creditAccountCode || '2000';
+        await this.ledger.postBalancedEntryInTx(tx, {
+          organizationId: user.organizationId,
+          businessId,
+          actorUserId: user.id,
+          sourceType: JournalSourceType.PURCHASE_GRN,
+          sourceId: batch.id,
+          description: `Stock receipt ${variant.sku} x${displayQty} ${variant.stockUnit} (${batchCode})`,
+          lines: [
+            {
+              accountCode: inventoryAccountCode,
+              debitPoisha: totalCostPoisha,
+              creditPoisha: 0n,
+              description: `Inventory receipt (${variant.sku})`,
+            },
+            {
+              accountCode: creditCode,
+              debitPoisha: 0n,
+              creditPoisha: totalCostPoisha,
+              description: `Inventory funding (${batchCode})`,
+            },
+          ],
+        });
+      }
+
+      return { batch, level, movement };
+    });
 
     await this.audit.log({
       organizationId: user.organizationId,
@@ -540,32 +550,59 @@ export class InventoryService {
         newBalance = deducted.balanceAfter;
       }
 
+      const inventoryAccountCode =
+        variant.product.inventoryAccountCode || '1220';
+
+      if (totalCostPoisha > 0n) {
+        if (isAdd) {
+          await this.ledger.postBalancedEntryInTx(tx, {
+            organizationId: user.organizationId,
+            businessId,
+            actorUserId: user.id,
+            sourceType: JournalSourceType.EXPENSE,
+            description: `Inventory surplus adjustment (${dto.action}): ${variant.sku} x${dto.quantity} — ${dto.reason}`,
+            lines: [
+              {
+                accountCode: inventoryAccountCode,
+                debitPoisha: totalCostPoisha,
+                creditPoisha: 0n,
+                description: `Inventory surplus (${variant.sku})`,
+              },
+              {
+                accountCode: '5200',
+                debitPoisha: 0n,
+                creditPoisha: totalCostPoisha,
+                description: dto.reason,
+              },
+            ],
+          });
+        } else {
+          await this.ledger.postBalancedEntryInTx(tx, {
+            organizationId: user.organizationId,
+            businessId,
+            actorUserId: user.id,
+            sourceType: JournalSourceType.EXPENSE,
+            description: `Inventory write-off (${dto.action}): ${variant.sku} x${dto.quantity} — ${dto.reason}`,
+            lines: [
+              {
+                accountCode: '5200',
+                debitPoisha: totalCostPoisha,
+                creditPoisha: 0n,
+                description: dto.reason,
+              },
+              {
+                accountCode: inventoryAccountCode,
+                debitPoisha: 0n,
+                creditPoisha: totalCostPoisha,
+                description: `Inventory write-off (${variant.sku})`,
+              },
+            ],
+          });
+        }
+      }
+
       return { variantId: variant.id, sku: variant.sku, balanceAfter: newBalance, totalCostPoisha };
     });
-
-    if (!isAdd && result.totalCostPoisha > 0n) {
-      await this.ledger.postBalancedEntry({
-        organizationId: user.organizationId,
-        businessId,
-        actorUserId: user.id,
-        sourceType: JournalSourceType.EXPENSE,
-        description: `Inventory write-off (${dto.action}): ${variant.sku} x${dto.quantity} — ${dto.reason}`,
-        lines: [
-          {
-            accountCode: '5200',
-            debitPoisha: result.totalCostPoisha,
-            creditPoisha: 0n,
-            description: dto.reason,
-          },
-          {
-            accountCode: '1220',
-            debitPoisha: 0n,
-            creditPoisha: result.totalCostPoisha,
-            description: `Finished Goods write-off (${variant.sku})`,
-          },
-        ],
-      });
-    }
 
     void this.webhooks.broadcast(
       user.organizationId,
@@ -651,8 +688,9 @@ export class InventoryService {
     params: {
       organizationId: string;
       businessId: string;
+      warehouseId?: string;
       items: VariantQuantityRequest[];
-      movementType: 'OUT_DISPATCH' | 'OUT_SALE';
+      movementType: 'OUT_DISPATCH' | 'OUT_SALE' | 'ADJUSTMENT_SUB';
       wasReserved: boolean;
       referenceType: string;
       referenceId: string;
@@ -662,25 +700,53 @@ export class InventoryService {
   ): Promise<{
     totalCogsPoisha: bigint;
     perRequestedVariant: Map<string, DeductedVariantCost>;
+    costByInventoryAccount: Map<string, bigint>;
   }> {
     const warehouse = await this.getDefaultWarehouse(
       tx,
       params.organizationId,
       params.businessId,
+      params.warehouseId,
     );
 
     const perRequestedVariant = new Map<string, DeductedVariantCost>();
+    const costByInventoryAccount = new Map<string, bigint>();
     let totalCogsPoisha = 0n;
 
     for (const req of params.items) {
       const variant = await tx.productVariant.findFirst({
-        where: { id: req.variantId, businessId: params.businessId },
+        where: {
+          id: req.variantId,
+          organizationId: params.organizationId,
+          businessId: params.businessId,
+        },
         include: {
-          product: { select: { isBundle: true, sourcingMode: true } },
-          bundleComponents: true,
+          product: {
+            select: {
+              isBundle: true,
+              sourcingMode: true,
+              trackInventory: true,
+              inventoryAccountCode: true,
+            },
+          },
+          bundleComponents: {
+            include: {
+              componentVariant: {
+                select: {
+                  id: true,
+                  quantityScale: true,
+                  product: { select: { inventoryAccountCode: true } },
+                },
+              },
+            },
+          },
         },
       });
-      if (!variant || variant.product.sourcingMode === 'SERVICE') {
+      if (
+        !variant ||
+        variant.product.sourcingMode === 'SERVICE' ||
+        !variant.product.trackInventory
+      ) {
         perRequestedVariant.set(req.variantId, {
           variantId: req.variantId,
           quantity: req.quantity,
@@ -694,12 +760,16 @@ export class InventoryService {
 
       if (variant.product.isBundle && variant.bundleComponents.length > 0) {
         for (const comp of variant.bundleComponents) {
+          const storedCompQty = toStoredQty(
+            comp.quantity * req.quantity,
+            comp.componentVariant.quantityScale,
+          );
           const consumed = await this.consumeVariantFromBatches(tx, {
             organizationId: params.organizationId,
             businessId: params.businessId,
             warehouseId: warehouse.id,
             variantId: comp.componentVariantId,
-            quantity: comp.quantity * req.quantity,
+            quantity: storedCompQty,
             movementType: params.movementType as StockMovementType,
             releaseReservation: params.wasReserved,
             incrementDamaged: false,
@@ -709,14 +779,20 @@ export class InventoryService {
             actorUserId: params.actorUserId,
           });
           itemTotalCost += consumed.totalCostPoisha;
+          const acct = comp.componentVariant.product.inventoryAccountCode || '1220';
+          costByInventoryAccount.set(
+            acct,
+            (costByInventoryAccount.get(acct) ?? 0n) + consumed.totalCostPoisha,
+          );
         }
       } else {
+        const storedQty = toStoredQty(req.quantity, variant.quantityScale);
         const consumed = await this.consumeVariantFromBatches(tx, {
           organizationId: params.organizationId,
           businessId: params.businessId,
           warehouseId: warehouse.id,
           variantId: variant.id,
-          quantity: req.quantity,
+          quantity: storedQty,
           movementType: params.movementType as StockMovementType,
           releaseReservation: params.wasReserved,
           incrementDamaged: false,
@@ -726,6 +802,11 @@ export class InventoryService {
           actorUserId: params.actorUserId,
         });
         itemTotalCost += consumed.totalCostPoisha;
+        const acct = variant.product.inventoryAccountCode || '1220';
+        costByInventoryAccount.set(
+          acct,
+          (costByInventoryAccount.get(acct) ?? 0n) + consumed.totalCostPoisha,
+        );
       }
 
       totalCogsPoisha += itemTotalCost;
@@ -741,7 +822,7 @@ export class InventoryService {
       });
     }
 
-    return { totalCogsPoisha, perRequestedVariant };
+    return { totalCogsPoisha, perRequestedVariant, costByInventoryAccount };
   }
 
   /**
@@ -767,7 +848,15 @@ export class InventoryService {
   ): Promise<{ totalCostPoisha: bigint; balanceAfter: number }> {
     const variant = await tx.productVariant.findUniqueOrThrow({
       where: { id: params.variantId },
-      include: { product: { select: { trackExpiry: true } } },
+      include: {
+        product: {
+          select: {
+            name: true,
+            trackExpiry: true,
+            allowNegativeStock: true,
+          },
+        },
+      },
     });
 
     const batches = await tx.stockBatch.findMany({
@@ -841,8 +930,19 @@ export class InventoryService {
       });
     }
 
-    // Backorder / untracked opening fallback using variant.defaultCostPoisha
+    // Negative Stock Prevention Guard (unless explicitly enabled per product)
     if (remainingToTake > 0) {
+      if (!variant.product.allowNegativeStock) {
+        const availDisplay = fromStoredQty(
+          Math.max(0, level.quantityOnHand),
+          variant.quantityScale,
+        );
+        const reqDisplay = fromStoredQty(params.quantity, variant.quantityScale);
+        throw new BadRequestException(
+          `Insufficient stock for ${variant.product.name} (${variant.sku}): available ${availDisplay} ${variant.stockUnit}, requested ${reqDisplay} ${variant.stockUnit}. Receive stock first or enable Allow Negative Stock.`,
+        );
+      }
+
       runningBalance -= remainingToTake;
       const fallbackCost = calculateScaledCostPoisha(
         variant.defaultCostPoisha,
@@ -1365,7 +1465,7 @@ export class InventoryService {
         businessId,
         id: { in: variantIds },
       },
-      include: { product: { select: { name: true } } },
+      include: { product: { select: { name: true, inventoryAccountCode: true } } },
     });
     const variantMap = new Map(variants.map((v) => [v.id, v]));
 
@@ -1391,20 +1491,41 @@ export class InventoryService {
     }> = [];
 
     await this.prisma.client.$transaction(async (tx) => {
+      const netDeltaByAccount = new Map<string, bigint>();
+
       for (const item of dto.counts) {
         const variant = variantMap.get(item.variantId);
         if (!variant) continue;
 
-        const currentQty = levelMap.get(item.variantId)?.quantityOnHand ?? 0;
-        const delta = item.countedQuantity - currentQty;
-        if (delta === 0) continue;
+        const invAcct = variant.product.inventoryAccountCode || '1220';
+        const currentStoredQty = levelMap.get(item.variantId)?.quantityOnHand ?? 0;
+        const countedStoredQty = toStoredQty(
+          item.countedQuantity,
+          variant.quantityScale,
+        );
+        const deltaStored = countedStoredQty - currentStoredQty;
+        if (deltaStored === 0) continue;
+
+        const currentDisplayQty = fromStoredQty(
+          currentStoredQty,
+          variant.quantityScale,
+        );
+        const deltaDisplay = fromStoredQty(deltaStored, variant.quantityScale);
 
         adjustedSkus++;
-        if (delta > 0) {
-          totalSurplusQty += delta;
+        if (deltaStored > 0) {
+          totalSurplusQty += deltaDisplay;
           const unitCost = variant.defaultCostPoisha;
-          const addCost = unitCost * BigInt(delta);
+          const addCost = calculateScaledCostPoisha(
+            unitCost,
+            deltaStored,
+            variant.quantityScale,
+          );
           totalSurplusCostPoisha += addCost;
+          netDeltaByAccount.set(
+            invAcct,
+            (netDeltaByAccount.get(invAcct) ?? 0n) + addCost,
+          );
 
           const batchCode = `AUD-${warehouse.code}-${Date.now().toString().slice(-6)}`;
           const batch = await tx.stockBatch.create({
@@ -1416,8 +1537,8 @@ export class InventoryService {
               batchCode,
               sourceType: 'ADJUSTMENT',
               unitCostPoisha: unitCost,
-              initialQuantity: delta,
-              remainingQuantity: delta,
+              initialQuantity: deltaStored,
+              remainingQuantity: deltaStored,
             },
           });
 
@@ -1425,13 +1546,13 @@ export class InventoryService {
             where: {
               warehouseId_variantId: { warehouseId: warehouse.id, variantId: variant.id },
             },
-            update: { quantityOnHand: { increment: delta } },
+            update: { quantityOnHand: { increment: deltaStored } },
             create: {
               organizationId: user.organizationId,
               businessId,
               warehouseId: warehouse.id,
               variantId: variant.id,
-              quantityOnHand: delta,
+              quantityOnHand: deltaStored,
             },
           });
 
@@ -1443,7 +1564,7 @@ export class InventoryService {
               variantId: variant.id,
               batchId: batch.id,
               movementType: StockMovementType.ADJUSTMENT_ADD,
-              quantityDelta: delta,
+              quantityDelta: deltaStored,
               balanceAfter: updatedLevel.quantityOnHand,
               unitCostPoisha: unitCost,
               totalCostPoisha: addCost,
@@ -1457,20 +1578,20 @@ export class InventoryService {
             variantId: variant.id,
             sku: variant.sku,
             productName: variant.product.name,
-            systemQty: currentQty,
+            systemQty: currentDisplayQty,
             countedQty: item.countedQuantity,
-            delta,
+            delta: deltaDisplay,
             costImpactPoisha: addCost,
           });
         } else {
-          const shortage = Math.abs(delta);
-          totalShortageQty += shortage;
+          const shortageStored = Math.abs(deltaStored);
+          totalShortageQty += Math.abs(deltaDisplay);
           const deducted = await this.consumeVariantFromBatches(tx, {
             organizationId: user.organizationId,
             businessId,
             warehouseId: warehouse.id,
             variantId: variant.id,
-            quantity: shortage,
+            quantity: shortageStored,
             movementType: StockMovementType.ADJUSTMENT_SUB,
             releaseReservation: false,
             incrementDamaged: false,
@@ -1479,67 +1600,74 @@ export class InventoryService {
             actorUserId: user.id,
           });
           totalShortageCostPoisha += deducted.totalCostPoisha;
+          netDeltaByAccount.set(
+            invAcct,
+            (netDeltaByAccount.get(invAcct) ?? 0n) - deducted.totalCostPoisha,
+          );
 
           variances.push({
             variantId: variant.id,
             sku: variant.sku,
             productName: variant.product.name,
-            systemQty: currentQty,
+            systemQty: currentDisplayQty,
             countedQty: item.countedQuantity,
-            delta,
+            delta: deltaDisplay,
             costImpactPoisha: -deducted.totalCostPoisha,
           });
         }
       }
+
+      // Atomic Double-Entry Journal inside the same DB transaction
+      const lines: BalancedJournalLineInput[] = [];
+      let totalInventoryDelta = 0n;
+      for (const [acctCode, delta] of netDeltaByAccount.entries()) {
+        if (delta === 0n) continue;
+        totalInventoryDelta += delta;
+        if (delta > 0n) {
+          lines.push({
+            accountCode: acctCode,
+            debitPoisha: delta,
+            creditPoisha: 0n,
+            description: `Cycle count surplus (${warehouse.code})`,
+          });
+        } else {
+          lines.push({
+            accountCode: acctCode,
+            debitPoisha: 0n,
+            creditPoisha: -delta,
+            description: `Cycle count shrinkage (${warehouse.code})`,
+          });
+        }
+      }
+      if (totalInventoryDelta < 0n) {
+        lines.push({
+          accountCode: '5200',
+          debitPoisha: -totalInventoryDelta,
+          creditPoisha: 0n,
+          description: `Cycle count shortage (${warehouse.code})`,
+        });
+      } else if (totalInventoryDelta > 0n) {
+        lines.push({
+          accountCode: '5200',
+          debitPoisha: 0n,
+          creditPoisha: totalInventoryDelta,
+          description: `Cycle count surplus offset (${warehouse.code})`,
+        });
+      }
+
+      if (lines.length >= 2) {
+        await this.ledger.postBalancedEntryInTx(tx, {
+          organizationId: user.organizationId,
+          businessId,
+          actorUserId: user.id,
+          sourceType: JournalSourceType.EXPENSE,
+          description: `Cycle Count Audit Variance (${warehouse.code}): ${dto.reason}`,
+          lines,
+        });
+      }
     });
 
     const netCostImpactPoisha = totalSurplusCostPoisha - totalShortageCostPoisha;
-    if (netCostImpactPoisha < 0n) {
-      const loss = -netCostImpactPoisha;
-      await this.ledger.postBalancedEntry({
-        organizationId: user.organizationId,
-        businessId,
-        actorUserId: user.id,
-        sourceType: JournalSourceType.EXPENSE,
-        description: `Cycle Count Stock Shrinkage (${warehouse.code}): ${dto.reason}`,
-        lines: [
-          {
-            accountCode: '5200',
-            debitPoisha: loss,
-            creditPoisha: 0n,
-            description: `Cycle count shortage (${warehouse.code})`,
-          },
-          {
-            accountCode: '1220',
-            debitPoisha: 0n,
-            creditPoisha: loss,
-            description: `Finished Goods audit reduction`,
-          },
-        ],
-      });
-    } else if (netCostImpactPoisha > 0n) {
-      await this.ledger.postBalancedEntry({
-        organizationId: user.organizationId,
-        businessId,
-        actorUserId: user.id,
-        sourceType: JournalSourceType.EXPENSE,
-        description: `Cycle Count Stock Surplus (${warehouse.code}): ${dto.reason}`,
-        lines: [
-          {
-            accountCode: '1220',
-            debitPoisha: netCostImpactPoisha,
-            creditPoisha: 0n,
-            description: `Finished Goods audit surplus`,
-          },
-          {
-            accountCode: '5200',
-            debitPoisha: 0n,
-            creditPoisha: netCostImpactPoisha,
-            description: `Cycle count surplus offset (${warehouse.code})`,
-          },
-        ],
-      });
-    }
 
     await this.audit.log({
       organizationId: user.organizationId,

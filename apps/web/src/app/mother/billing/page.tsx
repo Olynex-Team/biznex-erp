@@ -5,8 +5,11 @@ import {
   CheckCircle2,
   CreditCard,
   Laptop,
+  ShieldCheck,
   Smartphone,
   Trash2,
+  Webhook,
+  Zap,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { formatBdt } from '@biznex/shared';
@@ -87,9 +90,37 @@ interface ActiveSessionRow {
   expiresAt: string;
 }
 
+interface SecurityWebhookOverview {
+  rls: {
+    totalTenantTables: number;
+    rlsEnabledTables: number;
+    policyProtectedTables: number;
+    coveragePct: number;
+    unprotectedTables: string[];
+  };
+  gateways: Array<{
+    provider: string;
+    webhookPath: string;
+    signatureHeader: string;
+    configured: boolean;
+  }>;
+  webhookEvents: Array<{
+    id: string;
+    provider: string;
+    invoiceNumber?: string | null;
+    gatewayTrxId?: string | null;
+    eventType: string;
+    signatureValid: boolean;
+    processingStatus: string;
+    summaryMessage?: string | null;
+    createdAt: string;
+  }>;
+}
+
 export default function MotherBillingPage() {
   const [data, setData] = useState<SubscriptionResponse | null>(null);
   const [sessions, setSessions] = useState<ActiveSessionRow[]>([]);
+  const [securityInfo, setSecurityInfo] = useState<SecurityWebhookOverview | null>(null);
   const [provider, setProvider] = useState<'BKASH' | 'SSLCOMMERZ' | 'STRIPE' | 'MANUAL_BANK'>('BKASH');
   const [confirmInvoiceId, setConfirmInvoiceId] = useState<string | null>(null);
   const [trxId, setTrxId] = useState('');
@@ -97,12 +128,14 @@ export default function MotherBillingPage() {
 
   async function load() {
     try {
-      const [sub, sess] = await Promise.all([
+      const [sub, sess, sec] = await Promise.all([
         apiRequest<SubscriptionResponse>('/saas/subscription'),
         apiRequest<ActiveSessionRow[]>('/auth/sessions'),
+        apiRequest<SecurityWebhookOverview>('/saas/security/overview').catch(() => null),
       ]);
       setData(sub);
       setSessions(sess);
+      setSecurityInfo(sec);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to load billing overview');
     }
@@ -147,6 +180,22 @@ export default function MotherBillingPage() {
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Confirmation failed');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleSimulateWebhook(invoiceId: string) {
+    setSubmitting(true);
+    try {
+      await apiRequest(`/saas/invoices/${invoiceId}/simulate-webhook`, {
+        method: 'POST',
+      });
+      toast.success('Sandbox webhook settled invoice & upgraded subscription automatically!');
+      setConfirmInvoiceId(null);
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Webhook simulation failed');
     } finally {
       setSubmitting(false);
     }
@@ -360,14 +409,26 @@ export default function MotherBillingPage() {
                           </td>
                           <td className="py-2.5 text-right">
                             {inv.status === 'PENDING' && (
-                              <Button
-                                type="button"
-                                variant="brand"
-                                size="xs"
-                                onClick={() => setConfirmInvoiceId(inv.id)}
-                              >
-                                Enter TrxID
-                              </Button>
+                              <div className="flex justify-end gap-1.5">
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="xs"
+                                  disabled={submitting}
+                                  onClick={() => handleSimulateWebhook(inv.id)}
+                                  title="Test automated webhook activation"
+                                >
+                                  <Zap className="h-3.5 w-3.5" /> Test Webhook
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="brand"
+                                  size="xs"
+                                  onClick={() => setConfirmInvoiceId(inv.id)}
+                                >
+                                  Enter TrxID
+                                </Button>
+                              </div>
                             )}
                           </td>
                         </tr>
@@ -418,6 +479,136 @@ export default function MotherBillingPage() {
               </div>
             </div>
           </div>
+
+          {/* Phase P4: PostgreSQL Row-Level Security (RLS) & Automated Billing Webhooks */}
+          {securityInfo && (
+            <div className="grid gap-6 lg:grid-cols-12">
+              <div className="rounded-xl border border-border bg-card p-5 shadow-xs lg:col-span-5">
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+                    <h3 className="text-base font-bold text-foreground">
+                      PostgreSQL Row-Level Security (RLS)
+                    </h3>
+                  </div>
+                  <Badge
+                    variant={
+                      securityInfo.rls.coveragePct >= 100 ? 'default' : 'secondary'
+                    }
+                    className="font-mono"
+                  >
+                    {securityInfo.rls.coveragePct}% Protected
+                  </Badge>
+                </div>
+                <p className="text-sm text-muted-foreground">
+                  Database-level multi-tenant isolation enforced via{' '}
+                  <code>biznex_tenant_isolation</code> policy using transaction-local{' '}
+                  <code>app.current_organization_id</code> (PgBouncer safe).
+                </p>
+                <div className="mt-4 grid grid-cols-3 gap-2.5 text-center">
+                  <div className="rounded-lg border border-border bg-muted/40 p-3">
+                    <p className="text-xs text-muted-foreground">Tenant Tables</p>
+                    <p className="mt-1 font-mono text-lg font-extrabold text-foreground">
+                      {securityInfo.rls.totalTenantTables}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-border bg-muted/40 p-3">
+                    <p className="text-xs text-muted-foreground">RLS Enabled</p>
+                    <p className="mt-1 font-mono text-lg font-extrabold text-teal-700 dark:text-teal-400">
+                      {securityInfo.rls.rlsEnabledTables}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-border bg-muted/40 p-3">
+                    <p className="text-xs text-muted-foreground">Policy Active</p>
+                    <p className="mt-1 font-mono text-lg font-extrabold text-teal-700 dark:text-teal-400">
+                      {securityInfo.rls.policyProtectedTables}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-border bg-card p-5 shadow-xs lg:col-span-7">
+                <div className="mb-3 flex items-center gap-2">
+                  <Webhook className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                  <h3 className="text-base font-bold text-foreground">
+                    Automated Payment Gateway Webhooks (bKash / SSLCommerz / Stripe)
+                  </h3>
+                </div>
+                <div className="grid gap-2.5 sm:grid-cols-3">
+                  {securityInfo.gateways.map((gw) => (
+                    <div
+                      key={gw.provider}
+                      className="rounded-lg border border-border bg-muted/30 p-3 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-bold text-foreground">{gw.provider}</span>
+                        <Badge variant={gw.configured ? 'default' : 'outline'}>
+                          {gw.configured ? 'LIVE SECRET' : 'SANDBOX'}
+                        </Badge>
+                      </div>
+                      <p className="mt-1.5 break-all font-mono text-[11px] text-foreground">
+                        POST {gw.webhookPath}
+                      </p>
+                      <p className="mt-1 text-muted-foreground">{gw.signatureHeader}</p>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="mt-4 overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-border uppercase text-muted-foreground">
+                      <tr>
+                        <th className="py-2 pr-2">Time</th>
+                        <th className="py-2 pr-2">Gateway</th>
+                        <th className="py-2 pr-2">Invoice / TrxID</th>
+                        <th className="py-2 pr-2">Status</th>
+                        <th className="py-2">Summary</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border/70">
+                      {securityInfo.webhookEvents.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="py-4 text-center text-muted-foreground">
+                            No billing webhook events logged yet. Create a checkout invoice and
+                            click &ldquo;Test Webhook&rdquo; to verify end-to-end activation.
+                          </td>
+                        </tr>
+                      ) : (
+                        securityInfo.webhookEvents.map((ev) => (
+                          <tr key={ev.id}>
+                            <td className="whitespace-nowrap py-2 pr-2 font-mono text-muted-foreground">
+                              {new Date(ev.createdAt).toLocaleString()}
+                            </td>
+                            <td className="py-2 pr-2 font-bold">{ev.provider}</td>
+                            <td className="py-2 pr-2 font-mono">
+                              {ev.invoiceNumber || '—'}
+                              {ev.gatewayTrxId ? ` (${ev.gatewayTrxId})` : ''}
+                            </td>
+                            <td className="py-2 pr-2">
+                              <Badge
+                                variant={
+                                  ev.processingStatus === 'PROCESSED'
+                                    ? 'default'
+                                    : ev.processingStatus === 'REJECTED'
+                                      ? 'destructive'
+                                      : 'secondary'
+                                }
+                              >
+                                {ev.processingStatus}
+                              </Badge>
+                            </td>
+                            <td className="py-2 text-foreground">
+                              {ev.summaryMessage || ev.eventType}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </AppShell>

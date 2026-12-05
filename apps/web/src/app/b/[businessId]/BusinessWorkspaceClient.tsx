@@ -2,9 +2,11 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import {
+  Activity,
   AlertTriangle,
+  BellRing,
   BookOpen,
   Boxes,
   CheckCircle2,
@@ -16,9 +18,11 @@ import {
   Handshake,
   KeyRound,
   LayoutDashboard,
+  Link2,
   Megaphone,
   Package,
   Pencil,
+  Play,
   Receipt,
   RefreshCw,
   RotateCcw,
@@ -27,6 +31,7 @@ import {
   ShoppingCart,
   Sliders,
   Store,
+  Trash2,
   TrendingUp,
   Truck,
   UserCheck,
@@ -55,8 +60,10 @@ import {
   BusinessOperationalSettings,
   DEFAULT_OPERATIONAL_SETTINGS,
   formatBdt,
+  hasPermission,
   parseOperationalSettings,
   poishaToBdt,
+  UserRole,
 } from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
 import { SmartInsightsPanel } from '@/components/SmartInsightsPanel';
@@ -240,6 +247,32 @@ interface WebhookDeliveryLogItem {
   };
 }
 
+interface ExternalSkuMappingItem {
+  id: string;
+  externalSku: string;
+  variantId: string;
+  connectorId?: string | null;
+  note?: string | null;
+  variant: {
+    id: string;
+    sku: string;
+    variantName: string;
+    product: { id: string; name: string };
+  };
+  connector?: { id: string; name: string; domain: string } | null;
+}
+
+interface CatalogVariantOption {
+  id: string;
+  sku: string;
+  label: string;
+}
+
+interface MeSessionInfo {
+  isSuperAdmin: boolean;
+  businesses: Array<{ id: string; role: string }>;
+}
+
 type WorkspaceTab = 'OVERVIEW' | 'INTEGRATIONS' | 'SETTINGS' | 'COA';
 
 const PIE_COLORS = ['#0d9488', '#0f172a', '#f59e0b', '#6366f1', '#ec4899', '#ef4444'];
@@ -256,15 +289,28 @@ const FLAG_DESCRIPTIONS: Record<keyof BusinessFeatureFlags, string> = {
 };
 
 export function BusinessWorkspaceClient({ businessId }: { businessId: string }) {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('OVERVIEW');
   const [months, setMonths] = useState(6);
+  const [period, setPeriod] = useState<string>('ALL');
+  const [customFrom, setCustomFrom] = useState<string>('');
+  const [customTo, setCustomTo] = useState<string>('');
+  const [canViewFinance, setCanViewFinance] = useState(true);
 
   const [biz, setBiz] = useState<BusinessDetail | null>(null);
   const [overview, setOverview] = useState<BusinessOverview | null>(null);
   const [analytics, setAnalytics] = useState<BusinessAnalytics | null>(null);
   const [trial, setTrial] = useState<TrialBalance | null>(null);
   const [coaSearch, setCoaSearch] = useState('');
+
+  // External SKU Mapping state (Integrations tab)
+  const [skuMappings, setSkuMappings] = useState<ExternalSkuMappingItem[]>([]);
+  const [variantOptions, setVariantOptions] = useState<CatalogVariantOption[]>([]);
+  const [newExtSku, setNewExtSku] = useState('');
+  const [newExtVariantId, setNewExtVariantId] = useState('');
+  const [newExtNote, setNewExtNote] = useState('');
+  const [savingSkuMapping, setSavingSkuMapping] = useState(false);
 
   // Vault state (including dynamic Pathao / RedX fields)
   const [provider, setProvider] = useState('STEADFAST');
@@ -280,7 +326,9 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
 
   // Storefront connector state
   const [newConnDomain, setNewConnDomain] = useState('');
-  const [newConnPlatform, setNewConnPlatform] = useState<'CUSTOM' | 'WOOCOMMERCE' | 'SHOPIFY'>('CUSTOM');
+  const [newConnPlatform, setNewConnPlatform] = useState<
+    'CUSTOM' | 'WOOCOMMERCE' | 'SHOPIFY'
+  >('CUSTOM');
   const [newConnWebhook, setNewConnWebhook] = useState('');
   const [freshConnKey, setFreshConnKey] = useState<{
     apiKeyOnce: string;
@@ -294,13 +342,19 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
   const [deliveryConnectorFilter, setDeliveryConnectorFilter] = useState('ALL');
   const [replayingLogId, setReplayingLogId] = useState<string | null>(null);
   const [pingingConnId, setPingingConnId] = useState<string | null>(null);
-  const [editConn, setEditConn] = useState<BusinessDetail['websiteConnectors'][number] | null>(null);
+  const [editConn, setEditConn] = useState<
+    BusinessDetail['websiteConnectors'][number] | null
+  >(null);
   const [editConnName, setEditConnName] = useState('');
   const [editConnWebhook, setEditConnWebhook] = useState('');
   const [editConnActive, setEditConnActive] = useState(true);
   const [savingConn, setSavingConn] = useState(false);
-  const [snippetConn, setSnippetConn] = useState<BusinessDetail['websiteConnectors'][number] | null>(null);
-  const [snippetFramework, setSnippetFramework] = useState<'NEXTJS' | 'EXPRESS'>('NEXTJS');
+  const [snippetConn, setSnippetConn] = useState<
+    BusinessDetail['websiteConnectors'][number] | null
+  >(null);
+  const [snippetFramework, setSnippetFramework] = useState<'NEXTJS' | 'EXPRESS'>(
+    'NEXTJS',
+  );
 
   // Business profile edit state
   const [pName, setPName] = useState('');
@@ -317,6 +371,23 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
   );
   const [savingOpSettings, setSavingOpSettings] = useState(false);
 
+  // Scheduled automation & nightly reconciliation runs
+  const [automationRuns, setAutomationRuns] = useState<
+    Array<{
+      id: string;
+      jobType: string;
+      status: string;
+      triggeredBy: string;
+      summaryText: string;
+      durationMs: number;
+      createdAt: string;
+    }>
+  >([]);
+  const [automationLoading, setAutomationLoading] = useState(false);
+  const [runningJob, setRunningJob] = useState<
+    'reconcile' | 'alerts' | 'courier-sync' | null
+  >(null);
+
   useEffect(() => {
     const qTab = searchParams.get('tab')?.toUpperCase();
     if (qTab === 'INTEGRATIONS') setActiveTab('INTEGRATIONS');
@@ -325,14 +396,54 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
     else if (qTab === 'OVERVIEW') setActiveTab('OVERVIEW');
   }, [searchParams]);
 
-  async function load(m = months) {
+  // Role-based landing & finance visibility guard
+  useEffect(() => {
+    let active = true;
+    apiRequest<MeSessionInfo>('/auth/me')
+      .then((me) => {
+        if (!active) return;
+        if (me.isSuperAdmin) {
+          setCanViewFinance(true);
+          return;
+        }
+        const membership = me.businesses.find((b) => b.id === businessId);
+        const role = (membership?.role || '') as UserRole;
+        const financeOk = Boolean(role && hasPermission(role, 'accounting:read'));
+        setCanViewFinance(financeOk);
+
+        const explicitTab = searchParams.get('tab');
+        if (!financeOk && !explicitTab) {
+          if (role === 'PRODUCTION_MANAGER') {
+            router.replace(`/b/${businessId}/operations`);
+          } else if (role === 'PACKING_STAFF' || role === 'SALES_MODERATOR') {
+            router.replace(`/b/${businessId}/orders`);
+          }
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [businessId, router, searchParams]);
+
+  async function load(m = months, p = period, fromVal = customFrom, toVal = customTo) {
     try {
+      const ovQs = new URLSearchParams();
+      if (p && p !== 'ALL') ovQs.set('period', p);
+      if (p === 'CUSTOM') {
+        if (fromVal) ovQs.set('from', fromVal);
+        if (toVal) ovQs.set('to', toVal);
+      }
+      const ovUrl = ovQs.toString()
+        ? `/businesses/${businessId}/overview?${ovQs.toString()}`
+        : `/businesses/${businessId}/overview`;
+
       const [detail, ov, an, tb] = await Promise.all([
         apiRequest<BusinessDetail>(`/businesses/${businessId}`),
-        apiRequest<BusinessOverview>(`/businesses/${businessId}/overview`).catch(() => null),
-        apiRequest<BusinessAnalytics>(`/businesses/${businessId}/analytics?months=${m}`).catch(
-          () => null,
-        ),
+        apiRequest<BusinessOverview>(ovUrl).catch(() => null),
+        apiRequest<BusinessAnalytics>(
+          `/businesses/${businessId}/analytics?months=${m}`,
+        ).catch(() => null),
         apiRequest<TrialBalance>(`/businesses/${businessId}/ledger/trial-balance`).catch(
           () => null,
         ),
@@ -354,8 +465,78 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
   }
 
   useEffect(() => {
-    load(months);
-  }, [businessId, months]);
+    load(months, period, customFrom, customTo);
+  }, [businessId, months, period, customFrom, customTo]);
+
+  async function loadSkuMappings() {
+    try {
+      const [mappings, products] = await Promise.all([
+        apiRequest<ExternalSkuMappingItem[]>(
+          `/businesses/${businessId}/connectors/sku-mappings`,
+        ).catch(() => []),
+        apiRequest<
+          Array<{
+            id: string;
+            name: string;
+            variants: Array<{ id: string; sku: string; variantName: string }>;
+          }>
+        >(`/businesses/${businessId}/catalog/products`).catch(() => []),
+      ]);
+      setSkuMappings(mappings);
+      const opts: CatalogVariantOption[] = [];
+      for (const p of products) {
+        for (const v of p.variants || []) {
+          opts.push({
+            id: v.id,
+            sku: v.sku,
+            label: `${v.sku} — ${p.name}${v.variantName ? ` (${v.variantName})` : ''}`,
+          });
+        }
+      }
+      setVariantOptions(opts);
+    } catch {
+      setSkuMappings([]);
+    }
+  }
+
+  async function saveSkuMapping(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newExtSku.trim() || !newExtVariantId) {
+      toast.error('Enter an external SKU/slug and select a Biznex variant');
+      return;
+    }
+    setSavingSkuMapping(true);
+    try {
+      await apiRequest(`/businesses/${businessId}/connectors/sku-mappings`, {
+        method: 'POST',
+        body: {
+          externalSku: newExtSku.trim(),
+          variantId: newExtVariantId,
+          note: newExtNote.trim() || undefined,
+        },
+      });
+      toast.success(`Mapped "${newExtSku.trim()}" to Biznex catalog variant`);
+      setNewExtSku('');
+      setNewExtNote('');
+      await loadSkuMappings();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to save SKU mapping');
+    } finally {
+      setSavingSkuMapping(false);
+    }
+  }
+
+  async function removeSkuMapping(mappingId: string) {
+    try {
+      await apiRequest(`/businesses/${businessId}/connectors/sku-mappings/${mappingId}`, {
+        method: 'DELETE',
+      });
+      toast.success('Removed external SKU mapping');
+      await loadSkuMappings();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to remove mapping');
+    }
+  }
 
   async function loadDeliveries(connectorFilter = deliveryConnectorFilter) {
     setDeliveriesLoading(true);
@@ -375,9 +556,54 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
     }
   }
 
+  async function loadAutomationRuns() {
+    setAutomationLoading(true);
+    try {
+      const rows = await apiRequest<
+        Array<{
+          id: string;
+          jobType: string;
+          status: string;
+          triggeredBy: string;
+          summaryText: string;
+          durationMs: number;
+          createdAt: string;
+        }>
+      >(`/businesses/${businessId}/automation/runs?limit=20`);
+      setAutomationRuns(rows);
+    } catch {
+      setAutomationRuns([]);
+    } finally {
+      setAutomationLoading(false);
+    }
+  }
+
+  async function triggerAutomationJob(job: 'reconcile' | 'alerts' | 'courier-sync') {
+    setRunningJob(job);
+    try {
+      const res = await apiRequest<{ log?: { summaryText?: string; status?: string } }>(
+        `/businesses/${businessId}/automation/run/${job}`,
+        { method: 'POST' },
+      );
+      const msg = res.log?.summaryText || 'Automation job completed';
+      if (res.log?.status === 'FAILED') toast.error(msg);
+      else if (res.log?.status === 'WARNING') toast.warning(msg);
+      else toast.success(msg);
+      await loadAutomationRuns();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Automation trigger failed');
+    } finally {
+      setRunningJob(null);
+    }
+  }
+
   useEffect(() => {
     if (activeTab === 'INTEGRATIONS') {
       void loadDeliveries(deliveryConnectorFilter);
+      void loadSkuMappings();
+    }
+    if (activeTab === 'SETTINGS') {
+      void loadAutomationRuns();
     }
   }, [activeTab, businessId, deliveryConnectorFilter]);
 
@@ -431,7 +657,9 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
       toast.success('Operations, shipping zones & CAPEX recovery rules saved');
       await load();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to save operational rules');
+      toast.error(
+        err instanceof Error ? err.message : 'Failed to save operational rules',
+      );
     } finally {
       setSavingOpSettings(false);
     }
@@ -476,7 +704,10 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                   senderId: smsSenderId,
                   apiUrl: smsApiUrl || 'https://bulksmsbd.net/api/smsapi',
                 }
-              : { apiKey: apiKeyInput, ...(secretKeyInput ? { secretKey: secretKeyInput } : {}) };
+              : {
+                  apiKey: apiKeyInput,
+                  ...(secretKeyInput ? { secretKey: secretKeyInput } : {}),
+                };
 
       await apiRequest(`/businesses/${businessId}/credentials`, {
         method: 'POST',
@@ -557,7 +788,9 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
         { method: 'POST', body: {} },
       );
       if (res.status === 'SUCCESS') {
-        toast.success(`Test ping delivered (HTTP ${res.httpStatus ?? 200} in ${res.durationMs ?? 0}ms)`);
+        toast.success(
+          `Test ping delivered (HTTP ${res.httpStatus ?? 200} in ${res.durationMs ?? 0}ms)`,
+        );
       } else {
         toast.error(`Test ping failed: ${res.responseSnippet || 'Unreachable'}`);
       }
@@ -577,7 +810,9 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
         { method: 'POST', body: {} },
       );
       if (res.status === 'SUCCESS') {
-        toast.success(`Replayed webhook (HTTP ${res.httpStatus ?? 200} in ${res.durationMs ?? 0}ms)`);
+        toast.success(
+          `Replayed webhook (HTTP ${res.httpStatus ?? 200} in ${res.durationMs ?? 0}ms)`,
+        );
       } else {
         toast.error(`Replay failed: ${res.responseSnippet || 'Error'}`);
       }
@@ -633,16 +868,47 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
             actions={
               <div className="flex flex-wrap items-center gap-2">
                 {activeTab === 'OVERVIEW' && (
-                  <AppSelect
-                    value={String(months)}
-                    onValueChange={(v) => setMonths(Number(v))}
-                    triggerClassName="w-36"
-                    options={[
-                      { value: '3', label: '3 Months' },
-                      { value: '6', label: '6 Months' },
-                      { value: '12', label: '12 Months' },
-                    ]}
-                  />
+                  <>
+                    <AppSelect
+                      value={period}
+                      onValueChange={(v) => setPeriod(v)}
+                      triggerClassName="w-36"
+                      options={[
+                        { value: 'ALL', label: 'All Time' },
+                        { value: 'TODAY', label: 'Today' },
+                        { value: 'THIS_MONTH', label: 'This Month' },
+                        { value: 'LAST_MONTH', label: 'Last Month' },
+                        { value: 'THIS_QUARTER', label: 'This Quarter' },
+                        { value: 'CUSTOM', label: 'Custom Dates' },
+                      ]}
+                    />
+                    {period === 'CUSTOM' && (
+                      <div className="flex items-center gap-1.5">
+                        <Input
+                          type="date"
+                          value={customFrom}
+                          onChange={(e) => setCustomFrom(e.target.value)}
+                          className="h-9 w-36 text-xs"
+                        />
+                        <Input
+                          type="date"
+                          value={customTo}
+                          onChange={(e) => setCustomTo(e.target.value)}
+                          className="h-9 w-36 text-xs"
+                        />
+                      </div>
+                    )}
+                    <AppSelect
+                      value={String(months)}
+                      onValueChange={(v) => setMonths(Number(v))}
+                      triggerClassName="w-32"
+                      options={[
+                        { value: '3', label: '3 Months' },
+                        { value: '6', label: '6 Months' },
+                        { value: '12', label: '12 Months' },
+                      ]}
+                    />
+                  </>
                 )}
                 <Tabs
                   value={activeTab}
@@ -661,10 +927,12 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                       <Sliders className="h-3.5 w-3.5" />
                       <span>Modules &amp; Profile</span>
                     </TabsTrigger>
-                    <TabsTrigger value="COA">
-                      <BookOpen className="h-3.5 w-3.5" />
-                      <span>Trial Balance</span>
-                    </TabsTrigger>
+                    {canViewFinance && (
+                      <TabsTrigger value="COA">
+                        <BookOpen className="h-3.5 w-3.5" />
+                        <span>Trial Balance</span>
+                      </TabsTrigger>
+                    )}
                   </TabsList>
                 </Tabs>
               </div>
@@ -675,7 +943,7 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
           {activeTab === 'OVERVIEW' && (
             <div className="space-y-6">
               <SmartInsightsPanel mode="business" businessId={businessId} />
-              {overview && (
+              {overview && canViewFinance && (
                 <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
                   <KpiCard
                     label="Total Revenue"
@@ -702,7 +970,8 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                     ).toFixed(1)}%`}
                     sub={
                       <span className="text-teal-800 dark:text-teal-300">
-                        OpEx: {formatBdt(
+                        OpEx:{' '}
+                        {formatBdt(
                           overview.financials.operatingExpensePoisha ??
                             overview.financials.expensePoisha,
                         )}{' '}
@@ -747,69 +1016,74 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
               )}
 
               {/* Permanent Investment & CAPEX Payback Tracker */}
-              {overview?.capex && BigInt(overview.capex.totalInvestedPoisha) > 0n && (
-                <div className="rounded-xl border border-teal-200 bg-card p-5 shadow-xs dark:border-teal-900">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h3 className="text-base font-bold text-foreground">
-                          Permanent Machinery Investment (CAPEX) Payback Tracker
-                        </h3>
-                        <Badge variant="info">
-                          {overview.capex.mode === 'REVENUE_PCT'
-                            ? `${overview.capex.ratePct}% of Revenue`
-                            : overview.capex.mode === 'PROFIT_PCT'
-                              ? `${overview.capex.ratePct}% of Operating Profit`
-                              : overview.capex.mode.replace(/_/g, ' ')}
-                        </Badge>
+              {canViewFinance &&
+                overview?.capex &&
+                BigInt(overview.capex.totalInvestedPoisha) > 0n && (
+                  <div className="rounded-xl border border-teal-200 bg-card p-5 shadow-xs dark:border-teal-900">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <h3 className="text-base font-bold text-foreground">
+                            Permanent Machinery Investment (CAPEX) Payback Tracker
+                          </h3>
+                          <Badge variant="info">
+                            {overview.capex.mode === 'REVENUE_PCT'
+                              ? `${overview.capex.ratePct}% of Revenue`
+                              : overview.capex.mode === 'PROFIT_PCT'
+                                ? `${overview.capex.ratePct}% of Operating Profit`
+                                : overview.capex.mode.replace(/_/g, ' ')}
+                          </Badge>
+                        </div>
+                        <p className="text-sm text-muted-foreground">
+                          Machinery purchases stay off daily product costing —{' '}
+                          {overview.capex.paybackPct.toFixed(1)}% recovered so far.
+                        </p>
                       </div>
-                      <p className="text-sm text-muted-foreground">
-                        Machinery purchases stay off daily product costing — {overview.capex.paybackPct.toFixed(1)}% recovered so far.
-                      </p>
+                      <Button
+                        type="button"
+                        variant="brand"
+                        size="sm"
+                        onClick={() => void lockMonthlyCapexReserve()}
+                      >
+                        Lock This Month&apos;s Reserve (
+                        {formatBdt(overview.capex.suggestedReservePoisha)})
+                      </Button>
                     </div>
-                    <Button
-                      type="button"
-                      variant="brand"
-                      size="sm"
-                      onClick={() => void lockMonthlyCapexReserve()}
-                    >
-                      Lock This Month&apos;s Reserve ({formatBdt(overview.capex.suggestedReservePoisha)})
-                    </Button>
+                    <div className="mt-3 h-2.5 w-full overflow-hidden rounded-full bg-muted">
+                      <div
+                        className="h-full rounded-full bg-teal-600 transition-all"
+                        style={{ width: `${Math.min(100, overview.capex.paybackPct)}%` }}
+                      />
+                    </div>
+                    <div className="mt-4 grid gap-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
+                      <div>
+                        <p className="text-muted-foreground">Total Invested</p>
+                        <p className="font-mono text-base font-bold text-foreground">
+                          {formatBdt(overview.capex.totalInvestedPoisha)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-muted-foreground">Recovered So Far</p>
+                        <p className="font-mono text-base font-bold text-emerald-600 dark:text-emerald-400">
+                          {formatBdt(overview.capex.totalRecoveredPoisha)} (
+                          {overview.capex.paybackPct.toFixed(1)}%)
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-muted-foreground">Remaining Balance</p>
+                        <p className="font-mono text-base font-bold text-amber-600 dark:text-amber-400">
+                          {formatBdt(overview.capex.remainingCapexPoisha)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-muted-foreground">Distributable Cash Profit</p>
+                        <p className="font-mono text-base font-bold text-foreground">
+                          {formatBdt(overview.capex.distributableOperatingProfitPoisha)}
+                        </p>
+                      </div>
+                    </div>
                   </div>
-                  <div className="mt-3 h-2.5 w-full overflow-hidden rounded-full bg-muted">
-                    <div
-                      className="h-full rounded-full bg-teal-600 transition-all"
-                      style={{ width: `${Math.min(100, overview.capex.paybackPct)}%` }}
-                    />
-                  </div>
-                  <div className="mt-4 grid gap-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
-                    <div>
-                      <p className="text-muted-foreground">Total Invested</p>
-                      <p className="font-mono text-base font-bold text-foreground">
-                        {formatBdt(overview.capex.totalInvestedPoisha)}
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-muted-foreground">Recovered So Far</p>
-                      <p className="font-mono text-base font-bold text-emerald-600 dark:text-emerald-400">
-                        {formatBdt(overview.capex.totalRecoveredPoisha)} ({overview.capex.paybackPct.toFixed(1)}%)
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-muted-foreground">Remaining Balance</p>
-                      <p className="font-mono text-base font-bold text-amber-600 dark:text-amber-400">
-                        {formatBdt(overview.capex.remainingCapexPoisha)}
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-muted-foreground">Distributable Cash Profit</p>
-                      <p className="font-mono text-base font-bold text-foreground">
-                        {formatBdt(overview.capex.distributableOperatingProfitPoisha)}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              )}
+                )}
 
               {/* Alerts Banner */}
               {overview &&
@@ -820,8 +1094,9 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                     <div className="flex items-center gap-2 font-semibold">
                       <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
                       <span>
-                        Action Needed: {overview.alerts.pendingReturnInspections} return(s) awaiting QC ·{' '}
-                        {overview.alerts.overdueCodParcels} overdue COD payout(s)
+                        Action Needed: {overview.alerts.pendingReturnInspections}{' '}
+                        return(s) awaiting QC · {overview.alerts.overdueCodParcels}{' '}
+                        overdue COD payout(s)
                         {(overview.alerts.expiringSoonBatches ?? 0) > 0
                           ? ` · ${overview.alerts.expiringSoonBatches} FEFO batch(es) <30d`
                           : ''}
@@ -865,12 +1140,24 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                           tickFormatter={(v) => `৳${Number(v).toLocaleString('en-IN')}`}
                         />
                         <Tooltip
-                          formatter={(val: unknown) => `৳${Number(val || 0).toLocaleString('en-IN')}`}
+                          formatter={(val: unknown) =>
+                            `৳${Number(val || 0).toLocaleString('en-IN')}`
+                          }
                           contentStyle={{ fontSize: '13px', borderRadius: '10px' }}
                         />
                         <Legend wrapperStyle={{ fontSize: '12px' }} />
-                        <Bar dataKey="revenue" name="Revenue" fill="#0d9488" radius={[4, 4, 0, 0]} />
-                        <Bar dataKey="costs" name="COGS + OpEx" fill="#f59e0b" radius={[4, 4, 0, 0]} />
+                        <Bar
+                          dataKey="revenue"
+                          name="Revenue"
+                          fill="#0d9488"
+                          radius={[4, 4, 0, 0]}
+                        />
+                        <Bar
+                          dataKey="costs"
+                          name="COGS + OpEx"
+                          fill="#f59e0b"
+                          radius={[4, 4, 0, 0]}
+                        />
                         <Line
                           type="monotone"
                           dataKey="netProfit"
@@ -908,11 +1195,16 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                             paddingAngle={3}
                           >
                             {expensePieData.map((_, idx) => (
-                              <Cell key={idx} fill={PIE_COLORS[idx % PIE_COLORS.length]} />
+                              <Cell
+                                key={idx}
+                                fill={PIE_COLORS[idx % PIE_COLORS.length]}
+                              />
                             ))}
                           </Pie>
                           <Tooltip
-                            formatter={(val: unknown) => `৳${Number(val || 0).toLocaleString('en-IN')}`}
+                            formatter={(val: unknown) =>
+                              `৳${Number(val || 0).toLocaleString('en-IN')}`
+                            }
                             contentStyle={{ fontSize: '13px', borderRadius: '10px' }}
                           />
                           <Legend wrapperStyle={{ fontSize: '12px' }} />
@@ -937,14 +1229,19 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                     ) : (
                       <div className="space-y-3">
                         {analytics.courierPerformance.map((cp) => (
-                          <div key={cp.provider} className="rounded-lg border border-border bg-muted/40 p-3.5 text-sm">
+                          <div
+                            key={cp.provider}
+                            className="rounded-lg border border-border bg-muted/40 p-3.5 text-sm"
+                          >
                             <div className="flex items-center justify-between">
                               <span className="font-mono font-bold text-foreground">
                                 {cp.provider} ({cp.total} parcels)
                               </span>
                               <span className="font-mono font-bold text-teal-700 dark:text-teal-400">
                                 {cp.deliveryRatePct}% Delivered ·{' '}
-                                <span className="text-rose-600 dark:text-rose-400">{cp.returnRatePct}% Ret</span>
+                                <span className="text-rose-600 dark:text-rose-400">
+                                  {cp.returnRatePct}% Ret
+                                </span>
                               </span>
                             </div>
                             <div className="mt-2 flex h-2 overflow-hidden rounded-full bg-muted">
@@ -988,7 +1285,9 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                                 <td className="py-2.5 pr-2 font-semibold text-foreground">
                                   {p.name}
                                 </td>
-                                <td className="py-2.5 pr-2 text-right font-mono">{p.units}</td>
+                                <td className="py-2.5 pr-2 text-right font-mono">
+                                  {p.units}
+                                </td>
                                 <td className="py-2.5 pr-2 text-right font-mono">
                                   {formatBdt(p.revenuePoisha)}
                                 </td>
@@ -1008,21 +1307,101 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
               {/* Quick Operations Launchpad */}
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 {[
-                  { href: `/b/${businessId}/operations`, title: 'Daily Operations Hub', sub: 'Buy sheets, daily output, cut jobs & scrap', icon: Sliders },
-                  { href: `/b/${businessId}/orders`, title: 'Orders & Fraud Queue', sub: `${overview?.orders.totalRawOrders ?? 0} online · ${overview?.orders.deliveredOrders ?? 0} delivered`, icon: ShoppingCart },
-                  { href: `/b/${businessId}/pos`, title: 'Offline Quick POS', sub: `${overview?.orders.offlinePosSales ?? 0} showroom sales`, icon: Store, show: biz.featureFlags.offlinePos },
-                  { href: `/b/${businessId}/catalog`, title: 'Catalog & Bundles', sub: 'Products, SKUs & Combos', icon: Boxes },
-                  { href: `/b/${businessId}/inventory`, title: 'Warehouses & FEFO', sub: 'Multi-hub transfers & audits', icon: Package },
-                  { href: `/b/${businessId}/procurement`, title: 'Procurement & GRN', sub: `${overview?.operations?.openPurchaseOrders ?? 0} open POs · Landed Cost`, icon: ClipboardList },
-                  { href: `/b/${businessId}/production`, title: 'Production & BOM', sub: `${overview?.operations?.activeProductionOrders ?? 0} active factory runs`, icon: Factory, show: biz.featureFlags.manufacturing },
-                  { href: `/b/${businessId}/mto`, title: 'Custom MTO Jobs', sub: `${overview?.operations?.openMtoJobs ?? 0} open shop-floor tickets`, icon: Wrench, show: biz.featureFlags.mtoJobs },
-                  { href: `/b/${businessId}/workforce`, title: 'Workforce & Payroll', sub: `${overview?.operations?.activeEmployees ?? 0} staff · KPIs & Wages`, icon: UserCheck },
-                  { href: `/b/${businessId}/couriers`, title: 'Couriers, QC & COD', sub: 'Steadfast, Pathao, RedX CSV', icon: Truck, show: biz.featureFlags.courierCod },
-                  { href: `/b/${businessId}/marketing`, title: 'Ad Spend & ROAS', sub: 'BDT & USD×Rate ROI', icon: Megaphone },
-                  { href: `/b/${businessId}/profitability`, title: 'Real Profit Engine', sub: 'Live Actual + What-If Sim', icon: TrendingUp },
-                  { href: `/b/${businessId}/b2b`, title: 'B2B Dealers & Challans', sub: 'Credit limits & wholesale', icon: Handshake, show: biz.featureFlags.b2bDealers },
-                  { href: `/b/${businessId}/accounting`, title: 'CFO Accounting Suite', sub: 'P&L, BS, Cash Flow, Excel', icon: BookOpen },
-                  { href: `/b/${businessId}/expenses`, title: 'Rent & Expenses', sub: 'Auto double-entry ledger', icon: Receipt },
+                  {
+                    href: `/b/${businessId}/operations`,
+                    title: 'Daily Operations Hub',
+                    sub: 'Buy sheets, daily output, cut jobs & scrap',
+                    icon: Sliders,
+                  },
+                  {
+                    href: `/b/${businessId}/orders`,
+                    title: 'Orders & Fraud Queue',
+                    sub: `${overview?.orders.totalRawOrders ?? 0} online · ${overview?.orders.deliveredOrders ?? 0} delivered`,
+                    icon: ShoppingCart,
+                  },
+                  {
+                    href: `/b/${businessId}/pos`,
+                    title: 'Offline Quick POS',
+                    sub: `${overview?.orders.offlinePosSales ?? 0} showroom sales`,
+                    icon: Store,
+                    show: biz.featureFlags.offlinePos,
+                  },
+                  {
+                    href: `/b/${businessId}/catalog`,
+                    title: 'Catalog & Bundles',
+                    sub: 'Products, SKUs & Combos',
+                    icon: Boxes,
+                  },
+                  {
+                    href: `/b/${businessId}/inventory`,
+                    title: 'Warehouses & FEFO',
+                    sub: 'Multi-hub transfers & audits',
+                    icon: Package,
+                  },
+                  {
+                    href: `/b/${businessId}/procurement`,
+                    title: 'Procurement & GRN',
+                    sub: `${overview?.operations?.openPurchaseOrders ?? 0} open POs · Landed Cost`,
+                    icon: ClipboardList,
+                  },
+                  {
+                    href: `/b/${businessId}/production`,
+                    title: 'Production & BOM',
+                    sub: `${overview?.operations?.activeProductionOrders ?? 0} active factory runs`,
+                    icon: Factory,
+                    show: biz.featureFlags.manufacturing,
+                  },
+                  {
+                    href: `/b/${businessId}/mto`,
+                    title: 'Custom MTO Jobs',
+                    sub: `${overview?.operations?.openMtoJobs ?? 0} open shop-floor tickets`,
+                    icon: Wrench,
+                    show: biz.featureFlags.mtoJobs,
+                  },
+                  {
+                    href: `/b/${businessId}/workforce`,
+                    title: 'Workforce & Payroll',
+                    sub: `${overview?.operations?.activeEmployees ?? 0} staff · KPIs & Wages`,
+                    icon: UserCheck,
+                  },
+                  {
+                    href: `/b/${businessId}/couriers`,
+                    title: 'Couriers, QC & COD',
+                    sub: 'Steadfast, Pathao, RedX CSV',
+                    icon: Truck,
+                    show: biz.featureFlags.courierCod,
+                  },
+                  {
+                    href: `/b/${businessId}/marketing`,
+                    title: 'Ad Spend & ROAS',
+                    sub: 'BDT & USD×Rate ROI',
+                    icon: Megaphone,
+                  },
+                  {
+                    href: `/b/${businessId}/profitability`,
+                    title: 'Real Profit Engine',
+                    sub: 'Live Actual + What-If Sim',
+                    icon: TrendingUp,
+                  },
+                  {
+                    href: `/b/${businessId}/b2b`,
+                    title: 'B2B Dealers & Challans',
+                    sub: 'Credit limits & wholesale',
+                    icon: Handshake,
+                    show: biz.featureFlags.b2bDealers,
+                  },
+                  {
+                    href: `/b/${businessId}/accounting`,
+                    title: 'CFO Accounting Suite',
+                    sub: 'P&L, BS, Cash Flow, Excel',
+                    icon: BookOpen,
+                  },
+                  {
+                    href: `/b/${businessId}/expenses`,
+                    title: 'Rent & Expenses',
+                    sub: 'Auto double-entry ledger',
+                    icon: Receipt,
+                  },
                 ]
                   .filter((c) => c.show !== false)
                   .map((card) => {
@@ -1040,7 +1419,9 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                           <p className="truncate text-sm font-bold text-foreground">
                             {card.title}
                           </p>
-                          <p className="truncate text-sm text-muted-foreground">{card.sub}</p>
+                          <p className="truncate text-sm text-muted-foreground">
+                            {card.sub}
+                          </p>
                         </div>
                       </Link>
                     );
@@ -1098,17 +1479,17 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                   {provider !== 'BDCOURIER' &&
                     provider !== 'REDX' &&
                     provider !== 'SMS_GATEWAY' && (
-                    <Input
-                      type="password"
-                      value={secretKeyInput}
-                      onChange={(e) => setSecretKeyInput(e.target.value)}
-                      placeholder={
-                        provider === 'PATHAO'
-                          ? 'Client Secret *'
-                          : 'Secret Key (encrypted at rest)'
-                      }
-                    />
-                  )}
+                      <Input
+                        type="password"
+                        value={secretKeyInput}
+                        onChange={(e) => setSecretKeyInput(e.target.value)}
+                        placeholder={
+                          provider === 'PATHAO'
+                            ? 'Client Secret *'
+                            : 'Secret Key (encrypted at rest)'
+                        }
+                      />
+                    )}
                   {provider === 'SMS_GATEWAY' && (
                     <div className="grid gap-2 sm:grid-cols-2">
                       <Input
@@ -1247,7 +1628,9 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                     >
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="truncate font-semibold text-foreground">{wc.domain}</span>
+                          <span className="truncate font-semibold text-foreground">
+                            {wc.domain}
+                          </span>
                           <Badge variant={wc.isActive ? 'success' : 'secondary'}>
                             {wc.isActive ? 'ACTIVE' : 'PAUSED'}
                           </Badge>
@@ -1280,7 +1663,9 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                           onClick={() => void sendConnectorPing(wc.id)}
                         >
                           <Send className="h-3.5 w-3.5" />
-                          <span>{pingingConnId === wc.id ? 'Sending...' : 'Test Ping'}</span>
+                          <span>
+                            {pingingConnId === wc.id ? 'Sending...' : 'Test Ping'}
+                          </span>
                         </Button>
                         <Button
                           type="button"
@@ -1299,7 +1684,8 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                   ))}
                   {biz.websiteConnectors.length === 0 && (
                     <li className="rounded-lg border border-dashed border-border p-4 text-center text-sm text-muted-foreground">
-                      No storefront connectors configured yet. Generate a key above to link Khamari Agro, Axvoro BD, or WooCommerce.
+                      No storefront connectors configured yet. Generate a key above to
+                      link Khamari Agro, Axvoro BD, or WooCommerce.
                     </li>
                   )}
                 </ul>
@@ -1314,7 +1700,9 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                         Outbound Webhook Delivery Telemetry
                       </h2>
                       <p className="text-sm text-muted-foreground">
-                        HMAC-SHA256 signed real-time events (`order.status_changed`, `order.dispatched`, `stock.updated`, `catalog.updated`, `coupon.updated`)
+                        HMAC-SHA256 signed real-time events (`order.status_changed`,
+                        `order.dispatched`, `stock.updated`, `catalog.updated`,
+                        `coupon.updated`)
                       </p>
                     </div>
                   </div>
@@ -1339,7 +1727,9 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                       disabled={deliveriesLoading}
                       onClick={() => void loadDeliveries(deliveryConnectorFilter)}
                     >
-                      <RefreshCw className={`h-4 w-4 ${deliveriesLoading ? 'animate-spin' : ''}`} />
+                      <RefreshCw
+                        className={`h-4 w-4 ${deliveriesLoading ? 'animate-spin' : ''}`}
+                      />
                       <span>Refresh</span>
                     </Button>
                   </div>
@@ -1347,7 +1737,9 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
 
                 {deliveries.length === 0 ? (
                   <div className="rounded-lg border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">
-                    No webhook delivery attempts recorded yet. Configure a connector webhook URL and click &ldquo;Test Ping&rdquo; or update an order status.
+                    No webhook delivery attempts recorded yet. Configure a connector
+                    webhook URL and click &ldquo;Test Ping&rdquo; or update an order
+                    status.
                   </div>
                 ) : (
                   <div className="overflow-x-auto">
@@ -1361,7 +1753,9 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                           <th className="px-3.5 py-2.5 font-semibold">Attempts</th>
                           <th className="px-3.5 py-2.5 font-semibold">Response</th>
                           <th className="px-3.5 py-2.5 font-semibold">Time</th>
-                          <th className="px-3.5 py-2.5 text-right font-semibold">Action</th>
+                          <th className="px-3.5 py-2.5 text-right font-semibold">
+                            Action
+                          </th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-border/70">
@@ -1374,7 +1768,11 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                               {d.connector?.domain || d.targetUrl}
                             </td>
                             <td className="px-3.5 py-2.5">
-                              <Badge variant={d.status === 'SUCCESS' ? 'success' : 'destructive'}>
+                              <Badge
+                                variant={
+                                  d.status === 'SUCCESS' ? 'success' : 'destructive'
+                                }
+                              >
                                 {d.status}
                               </Badge>
                             </td>
@@ -1399,7 +1797,128 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                                 onClick={() => void replayWebhookLog(d.id)}
                               >
                                 <RotateCcw className="h-3.5 w-3.5" />
-                                <span>{replayingLogId === d.id ? 'Replaying...' : 'Replay'}</span>
+                                <span>
+                                  {replayingLogId === d.id ? 'Replaying...' : 'Replay'}
+                                </span>
+                              </Button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+
+              {/* External Storefront SKU / Slug Mapping */}
+              <section className="rounded-xl border border-border bg-card p-6 shadow-xs">
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="flex items-center gap-2 text-base font-bold text-foreground">
+                      <Link2 className="h-4 w-4 text-teal-600" />
+                      <span>External Storefront SKU &amp; Slug Mapping</span>
+                    </h2>
+                    <p className="text-sm text-muted-foreground">
+                      Map external website product slugs or SKUs (e.g.{' '}
+                      <code className="font-mono text-xs">khamari-smart-weeder</code>) to
+                      canonical Biznex variants so online orders and stock checks never
+                      orphan.
+                    </p>
+                  </div>
+                  <Badge variant="outline">{skuMappings.length} Mapped</Badge>
+                </div>
+
+                <form
+                  onSubmit={saveSkuMapping}
+                  className="mb-5 grid gap-3 sm:grid-cols-4"
+                >
+                  <div className="space-y-1">
+                    <Label>External Storefront SKU / Slug *</Label>
+                    <Input
+                      required
+                      placeholder="e.g. khamari-smart-weeder"
+                      value={newExtSku}
+                      onChange={(e) => setNewExtSku(e.target.value)}
+                      className="font-mono text-sm"
+                    />
+                  </div>
+                  <div className="space-y-1 sm:col-span-2">
+                    <Label>Target Biznex Product Variant *</Label>
+                    <AppSelect
+                      value={newExtVariantId}
+                      onValueChange={(v) => setNewExtVariantId(v)}
+                      placeholder="Select Biznex SKU..."
+                      options={variantOptions.map((o) => ({
+                        value: o.id,
+                        label: o.label,
+                      }))}
+                    />
+                  </div>
+                  <div className="flex items-end gap-2">
+                    <div className="flex-1 space-y-1">
+                      <Label>Note</Label>
+                      <Input
+                        placeholder="Optional note"
+                        value={newExtNote}
+                        onChange={(e) => setNewExtNote(e.target.value)}
+                      />
+                    </div>
+                    <Button type="submit" variant="brand" disabled={savingSkuMapping}>
+                      {savingSkuMapping ? 'Saving...' : 'Map SKU'}
+                    </Button>
+                  </div>
+                </form>
+
+                {skuMappings.length === 0 ? (
+                  <p className="rounded-lg border border-dashed border-border p-4 text-center text-sm text-muted-foreground">
+                    No external SKU mappings yet. Add one above if your storefront sends a
+                    product slug or legacy SKU that differs from your Biznex SKU.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto rounded-lg border border-border">
+                    <table className="w-full text-left text-sm">
+                      <thead className="bg-muted/50 text-xs uppercase text-muted-foreground">
+                        <tr>
+                          <th className="px-3.5 py-2.5 font-semibold">
+                            External SKU / Slug
+                          </th>
+                          <th className="px-3.5 py-2.5 font-semibold">
+                            Biznex Canonical SKU
+                          </th>
+                          <th className="px-3.5 py-2.5 font-semibold">
+                            Product &amp; Variant
+                          </th>
+                          <th className="px-3.5 py-2.5 font-semibold">Note</th>
+                          <th className="px-3.5 py-2.5 text-right font-semibold">
+                            Action
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border/70">
+                        {skuMappings.map((m) => (
+                          <tr key={m.id} className="hover:bg-muted/30">
+                            <td className="px-3.5 py-2.5 font-mono font-semibold text-foreground">
+                              {m.externalSku}
+                            </td>
+                            <td className="px-3.5 py-2.5 font-mono text-teal-700 dark:text-teal-400">
+                              {m.variant.sku}
+                            </td>
+                            <td className="px-3.5 py-2.5 text-foreground">
+                              {m.variant.product.name}
+                              {m.variant.variantName ? ` — ${m.variant.variantName}` : ''}
+                            </td>
+                            <td className="px-3.5 py-2.5 text-muted-foreground">
+                              {m.note || '—'}
+                            </td>
+                            <td className="px-3.5 py-2.5 text-right">
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() => void removeSkuMapping(m.id)}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                <span>Remove</span>
                               </Button>
                             </td>
                           </tr>
@@ -1442,17 +1961,11 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                   </div>
                   <div className="space-y-1.5">
                     <Label>Hotline / Phone</Label>
-                    <Input
-                      value={pPhone}
-                      onChange={(e) => setPPhone(e.target.value)}
-                    />
+                    <Input value={pPhone} onChange={(e) => setPPhone(e.target.value)} />
                   </div>
                   <div className="space-y-1.5">
                     <Label>Support Email</Label>
-                    <Input
-                      value={pEmail}
-                      onChange={(e) => setPEmail(e.target.value)}
-                    />
+                    <Input value={pEmail} onChange={(e) => setPEmail(e.target.value)} />
                   </div>
                   <div className="space-y-1.5">
                     <Label>Address</Label>
@@ -1484,7 +1997,8 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                       Operations, Shipping Zones, Fraud Guard &amp; WhatsApp Rules
                     </h2>
                     <p className="text-sm text-muted-foreground">
-                      Defaults used across Orders Desk, Courier Auto-Booking, and Storefront sync
+                      Defaults used across Orders Desk, Courier Auto-Booking, and
+                      Storefront sync
                     </p>
                   </div>
                   <Button type="submit" variant="brand" disabled={savingOpSettings}>
@@ -1500,7 +2014,8 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                       onValueChange={(v) =>
                         setOpSettings((prev) => ({
                           ...prev,
-                          defaultCourier: v as BusinessOperationalSettings['defaultCourier'],
+                          defaultCourier:
+                            v as BusinessOperationalSettings['defaultCourier'],
                         }))
                       }
                       options={[
@@ -1603,6 +2118,36 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                       className="font-mono"
                     />
                   </div>
+                  <div className="space-y-1.5">
+                    <Label>Expense Approval Threshold (৳, 0 = off)</Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      value={opSettings.expenseApprovalThresholdBdt ?? 0}
+                      onChange={(e) =>
+                        setOpSettings((prev) => ({
+                          ...prev,
+                          expenseApprovalThresholdBdt: Number(e.target.value),
+                        }))
+                      }
+                      className="font-mono"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>PO Approval Threshold (৳, 0 = off)</Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      value={opSettings.poApprovalThresholdBdt ?? 0}
+                      onChange={(e) =>
+                        setOpSettings((prev) => ({
+                          ...prev,
+                          poApprovalThresholdBdt: Number(e.target.value),
+                        }))
+                      }
+                      className="font-mono"
+                    />
+                  </div>
                   <div className="flex items-center justify-between rounded-xl border border-border bg-muted/40 p-3.5">
                     <div>
                       <p className="text-sm font-semibold text-foreground">
@@ -1643,7 +2188,9 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                     Permanent Machinery Investment (CAPEX) Payback Rule
                   </p>
                   <p className="mb-3 text-sm text-muted-foreground">
-                    Keep fixed equipment investments (Laser machine, welding/cutting setup) separate from daily product costing so slow months never show artificial losses.
+                    Keep fixed equipment investments (Laser machine, welding/cutting
+                    setup) separate from daily product costing so slow months never show
+                    artificial losses.
                   </p>
                   <div className="grid gap-4 sm:grid-cols-3">
                     <div className="space-y-1.5">
@@ -1657,10 +2204,22 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                           }))
                         }
                         options={[
-                          { value: 'REVENUE_PCT', label: '% of Monthly Revenue (Recommended)' },
-                          { value: 'PROFIT_PCT', label: '% of Operating Profit (Safe Reserve)' },
-                          { value: 'SEPARATE_ONLY', label: 'Track ROI Separately (No Deduction)' },
-                          { value: 'FIXED_DEPRECIATION', label: 'Fixed Straight-Line (Tax / CA)' },
+                          {
+                            value: 'REVENUE_PCT',
+                            label: '% of Monthly Revenue (Recommended)',
+                          },
+                          {
+                            value: 'PROFIT_PCT',
+                            label: '% of Operating Profit (Safe Reserve)',
+                          },
+                          {
+                            value: 'SEPARATE_ONLY',
+                            label: 'Track ROI Separately (No Deduction)',
+                          },
+                          {
+                            value: 'FIXED_DEPRECIATION',
+                            label: 'Fixed Straight-Line (Tax / CA)',
+                          },
                         ]}
                       />
                     </div>
@@ -1703,9 +2262,197 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                   </div>
                 </div>
 
+                <div className="mt-5 rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 dark:border-indigo-900 dark:bg-indigo-950/20">
+                  <div className="mb-3 flex items-center gap-2">
+                    <BellRing className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                    <p className="text-sm font-bold text-foreground">
+                      Scheduled Automation &amp; Operational Alert Preferences
+                    </p>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <div className="space-y-1.5">
+                      <Label>Alert Recipient Phone (BD Mobile)</Label>
+                      <Input
+                        value={opSettings.autoAlertPhone ?? ''}
+                        onChange={(e) =>
+                          setOpSettings((prev) => ({
+                            ...prev,
+                            autoAlertPhone: e.target.value,
+                          }))
+                        }
+                        placeholder="017XXXXXXXX (fallback: business phone)"
+                        className="font-mono"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between rounded-xl border border-border bg-card p-3">
+                      <div>
+                        <p className="text-sm font-semibold text-foreground">
+                          Low-Stock SMS Alerts
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          Daily 09:00 Dhaka scan
+                        </p>
+                      </div>
+                      <Switch
+                        checked={opSettings.enableLowStockAlerts ?? true}
+                        onCheckedChange={(v) =>
+                          setOpSettings((prev) => ({
+                            ...prev,
+                            enableLowStockAlerts: Boolean(v),
+                          }))
+                        }
+                      />
+                    </div>
+                    <div className="flex items-center justify-between rounded-xl border border-border bg-card p-3">
+                      <div>
+                        <p className="text-sm font-semibold text-foreground">
+                          FEFO Expiry Alerts
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          Batches expiring &lt; 30d
+                        </p>
+                      </div>
+                      <Switch
+                        checked={opSettings.enableFefoExpiryAlerts ?? true}
+                        onCheckedChange={(v) =>
+                          setOpSettings((prev) => ({
+                            ...prev,
+                            enableFefoExpiryAlerts: Boolean(v),
+                          }))
+                        }
+                      />
+                    </div>
+                    <div className="flex items-center justify-between rounded-xl border border-border bg-card p-3">
+                      <div>
+                        <p className="text-sm font-semibold text-foreground">
+                          Auto Courier Polling
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          Sync parcels every 30 min
+                        </p>
+                      </div>
+                      <Switch
+                        checked={opSettings.enableAutoCourierPolling ?? true}
+                        onCheckedChange={(v) =>
+                          setOpSettings((prev) => ({
+                            ...prev,
+                            enableAutoCourierPolling: Boolean(v),
+                          }))
+                        }
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-5 rounded-xl border border-amber-200 bg-amber-50/40 p-4 dark:border-amber-900 dark:bg-amber-950/20">
+                  <div className="mb-3 flex items-center justify-between gap-2">
+                    <div>
+                      <p className="text-sm font-bold text-foreground">
+                        Bangladesh NBR VAT &amp; Mushak-6.3 Tax Configuration
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        Opt-in VAT split into GL 2300 (VAT &amp; Tax Payable) on delivered/POS
+                        orders &amp; official Mushak-6.3 Tax Invoices
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold text-foreground">
+                        Enable Auto-VAT
+                      </span>
+                      <Switch
+                        checked={opSettings.vatEnabled ?? false}
+                        onCheckedChange={(v) =>
+                          setOpSettings((prev) => ({
+                            ...prev,
+                            vatEnabled: Boolean(v),
+                          }))
+                        }
+                      />
+                    </div>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                    <div className="space-y-1.5">
+                      <Label>13-Digit NBR BIN</Label>
+                      <Input
+                        value={opSettings.binNumber ?? ''}
+                        onChange={(e) =>
+                          setOpSettings((prev) => ({
+                            ...prev,
+                            binNumber: e.target.value,
+                          }))
+                        }
+                        placeholder="001234567-0102"
+                        className="font-mono"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>12-Digit e-TIN</Label>
+                      <Input
+                        value={opSettings.tinNumber ?? ''}
+                        onChange={(e) =>
+                          setOpSettings((prev) => ({
+                            ...prev,
+                            tinNumber: e.target.value,
+                          }))
+                        }
+                        placeholder="123456789012"
+                        className="font-mono"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>Default VAT Rate (%)</Label>
+                      <Input
+                        type="number"
+                        step="0.5"
+                        min={0}
+                        max={100}
+                        value={opSettings.defaultVatRatePct ?? 15}
+                        onChange={(e) =>
+                          setOpSettings((prev) => ({
+                            ...prev,
+                            defaultVatRatePct: Number(e.target.value),
+                          }))
+                        }
+                        className="font-mono"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>VAT Pricing Mode</Label>
+                      <AppSelect
+                        value={opSettings.vatPricingMode ?? 'INCLUSIVE'}
+                        onValueChange={(v) =>
+                          setOpSettings((prev) => ({
+                            ...prev,
+                            vatPricingMode: v as 'INCLUSIVE' | 'EXCLUSIVE',
+                          }))
+                        }
+                        options={[
+                          { value: 'INCLUSIVE', label: 'Inclusive (MRP Retail)' },
+                          { value: 'EXCLUSIVE', label: 'Exclusive (+VAT B2B)' },
+                        ]}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>Mushak-6.3 Prefix</Label>
+                      <Input
+                        value={opSettings.mushakSeriesPrefix ?? 'M63'}
+                        onChange={(e) =>
+                          setOpSettings((prev) => ({
+                            ...prev,
+                            mushakSeriesPrefix: e.target.value.toUpperCase(),
+                          }))
+                        }
+                        placeholder="M63"
+                        className="font-mono uppercase"
+                      />
+                    </div>
+                  </div>
+                </div>
+
                 <div className="mt-5 border-t border-border pt-4">
                   <p className="mb-3 text-sm font-bold text-foreground">
-                    WhatsApp Moderator Templates (Variables: {'{name}'}, {'{orderNumber}'}, {'{total}'}, {'{businessName}'})
+                    WhatsApp Moderator Templates (Variables: {'{name}'}, {'{orderNumber}'}
+                    , {'{total}'}, {'{businessName}'})
                   </p>
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div className="space-y-1.5">
@@ -1777,6 +2524,134 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
               </form>
 
               <section className="rounded-xl border border-border bg-card p-6 shadow-xs">
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <Activity className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+                      <h2 className="text-base font-bold text-foreground">
+                        Automation &amp; Nightly Reconciliation Console
+                      </h2>
+                    </div>
+                    <p className="mt-0.5 text-sm text-muted-foreground">
+                      BullMQ Cron Schedules: Courier Sync (every 30m) · Low-Stock &amp; FEFO
+                      Alerts (09:00 Dhaka) · Trial Balance &amp; Inventory Reconciliation (02:00
+                      Dhaka)
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="brand"
+                      size="sm"
+                      disabled={runningJob !== null}
+                      onClick={() => triggerAutomationJob('reconcile')}
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                      {runningJob === 'reconcile'
+                        ? 'Reconciling...'
+                        : 'Run Reconciliation Now'}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={runningJob !== null}
+                      onClick={() => triggerAutomationJob('alerts')}
+                    >
+                      <BellRing className="h-3.5 w-3.5" />
+                      {runningJob === 'alerts'
+                        ? 'Scanning...'
+                        : 'Run Low-Stock & Expiry Alerts'}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={runningJob !== null}
+                      onClick={() => triggerAutomationJob('courier-sync')}
+                    >
+                      <Truck className="h-3.5 w-3.5" />
+                      {runningJob === 'courier-sync'
+                        ? 'Syncing...'
+                        : 'Trigger Courier Sync'}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      onClick={() => loadAutomationRuns()}
+                      title="Refresh Run History"
+                    >
+                      <RefreshCw
+                        className={`h-4 w-4 ${automationLoading ? 'animate-spin' : ''}`}
+                      />
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead className="border-b border-border text-xs uppercase text-muted-foreground">
+                      <tr>
+                        <th className="py-2 pr-3">Timestamp</th>
+                        <th className="py-2 pr-3">Job Type</th>
+                        <th className="py-2 pr-3">Trigger</th>
+                        <th className="py-2 pr-3">Status</th>
+                        <th className="py-2 pr-3 text-right">Duration</th>
+                        <th className="py-2">Summary</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border/70">
+                      {automationRuns.length === 0 ? (
+                        <tr>
+                          <td
+                            colSpan={6}
+                            className="py-6 text-center text-sm text-muted-foreground"
+                          >
+                            No automation runs recorded yet. Click any action above to run an
+                            instant check.
+                          </td>
+                        </tr>
+                      ) : (
+                        automationRuns.map((run) => (
+                          <tr key={run.id} className="hover:bg-muted/40">
+                            <td className="whitespace-nowrap py-2 pr-3 font-mono text-xs text-muted-foreground">
+                              {new Date(run.createdAt).toLocaleString()}
+                            </td>
+                            <td className="whitespace-nowrap py-2 pr-3 font-mono text-xs font-semibold text-foreground">
+                              {run.jobType}
+                            </td>
+                            <td className="whitespace-nowrap py-2 pr-3">
+                              <Badge variant="outline">{run.triggeredBy}</Badge>
+                            </td>
+                            <td className="whitespace-nowrap py-2 pr-3">
+                              <Badge
+                                variant={
+                                  run.status === 'SUCCESS'
+                                    ? 'default'
+                                    : run.status === 'FAILED'
+                                      ? 'destructive'
+                                      : 'secondary'
+                                }
+                              >
+                                {run.status}
+                              </Badge>
+                            </td>
+                            <td className="whitespace-nowrap py-2 pr-3 text-right font-mono text-xs text-muted-foreground">
+                              {run.durationMs}ms
+                            </td>
+                            <td className="py-2 text-xs text-foreground">
+                              {run.summaryText}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+
+              <section className="rounded-xl border border-border bg-card p-6 shadow-xs">
                 <div className="mb-4 flex items-center gap-2">
                   <Sliders className="h-4 w-4 text-teal-600 dark:text-teal-400" />
                   <h2 className="text-sm font-bold text-foreground">
@@ -1784,33 +2659,33 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                   </h2>
                 </div>
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                  {(Object.keys(biz.featureFlags) as Array<keyof BusinessFeatureFlags>).map(
-                    (key) => {
-                      const enabled = biz.featureFlags[key];
-                      return (
-                        <div
-                          key={key}
-                          className={`flex flex-col justify-between rounded-xl border p-3.5 text-left transition ${
-                            enabled
-                              ? 'border-teal-500/60 bg-teal-50/60 text-foreground dark:border-teal-700 dark:bg-teal-950/35'
-                              : 'border-border bg-muted/40 text-muted-foreground'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-bold text-foreground">{key}</span>
-                            <Switch
-                              checked={enabled}
-                              onCheckedChange={() => toggleFlag(key)}
-                              aria-label={`Toggle ${key}`}
-                            />
-                          </div>
-                          <p className="mt-2 text-sm leading-snug text-muted-foreground">
-                            {FLAG_DESCRIPTIONS[key]}
-                          </p>
+                  {(
+                    Object.keys(biz.featureFlags) as Array<keyof BusinessFeatureFlags>
+                  ).map((key) => {
+                    const enabled = biz.featureFlags[key];
+                    return (
+                      <div
+                        key={key}
+                        className={`flex flex-col justify-between rounded-xl border p-3.5 text-left transition ${
+                          enabled
+                            ? 'border-teal-500/60 bg-teal-50/60 text-foreground dark:border-teal-700 dark:bg-teal-950/35'
+                            : 'border-border bg-muted/40 text-muted-foreground'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-foreground">{key}</span>
+                          <Switch
+                            checked={enabled}
+                            onCheckedChange={() => toggleFlag(key)}
+                            aria-label={`Toggle ${key}`}
+                          />
                         </div>
-                      );
-                    },
-                  )}
+                        <p className="mt-2 text-sm leading-snug text-muted-foreground">
+                          {FLAG_DESCRIPTIONS[key]}
+                        </p>
+                      </div>
+                    );
+                  })}
                 </div>
               </section>
             </div>
@@ -1825,9 +2700,13 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                   <h2 className="text-base font-bold text-foreground">
                     Auto Double-Entry Chart of Accounts
                   </h2>
-                  <Badge variant="outline" className="font-mono text-teal-800 dark:text-teal-300">
+                  <Badge
+                    variant="outline"
+                    className="font-mono text-teal-800 dark:text-teal-300"
+                  >
                     <CheckCircle2 className="h-3.5 w-3.5" />
-                    Dr: {formatBdt(trial.totalDebitPoisha)} · Cr: {formatBdt(trial.totalCreditPoisha)}
+                    Dr: {formatBdt(trial.totalDebitPoisha)} · Cr:{' '}
+                    {formatBdt(trial.totalCreditPoisha)}
                   </Badge>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -1848,7 +2727,12 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
                       exportToCsv(
                         `${biz.slug}-trial-balance.csv`,
                         ['Code', 'Account Name', 'Type', 'Net Balance (BDT)'],
-                        filteredCoa.map((a) => [a.code, a.name, a.type, poishaToBdt(a.netBalancePoisha)]),
+                        filteredCoa.map((a) => [
+                          a.code,
+                          a.name,
+                          a.type,
+                          poishaToBdt(a.netBalancePoisha),
+                        ]),
                       )
                     }
                   >
@@ -1898,7 +2782,9 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
             open={Boolean(editConn)}
             onClose={() => setEditConn(null)}
             title="Edit Storefront Connector"
-            subtitle={editConn ? `${editConn.domain} (${editConn.apiKeyPrefix}…)` : undefined}
+            subtitle={
+              editConn ? `${editConn.domain} (${editConn.apiKeyPrefix}…)` : undefined
+            }
             size="md"
           >
             <form onSubmit={saveConnectorUpdate} className="space-y-4">
@@ -1920,7 +2806,9 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
               </div>
               <div className="flex items-center justify-between rounded-lg border border-border bg-muted/40 px-3.5 py-2.5">
                 <div>
-                  <p className="text-sm font-semibold text-foreground">Connector Active</p>
+                  <p className="text-sm font-semibold text-foreground">
+                    Connector Active
+                  </p>
                   <p className="text-sm text-muted-foreground">
                     Allow inbound API requests and outbound HMAC webhook broadcasts
                   </p>
@@ -1947,7 +2835,11 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
             open={Boolean(snippetConn)}
             onClose={() => setSnippetConn(null)}
             title="Two-Way Storefront Bridge Setup"
-            subtitle={snippetConn ? `${snippetConn.domain} · API Prefix ${snippetConn.apiKeyPrefix}…` : undefined}
+            subtitle={
+              snippetConn
+                ? `${snippetConn.domain} · API Prefix ${snippetConn.apiKeyPrefix}…`
+                : undefined
+            }
             size="lg"
           >
             <div className="space-y-4 text-sm">
@@ -1964,10 +2856,12 @@ export function BusinessWorkspaceClient({ businessId }: { businessId: string }) 
               {snippetFramework === 'NEXTJS' ? (
                 <div className="space-y-3">
                   <p className="text-muted-foreground">
-                    Add these environment variables in your Next.js storefront `.env.local` (already wired in `src/lib/biznex.ts`, `src/actions/orderActions.ts`, and `/api/webhooks/biznex`):
+                    Add these environment variables in your Next.js storefront
+                    `.env.local` (already wired in `src/lib/biznex.ts`,
+                    `src/actions/orderActions.ts`, and `/api/webhooks/biznex`):
                   </p>
                   <pre className="overflow-x-auto rounded-lg border border-border bg-slate-950 p-3.5 font-mono text-sm text-emerald-300">
-{`BIZNEX_API_URL=http://localhost:4000
+                    {`BIZNEX_API_URL=http://localhost:4000
 BIZNEX_API_KEY=${snippetConn?.apiKeyPrefix || 'bzn_live_xxx'}<full_key_from_creation>
 BIZNEX_WEBHOOK_SECRET=<webhook_secret_from_creation>
 
@@ -1978,10 +2872,12 @@ BIZNEX_WEBHOOK_SECRET=<webhook_secret_from_creation>
               ) : (
                 <div className="space-y-3">
                   <p className="text-muted-foreground">
-                    Add these environment variables in `axvoro-bd-server/.env` (already wired in `src/app/lib/biznex.ts`, `order.service.ts`, and `POST /api/webhooks/biznex`):
+                    Add these environment variables in `axvoro-bd-server/.env` (already
+                    wired in `src/app/lib/biznex.ts`, `order.service.ts`, and `POST
+                    /api/webhooks/biznex`):
                   </p>
                   <pre className="overflow-x-auto rounded-lg border border-border bg-slate-950 p-3.5 font-mono text-sm text-sky-300">
-{`BIZNEX_API_URL=http://localhost:4000
+                    {`BIZNEX_API_URL=http://localhost:4000
 BIZNEX_API_KEY=${snippetConn?.apiKeyPrefix || 'bzn_live_xxx'}<full_key_from_creation>
 BIZNEX_WEBHOOK_SECRET=<webhook_secret_from_creation>
 
@@ -1992,14 +2888,23 @@ BIZNEX_WEBHOOK_SECRET=<webhook_secret_from_creation>
               )}
 
               <div className="rounded-lg border border-border bg-muted/40 p-3.5 space-y-1.5">
-                <p className="font-semibold text-foreground">Available Two-Way Bridge Endpoints (`X-Biznex-Api-Key`)</p>
+                <p className="font-semibold text-foreground">
+                  Available Two-Way Bridge Endpoints (`X-Biznex-Api-Key`)
+                </p>
                 <ul className="space-y-1 font-mono text-sm text-muted-foreground">
                   <li>POST /connect/orders — Push online orders (idempotent)</li>
-                  <li>GET /connect/catalog/products — Fetch active products, SKUs &amp; live stock</li>
+                  <li>
+                    GET /connect/catalog/products — Fetch active products, SKUs &amp; live
+                    stock
+                  </li>
                   <li>GET /connect/catalog/stock?skus=SKU1,SKU2 — Live sellable stock</li>
-                  <li>POST /connect/fraud/check — BDCourier + cross-brand blacklist score</li>
+                  <li>
+                    POST /connect/fraud/check — BDCourier + cross-brand blacklist score
+                  </li>
                   <li>POST /connect/coupons/validate — Validate ERP promo codes</li>
-                  <li>GET /connect/orders/:ref/track — Live status &amp; courier tracking</li>
+                  <li>
+                    GET /connect/orders/:ref/track — Live status &amp; courier tracking
+                  </li>
                 </ul>
               </div>
             </div>

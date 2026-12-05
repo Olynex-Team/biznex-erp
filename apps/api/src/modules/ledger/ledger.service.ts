@@ -4,11 +4,17 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { AccountType, JournalSourceType, Prisma } from '@biznex/database';
+import {
+  AccountType,
+  FiscalPeriodStatus,
+  JournalSourceType,
+  Prisma,
+} from '@biznex/database';
 import {
   assertBalancedJournalLines,
   BalancedJournalLineInput,
   bdtToPoisha,
+  DEFAULT_BD_CHART_OF_ACCOUNTS,
 } from '@biznex/shared';
 import { randomBytes } from 'node:crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
@@ -109,6 +115,145 @@ export class LedgerService {
     return { items, total, page: safePage, limit: safeLimit };
   }
 
+  private getDhakaPeriodMonth(date: Date): string {
+    const dhaka = new Date(date.getTime() + 6 * 60 * 60 * 1000);
+    return dhaka.toISOString().slice(0, 7);
+  }
+
+  /**
+   * Core atomic Double-Entry Journal Posting Engine inside a caller-owned Prisma transaction.
+   * Enforces: (1) Debit === Credit, (2) Open Fiscal Period lock, (3) Auto-seeded standard CoA accounts.
+   */
+  async postBalancedEntryInTx(
+    tx: Prisma.TransactionClient,
+    params: {
+      organizationId: string;
+      businessId: string;
+      actorUserId?: string;
+      description: string;
+      sourceType: JournalSourceType;
+      sourceId?: string;
+      entryDate?: Date;
+      lines: BalancedJournalLineInput[];
+    },
+  ) {
+    const { totalDebitPoisha, totalCreditPoisha } = assertBalancedJournalLines(
+      params.lines,
+    );
+
+    const entryDate = params.entryDate ?? new Date();
+    const periodMonth = this.getDhakaPeriodMonth(entryDate);
+
+    const closedPeriod = await tx.fiscalPeriod.findUnique({
+      where: {
+        businessId_periodMonth: {
+          businessId: params.businessId,
+          periodMonth,
+        },
+      },
+      select: { status: true },
+    });
+    if (closedPeriod?.status === FiscalPeriodStatus.CLOSED) {
+      throw new BadRequestException(
+        `Fiscal period ${periodMonth} is CLOSED. Reopen the period or post to an open month.`,
+      );
+    }
+
+    const business = await tx.business.findFirst({
+      where: { id: params.businessId, organizationId: params.organizationId },
+      select: { id: true, invoicePrefix: true },
+    });
+    if (!business) {
+      throw new NotFoundException('Business workspace not found.');
+    }
+
+    const accountCodes = [...new Set(params.lines.map((l) => l.accountCode))];
+    let accounts = await tx.account.findMany({
+      where: {
+        organizationId: params.organizationId,
+        businessId: params.businessId,
+        code: { in: accountCodes },
+        isActive: true,
+      },
+    });
+    let codeMap = new Map(accounts.map((a) => [a.code, a]));
+
+    // Auto-ensure newly introduced standard system CoA accounts (e.g. 1240, 1130, 4015, 4050, 6290)
+    const missingCodes = accountCodes.filter((c) => !codeMap.has(c));
+    if (missingCodes.length > 0) {
+      const seedable = DEFAULT_BD_CHART_OF_ACCOUNTS.filter((a) =>
+        missingCodes.includes(a.code),
+      );
+      if (seedable.length > 0) {
+        await tx.account.createMany({
+          data: seedable.map((acct) => ({
+            organizationId: params.organizationId,
+            businessId: params.businessId,
+            code: acct.code,
+            name: acct.name,
+            type: acct.type as AccountType,
+            subType: acct.subType,
+            isSystem: acct.isSystem,
+          })),
+          skipDuplicates: true,
+        });
+        accounts = await tx.account.findMany({
+          where: {
+            organizationId: params.organizationId,
+            businessId: params.businessId,
+            code: { in: accountCodes },
+            isActive: true,
+          },
+        });
+        codeMap = new Map(accounts.map((a) => [a.code, a]));
+      }
+    }
+
+    for (const code of accountCodes) {
+      if (!codeMap.has(code)) {
+        throw new BadRequestException(
+          `Account code "${code}" does not exist in this business Chart of Accounts.`,
+        );
+      }
+    }
+
+    const stamp = entryDate.toISOString().slice(0, 10).replace(/-/g, '');
+    const suffix = randomBytes(3).toString('hex').toUpperCase();
+    const entryNumber = `JE-${business.invoicePrefix}-${stamp}-${suffix}`;
+
+    return tx.journalEntry.create({
+      data: {
+        organizationId: params.organizationId,
+        businessId: params.businessId,
+        entryNumber,
+        entryDate,
+        sourceType: params.sourceType,
+        sourceId: params.sourceId ?? null,
+        description: params.description,
+        totalDebitPoisha,
+        totalCreditPoisha,
+        createdById: params.actorUserId ?? null,
+        lines: {
+          create: params.lines.map((line) => ({
+            organizationId: params.organizationId,
+            businessId: params.businessId,
+            accountId: codeMap.get(line.accountCode)!.id,
+            debitPoisha: line.debitPoisha,
+            creditPoisha: line.creditPoisha,
+            memo: line.description ?? null,
+          })),
+        },
+      },
+      include: {
+        lines: {
+          include: {
+            account: { select: { code: true, name: true, type: true } },
+          },
+        },
+      },
+    });
+  }
+
   /**
    * Core atomic Double-Entry Journal Posting Engine.
    * Reused both by manual Accountant vouchers and automatic Phase 1/2/3 domain events.
@@ -123,74 +268,9 @@ export class LedgerService {
     entryDate?: Date;
     lines: BalancedJournalLineInput[];
   }) {
-    const { totalDebitPoisha, totalCreditPoisha } = assertBalancedJournalLines(
-      params.lines,
+    const created = await this.prisma.client.$transaction((tx) =>
+      this.postBalancedEntryInTx(tx, params),
     );
-
-    const business = await this.prisma.client.business.findFirst({
-      where: { id: params.businessId, organizationId: params.organizationId },
-      select: { id: true, invoicePrefix: true },
-    });
-    if (!business) {
-      throw new NotFoundException('Business workspace not found.');
-    }
-
-    const accountCodes = [...new Set(params.lines.map((l) => l.accountCode))];
-    const accounts = await this.prisma.client.account.findMany({
-      where: {
-        organizationId: params.organizationId,
-        businessId: params.businessId,
-        code: { in: accountCodes },
-        isActive: true,
-      },
-    });
-    const codeMap = new Map(accounts.map((a) => [a.code, a]));
-
-    for (const code of accountCodes) {
-      if (!codeMap.has(code)) {
-        throw new BadRequestException(
-          `Account code "${code}" does not exist in this business Chart of Accounts.`,
-        );
-      }
-    }
-
-    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-    const suffix = randomBytes(3).toString('hex').toUpperCase();
-    const entryNumber = `JE-${business.invoicePrefix}-${stamp}-${suffix}`;
-
-    const created = await this.prisma.client.$transaction(async (tx) => {
-      return tx.journalEntry.create({
-        data: {
-          organizationId: params.organizationId,
-          businessId: params.businessId,
-          entryNumber,
-          entryDate: params.entryDate ?? new Date(),
-          sourceType: params.sourceType,
-          sourceId: params.sourceId ?? null,
-          description: params.description,
-          totalDebitPoisha,
-          totalCreditPoisha,
-          createdById: params.actorUserId ?? null,
-          lines: {
-            create: params.lines.map((line) => ({
-              organizationId: params.organizationId,
-              businessId: params.businessId,
-              accountId: codeMap.get(line.accountCode)!.id,
-              debitPoisha: line.debitPoisha,
-              creditPoisha: line.creditPoisha,
-              memo: line.description ?? null,
-            })),
-          },
-        },
-        include: {
-          lines: {
-            include: {
-              account: { select: { code: true, name: true, type: true } },
-            },
-          },
-        },
-      });
-    });
 
     await this.audit.log({
       organizationId: params.organizationId,
@@ -202,8 +282,8 @@ export class LedgerService {
       after: {
         entryNumber: created.entryNumber,
         sourceType: created.sourceType,
-        totalDebitPoisha,
-        totalCreditPoisha,
+        totalDebitPoisha: created.totalDebitPoisha,
+        totalCreditPoisha: created.totalCreditPoisha,
       },
     });
 
@@ -698,6 +778,9 @@ export class LedgerService {
           'INVENTORY_WIP',
           'INVENTORY_FINISHED',
           'INVENTORY_PACKAGING',
+          'INVENTORY_TRANSIT',
+          'INVENTORY_CONSUMABLE',
+          'INVENTORY_SPARE',
         ]),
         unpaidPayablesPoisha: sumBySubType(['ACCOUNTS_PAYABLE', 'SALARY_PAYABLE']),
       },
@@ -857,5 +940,67 @@ export class LedgerService {
       },
       include: { reconciledBy: { select: { fullName: true } } },
     });
+  }
+
+  // ==========================================================================
+  // P0: FISCAL PERIOD CLOSING & LOCKING
+  // ==========================================================================
+
+  async listFiscalPeriods(organizationId: string, businessId: string) {
+    return this.prisma.client.fiscalPeriod.findMany({
+      where: { organizationId, businessId },
+      include: { closedBy: { select: { fullName: true, email: true } } },
+      orderBy: { periodMonth: 'desc' },
+      take: 36,
+    });
+  }
+
+  async setFiscalPeriodStatus(
+    user: AuthenticatedUser,
+    businessId: string,
+    periodMonth: string,
+    status: FiscalPeriodStatus,
+    note?: string,
+  ) {
+    if (!/^\d{4}-\d{2}$/.test(periodMonth)) {
+      throw new BadRequestException('periodMonth must match YYYY-MM format.');
+    }
+
+    const period = await this.prisma.client.fiscalPeriod.upsert({
+      where: {
+        businessId_periodMonth: { businessId, periodMonth },
+      },
+      update: {
+        status,
+        closedAt: status === FiscalPeriodStatus.CLOSED ? new Date() : null,
+        closedById: status === FiscalPeriodStatus.CLOSED ? user.id : null,
+        ...(note !== undefined ? { note: note.trim() || null } : {}),
+      },
+      create: {
+        organizationId: user.organizationId,
+        businessId,
+        periodMonth,
+        status,
+        closedAt: status === FiscalPeriodStatus.CLOSED ? new Date() : null,
+        closedById: status === FiscalPeriodStatus.CLOSED ? user.id : null,
+        note: note?.trim() || null,
+      },
+      include: { closedBy: { select: { fullName: true, email: true } } },
+    });
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      action:
+        status === FiscalPeriodStatus.CLOSED
+          ? 'FISCAL_PERIOD_CLOSED'
+          : 'FISCAL_PERIOD_REOPENED',
+      entityType: 'FiscalPeriod',
+      entityId: period.id,
+      after: { periodMonth, status },
+    });
+
+    return period;
   }
 }

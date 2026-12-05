@@ -53,4 +53,21 @@ export class CreateExpenseDto {
   @IsOptional()
   @IsString()
   note?: string;
+
+  @ApiPropertyOptional({ example: 'https://r2.example.com/receipts/nov-rent.pdf' })
+  @IsOptional()
+  @IsString()
+  attachmentUrl?: string;
+}
+
+export class VoidExpenseDto {
+  @ApiProperty({ example: 'Duplicate voucher entry — reversed cleanly' })
+  @IsString()
+  reason: string;
+}
+
+export class RejectApprovalDto {
+  @ApiProperty({ example: 'Missing supplier receipt attachment' })
+  @IsString()
+  reason: string;
 }

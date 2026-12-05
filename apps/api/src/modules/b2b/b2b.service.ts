@@ -395,67 +395,80 @@ export class B2bService {
         });
       }
 
+      // Atomic Double-Entry Journal inside the same DB transaction
+      const lines: BalancedJournalLineInput[] = [];
+      if (totalPoisha > 0n) {
+        if (advancePaidPoisha > 0n) {
+          lines.push({
+            accountCode: payCode,
+            debitPoisha: advancePaidPoisha,
+            creditPoisha: 0n,
+            description: `B2B advance collected (${challanNumber})`,
+          });
+        }
+        if (creditAdditionPoisha > 0n) {
+          lines.push({
+            accountCode: '1110',
+            debitPoisha: creditAdditionPoisha,
+            creditPoisha: 0n,
+            description: `B2B Receivable: ${dealer.businessName} (${challanNumber})`,
+          });
+        }
+        lines.push({
+          accountCode: '4020',
+          debitPoisha: 0n,
+          creditPoisha: totalPoisha,
+          description: `Wholesale B2B Revenue (${challanNumber})`,
+        });
+      }
+      if (challan.totalCogsPoisha > 0n) {
+        lines.push({
+          accountCode: '5000',
+          debitPoisha: challan.totalCogsPoisha,
+          creditPoisha: 0n,
+          description: `Historical Batch COGS (${challanNumber})`,
+        });
+        if (deducted.costByInventoryAccount.size > 0) {
+          for (const [acctCode, creditPoisha] of deducted.costByInventoryAccount.entries()) {
+            if (creditPoisha <= 0n) continue;
+            lines.push({
+              accountCode: acctCode,
+              debitPoisha: 0n,
+              creditPoisha,
+              description: `Inventory dispatched (${challanNumber})`,
+            });
+          }
+        } else {
+          lines.push({
+            accountCode: '1220',
+            debitPoisha: 0n,
+            creditPoisha: challan.totalCogsPoisha,
+            description: `Finished Goods dispatched (${challanNumber})`,
+          });
+        }
+      }
+
+      if (lines.length >= 2) {
+        const journal = await this.ledger.postBalancedEntryInTx(tx, {
+          organizationId: user.organizationId,
+          businessId,
+          actorUserId: user.id,
+          sourceType: JournalSourceType.B2B_SALE,
+          sourceId: challan.id,
+          entryDate: challanDate,
+          description: `B2B Wholesale Challan ${challanNumber} — ${dealer.businessName}`,
+          lines,
+        });
+
+        await tx.dealerChallan.update({
+          where: { id: challan.id },
+          data: { revenueJournalEntryId: journal.id },
+        });
+        return { ...challan, revenueJournalEntryId: journal.id };
+      }
+
       return challan;
     });
-
-    // Post balanced Double-Entry Journal (Revenue + Receivable/Cash + COGS)
-    const lines: BalancedJournalLineInput[] = [];
-    if (totalPoisha > 0n) {
-      if (advancePaidPoisha > 0n) {
-        lines.push({
-          accountCode: payCode,
-          debitPoisha: advancePaidPoisha,
-          creditPoisha: 0n,
-          description: `B2B advance collected (${challanNumber})`,
-        });
-      }
-      if (creditAdditionPoisha > 0n) {
-        lines.push({
-          accountCode: '1110',
-          debitPoisha: creditAdditionPoisha,
-          creditPoisha: 0n,
-          description: `B2B Receivable: ${dealer.businessName} (${challanNumber})`,
-        });
-      }
-      lines.push({
-        accountCode: '4020',
-        debitPoisha: 0n,
-        creditPoisha: totalPoisha,
-        description: `Wholesale B2B Revenue (${challanNumber})`,
-      });
-    }
-    if (created.totalCogsPoisha > 0n) {
-      lines.push({
-        accountCode: '5000',
-        debitPoisha: created.totalCogsPoisha,
-        creditPoisha: 0n,
-        description: `Historical Batch COGS (${challanNumber})`,
-      });
-      lines.push({
-        accountCode: '1220',
-        debitPoisha: 0n,
-        creditPoisha: created.totalCogsPoisha,
-        description: `Finished Goods dispatched (${challanNumber})`,
-      });
-    }
-
-    if (lines.length >= 2) {
-      const journal = await this.ledger.postBalancedEntry({
-        organizationId: user.organizationId,
-        businessId,
-        actorUserId: user.id,
-        sourceType: JournalSourceType.B2B_SALE,
-        sourceId: created.id,
-        entryDate: challanDate,
-        description: `B2B Wholesale Challan ${challanNumber} — ${dealer.businessName}`,
-        lines,
-      });
-
-      await this.prisma.client.dealerChallan.update({
-        where: { id: created.id },
-        data: { revenueJournalEntryId: journal.id },
-      });
-    }
 
     return created;
   }
@@ -475,31 +488,31 @@ export class B2bService {
     const payCode = dto.paymentAccountCode || '1010';
     const paymentDate = dto.paymentDate ? new Date(dto.paymentDate) : new Date();
 
-    const journal = await this.ledger.postBalancedEntry({
-      organizationId: user.organizationId,
-      businessId,
-      actorUserId: user.id,
-      sourceType: JournalSourceType.B2B_PAYMENT,
-      sourceId: dealer.id,
-      entryDate: paymentDate,
-      description: `B2B Collection from ${dealer.businessName}${dto.referenceNo ? ` (${dto.referenceNo})` : ''}`,
-      lines: [
-        {
-          accountCode: payCode,
-          debitPoisha: amountPoisha,
-          creditPoisha: 0n,
-          description: `Received via account ${payCode}`,
-        },
-        {
-          accountCode: '1110',
-          debitPoisha: 0n,
-          creditPoisha: amountPoisha,
-          description: `B2B Receivable cleared (${dealer.businessName})`,
-        },
-      ],
-    });
-
     return this.prisma.client.$transaction(async (tx) => {
+      const journal = await this.ledger.postBalancedEntryInTx(tx, {
+        organizationId: user.organizationId,
+        businessId,
+        actorUserId: user.id,
+        sourceType: JournalSourceType.B2B_PAYMENT,
+        sourceId: dealer.id,
+        entryDate: paymentDate,
+        description: `B2B Collection from ${dealer.businessName}${dto.referenceNo ? ` (${dto.referenceNo})` : ''}`,
+        lines: [
+          {
+            accountCode: payCode,
+            debitPoisha: amountPoisha,
+            creditPoisha: 0n,
+            description: `Received via account ${payCode}`,
+          },
+          {
+            accountCode: '1110',
+            debitPoisha: 0n,
+            creditPoisha: amountPoisha,
+            description: `B2B Receivable cleared (${dealer.businessName})`,
+          },
+        ],
+      });
+
       const payment = await tx.dealerPayment.create({
         data: {
           organizationId: user.organizationId,
@@ -518,7 +531,7 @@ export class B2bService {
 
       if (dto.challanId) {
         const ch = await tx.dealerChallan.findFirst({
-          where: { id: dto.challanId, businessId },
+          where: { id: dto.challanId, organizationId: user.organizationId, businessId },
         });
         if (ch) {
           const nextPaid = ch.paidPoisha + amountPoisha;

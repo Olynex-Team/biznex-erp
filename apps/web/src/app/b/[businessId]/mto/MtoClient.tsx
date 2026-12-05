@@ -5,14 +5,18 @@ import {
   ArrowRight,
   Columns3,
   ExternalLink,
+  FileText,
   Layers,
   LayoutGrid,
+  PackageCheck,
   Plus,
   Printer,
+  Scissors,
+  Wallet,
   Wrench,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { formatBdt } from '@biznex/shared';
+import { formatBdt, fromStoredQty } from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
 import {
   AppSelect,
@@ -46,17 +50,106 @@ interface MtoJobRow {
   labourCostPoisha: string;
   overheadPoisha: string;
   totalCostPoisha: string;
+  sheetChargePoisha?: string;
+  cuttingChargePoisha?: string;
+  billedTotalPoisha?: string;
+  paidPoisha?: string;
+  materialSource?: string;
   dueDate?: string | null;
   note?: string | null;
   createdAt: string;
   order?: { orderNumber: string; customerName: string; customerPhone: string } | null;
   variant?: { sku: string; variantName: string; product: { name: string } } | null;
   assignedEmployee?: { id: string; employeeCode: string; fullName: string } | null;
+  payments?: Array<{
+    id: string;
+    paymentDate: string;
+    amountPoisha: string;
+    paymentAccountCode: string;
+    referenceNo?: string | null;
+  }>;
   materialUsages: Array<{
     id: string;
     quantityUsed: number;
     totalCostPoisha: string;
-    variant: { sku: string; product: { name: string } };
+    variant: {
+      sku: string;
+      stockUnit?: string;
+      quantityScale?: number;
+      product: { name: string };
+    };
+  }>;
+}
+
+interface SheetRemnantRow {
+  id: string;
+  remnantCode: string;
+  materialLabel: string;
+  thicknessMm?: number | null;
+  widthInch: number;
+  heightInch: number;
+  areaSqFt: number;
+  estimatedCostPoisha: string;
+  status: 'AVAILABLE' | 'CONSUMED' | 'SOLD_SCRAP';
+  note?: string | null;
+  sourceVariant?: { sku: string; variantName: string } | null;
+  consumedByJob?: { jobNumber: string; title: string } | null;
+}
+
+interface CustomerMaterialLotRow {
+  id: string;
+  lotCode: string;
+  customerName: string;
+  customerPhone: string;
+  materialDescription: string;
+  thicknessMm?: number | null;
+  sheetCount: number;
+  totalAreaSqFt: number;
+  remainingAreaSqFt: number;
+  status: 'IN_CUSTODY' | 'PARTIAL_USED' | 'RETURNED_TO_CUSTOMER' | 'CONSUMED';
+  note?: string | null;
+  receivedAt: string;
+  movements?: Array<{
+    id: string;
+    type: string;
+    areaSqFt: number;
+    note?: string | null;
+    createdAt: string;
+    mtoJobTicket?: { jobNumber: string; title: string } | null;
+  }>;
+}
+
+interface MtoJobInvoiceData {
+  invoiceNumber: string;
+  issuedAt: string;
+  business: {
+    name: string;
+    phone?: string | null;
+    address?: string | null;
+    invoicePrefix: string;
+  };
+  customer: { name: string; phone: string; address?: string | null };
+  job: {
+    jobNumber: string;
+    title: string;
+    status: string;
+    quantity: number;
+    materialSource: string;
+    specsJson?: Record<string, unknown> | null;
+  };
+  financials: {
+    sheetChargePoisha: string;
+    cuttingChargePoisha: string;
+    billedTotalPoisha: string;
+    paidPoisha: string;
+    duePoisha: string;
+  };
+  payments: Array<{
+    id: string;
+    paymentDate: string;
+    amountPoisha: string;
+    paymentAccountCode: string;
+    referenceNo?: string | null;
   }>;
 }
 
@@ -89,12 +182,48 @@ const NEXT_STAGE: Partial<Record<MtoStatus, MtoStatus>> = {
 };
 
 export function MtoClient({ businessId }: { businessId: string }) {
+  const [section, setSection] = useState<'JOBS' | 'REMNANTS' | 'CUSTODY'>('JOBS');
   const [jobs, setJobs] = useState<MtoJobRow[]>([]);
+  const [remnants, setRemnants] = useState<SheetRemnantRow[]>([]);
+  const [custodyLots, setCustodyLots] = useState<CustomerMaterialLotRow[]>([]);
   const [viewMode, setViewMode] = useState<'KANBAN' | 'GRID'>('KANBAN');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [variants, setVariants] = useState<VariantOption[]>([]);
   const [employees, setEmployees] = useState<EmployeeOption[]>([]);
   const [submitting, setSubmitting] = useState(false);
+
+  // Sheet Remnant form state
+  const [remnantModalOpen, setRemnantModalOpen] = useState(false);
+  const [remLabel, setRemLabel] = useState('');
+  const [remVariantId, setRemVariantId] = useState('');
+  const [remThickness, setRemThickness] = useState('1.2');
+  const [remWidth, setRemWidth] = useState('24');
+  const [remHeight, setRemHeight] = useState('48');
+  const [remCostBdt, setRemCostBdt] = useState('0');
+  const [remNote, setRemNote] = useState('');
+
+  // Customer Custody Lot form state
+  const [custodyModalOpen, setCustodyModalOpen] = useState(false);
+  const [custName, setCustName] = useState('');
+  const [custPhone, setCustPhone] = useState('');
+  const [custDesc, setCustDesc] = useState('');
+  const [custThickness, setCustThickness] = useState('1.2');
+  const [custSheets, setCustSheets] = useState('1');
+  const [custSqFt, setCustSqFt] = useState('32');
+  const [custNote, setCustNote] = useState('');
+  const [moveLot, setMoveLot] = useState<CustomerMaterialLotRow | null>(null);
+  const [moveType, setMoveType] = useState<'CONSUMED_FOR_JOB' | 'RETURNED_TO_CUSTOMER' | 'WASTAGE'>('CONSUMED_FOR_JOB');
+  const [moveAreaSqFt, setMoveAreaSqFt] = useState('4');
+  const [moveJobId, setMoveJobId] = useState('');
+  const [moveNote, setMoveNote] = useState('');
+
+  // Job Payment & Invoice modals
+  const [payJob, setPayJob] = useState<MtoJobRow | null>(null);
+  const [payAmountBdt, setPayAmountBdt] = useState('');
+  const [payAcctCode, setPayAcctCode] = useState('1000');
+  const [payRef, setPayRef] = useState('');
+  const [payNote, setPayNote] = useState('');
+  const [invoiceData, setInvoiceData] = useState<MtoJobInvoiceData | null>(null);
 
   // Create MTO SlideOver
   const [createOpen, setCreateOpen] = useState(false);
@@ -117,7 +246,7 @@ export function MtoClient({ businessId }: { businessId: string }) {
 
   async function load() {
     try {
-      const [jobRes, prodRes, empRes] = await Promise.all([
+      const [jobRes, prodRes, empRes, remRes, custRes] = await Promise.all([
         apiRequest<MtoJobRow[]>(
           `/businesses/${businessId}/production/mto${
             viewMode === 'GRID' && statusFilter !== 'ALL' ? `?status=${statusFilter}` : ''
@@ -132,9 +261,17 @@ export function MtoClient({ businessId }: { businessId: string }) {
         apiRequest<{ employees: EmployeeOption[] }>(
           `/businesses/${businessId}/workforce/employees`,
         ).catch(() => ({ employees: [] })),
+        apiRequest<SheetRemnantRow[]>(
+          `/businesses/${businessId}/production/remnants`,
+        ).catch(() => []),
+        apiRequest<CustomerMaterialLotRow[]>(
+          `/businesses/${businessId}/production/customer-materials`,
+        ).catch(() => []),
       ]);
 
       setJobs(jobRes);
+      setRemnants(remRes);
+      setCustodyLots(custRes);
       setEmployees(empRes.employees || []);
       const flat: VariantOption[] = [];
       for (const p of prodRes) {
@@ -230,6 +367,149 @@ export function MtoClient({ businessId }: { businessId: string }) {
     }
   }
 
+  async function handleCreateRemnant(e: React.FormEvent) {
+    e.preventDefault();
+    setSubmitting(true);
+    try {
+      await apiRequest(`/businesses/${businessId}/production/remnants`, {
+        method: 'POST',
+        body: {
+          sourceVariantId: remVariantId || undefined,
+          materialLabel: remLabel,
+          thicknessMm: Number(remThickness) || undefined,
+          widthInch: Number(remWidth),
+          heightInch: Number(remHeight),
+          estimatedCostBdt: Number(remCostBdt) || 0,
+          note: remNote || undefined,
+        },
+      });
+      toast.success('Sheet offcut remnant logged in rack');
+      setRemLabel('');
+      setRemNote('');
+      setRemnantModalOpen(false);
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to log remnant');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleUpdateRemnantStatus(
+    remnantId: string,
+    status: 'AVAILABLE' | 'CONSUMED' | 'SOLD_SCRAP',
+  ) {
+    try {
+      await apiRequest(
+        `/businesses/${businessId}/production/remnants/${remnantId}/status`,
+        { method: 'PATCH', body: { status } },
+      );
+      toast.success(`Remnant marked ${status}`);
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Status update failed');
+    }
+  }
+
+  async function handleCreateCustodyLot(e: React.FormEvent) {
+    e.preventDefault();
+    setSubmitting(true);
+    try {
+      await apiRequest(`/businesses/${businessId}/production/customer-materials`, {
+        method: 'POST',
+        body: {
+          customerName: custName,
+          customerPhone: custPhone,
+          materialDescription: custDesc,
+          thicknessMm: Number(custThickness) || undefined,
+          sheetCount: Number(custSheets) || 1,
+          totalAreaSqFt: Number(custSqFt),
+          note: custNote || undefined,
+        },
+      });
+      toast.success('Customer material logged (off-balance-sheet custody)');
+      setCustName('');
+      setCustPhone('');
+      setCustDesc('');
+      setCustNote('');
+      setCustodyModalOpen(false);
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to receive custody lot');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleMoveCustody(e: React.FormEvent) {
+    e.preventDefault();
+    if (!moveLot) return;
+    setSubmitting(true);
+    try {
+      await apiRequest(
+        `/businesses/${businessId}/production/customer-materials/${moveLot.id}/move`,
+        {
+          method: 'POST',
+          body: {
+            type: moveType,
+            areaSqFt: Number(moveAreaSqFt),
+            mtoJobTicketId: moveJobId || undefined,
+            note: moveNote || undefined,
+          },
+        },
+      );
+      toast.success('Customer custody movement logged');
+      setMoveLot(null);
+      setMoveNote('');
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Custody movement failed');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleRecordJobPayment(e: React.FormEvent) {
+    e.preventDefault();
+    if (!payJob) return;
+    setSubmitting(true);
+    try {
+      await apiRequest(
+        `/businesses/${businessId}/production/mto/${payJob.id}/payments`,
+        {
+          method: 'POST',
+          body: {
+            amountBdt: Number(payAmountBdt),
+            paymentAccountCode: payAcctCode,
+            referenceNo: payRef || undefined,
+            note: payNote || undefined,
+          },
+        },
+      );
+      toast.success('Job payment recorded & posted to GL');
+      setPayJob(null);
+      setPayAmountBdt('');
+      setPayRef('');
+      setPayNote('');
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Payment failed');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function openJobInvoice(jobId: string) {
+    try {
+      const inv = await apiRequest<MtoJobInvoiceData>(
+        `/businesses/${businessId}/production/mto/${jobId}/invoice`,
+      );
+      setInvoiceData(inv);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to load job invoice');
+    }
+  }
+
   const renderJobCard = (job: MtoJobRow) => {
     const nextStage = NEXT_STAGE[job.status];
     return (
@@ -288,14 +568,31 @@ export function MtoClient({ businessId }: { businessId: string }) {
             <div className="flex justify-between">
               <span>Qty: {job.quantity}</span>
               <strong className="font-mono text-foreground">
-                {formatBdt(job.totalCostPoisha)}
+                Cost: {formatBdt(job.totalCostPoisha)}
               </strong>
             </div>
+            {job.billedTotalPoisha && BigInt(job.billedTotalPoisha) > 0n && (
+              <div className="mt-1 flex items-center justify-between text-xs">
+                <span>
+                  Billed: <strong className="font-mono text-foreground">{formatBdt(job.billedTotalPoisha)}</strong>
+                </span>
+                <span className="font-mono text-emerald-700 dark:text-emerald-400">
+                  Paid: {formatBdt(job.paidPoisha || '0')}
+                </span>
+              </div>
+            )}
             {job.materialUsages.length > 0 && (
               <p className="mt-1 text-xs text-muted-foreground">
                 Issued:{' '}
                 {job.materialUsages
-                  .map((u) => `${u.variant.sku} ×${u.quantityUsed}`)
+                  .map((u) => {
+                    const qty = fromStoredQty(
+                      u.quantityUsed,
+                      u.variant.quantityScale ?? 1,
+                    );
+                    const unit = u.variant.stockUnit || 'pcs';
+                    return `${u.variant.sku} × ${qty} ${unit}`;
+                  })
                   .join(', ')}
               </p>
             )}
@@ -303,7 +600,7 @@ export function MtoClient({ businessId }: { businessId: string }) {
         </div>
 
         <div className="mt-3 flex flex-wrap items-center justify-between gap-1.5 border-t border-border pt-2.5">
-          <div className="flex gap-1.5">
+          <div className="flex flex-wrap gap-1.5">
             <Button
               type="button"
               variant="outline"
@@ -311,6 +608,32 @@ export function MtoClient({ businessId }: { businessId: string }) {
               onClick={() => setConsumeJob(job)}
             >
               + Sheet
+            </Button>
+            {job.billedTotalPoisha &&
+              BigInt(job.billedTotalPoisha) > BigInt(job.paidPoisha || '0') && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={() => {
+                    const duePoisha =
+                      BigInt(job.billedTotalPoisha || '0') -
+                      BigInt(job.paidPoisha || '0');
+                    setPayJob(job);
+                    setPayAmountBdt((Number(duePoisha) / 100).toFixed(2));
+                  }}
+                >
+                  <Wallet className="h-3.5 w-3.5" /> Collect
+                </Button>
+              )}
+            <Button
+              type="button"
+              variant="outline"
+              size="icon-sm"
+              onClick={() => void openJobInvoice(job.id)}
+              title="Printable Job Invoice"
+            >
+              <FileText className="h-4 w-4" />
             </Button>
             <Button
               type="button"
@@ -345,28 +668,248 @@ export function MtoClient({ businessId }: { businessId: string }) {
           actions={
             <>
               <Tabs
-                value={viewMode}
-                onValueChange={(v) => setViewMode(v as 'KANBAN' | 'GRID')}
+                value={section}
+                onValueChange={(v) =>
+                  setSection(v as 'JOBS' | 'REMNANTS' | 'CUSTODY')
+                }
               >
                 <TabsList>
-                  <TabsTrigger value="KANBAN">
-                    <Columns3 className="h-4 w-4" />
-                    <span>Kanban</span>
+                  <TabsTrigger value="JOBS">
+                    <Wrench className="h-4 w-4" />
+                    <span>Jobs ({jobs.length})</span>
                   </TabsTrigger>
-                  <TabsTrigger value="GRID">
-                    <LayoutGrid className="h-4 w-4" />
-                    <span>Grid</span>
+                  <TabsTrigger value="REMNANTS">
+                    <Scissors className="h-4 w-4" />
+                    <span>Remnants ({remnants.filter((r) => r.status === 'AVAILABLE').length})</span>
+                  </TabsTrigger>
+                  <TabsTrigger value="CUSTODY">
+                    <PackageCheck className="h-4 w-4" />
+                    <span>Customer Stock ({custodyLots.length})</span>
                   </TabsTrigger>
                 </TabsList>
               </Tabs>
-              <Button type="button" variant="brand" onClick={() => setCreateOpen(true)}>
-                <Plus className="h-4 w-4" /> Queue MTO Job
-              </Button>
+              {section === 'JOBS' && (
+                <>
+                  <Tabs
+                    value={viewMode}
+                    onValueChange={(v) => setViewMode(v as 'KANBAN' | 'GRID')}
+                  >
+                    <TabsList>
+                      <TabsTrigger value="KANBAN">
+                        <Columns3 className="h-4 w-4" />
+                        <span>Kanban</span>
+                      </TabsTrigger>
+                      <TabsTrigger value="GRID">
+                        <LayoutGrid className="h-4 w-4" />
+                        <span>Grid</span>
+                      </TabsTrigger>
+                    </TabsList>
+                  </Tabs>
+                  <Button type="button" variant="brand" onClick={() => setCreateOpen(true)}>
+                    <Plus className="h-4 w-4" /> Queue MTO Job
+                  </Button>
+                </>
+              )}
+              {section === 'REMNANTS' && (
+                <Button type="button" variant="brand" onClick={() => setRemnantModalOpen(true)}>
+                  <Plus className="h-4 w-4" /> Log Sheet Remnant
+                </Button>
+              )}
+              {section === 'CUSTODY' && (
+                <Button type="button" variant="brand" onClick={() => setCustodyModalOpen(true)}>
+                  <Plus className="h-4 w-4" /> Receive Customer Sheet
+                </Button>
+              )}
             </>
           }
         />
 
-        {viewMode === 'KANBAN' ? (
+        {section === 'REMNANTS' && (
+          <div className="rounded-xl border border-border bg-card p-5 shadow-xs">
+            <div className="mb-4 flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-foreground">
+                  Usable Metal Sheet Remnants (Offcuts Rack)
+                </h3>
+                <p className="text-sm text-muted-foreground">
+                  Track reusable offcuts (Width × Height inch) so operators cut small jobs from remnants before opening a fresh 4×8 sheet.
+                </p>
+              </div>
+              <Badge variant="info">
+                {remnants.filter((r) => r.status === 'AVAILABLE').length} Available
+              </Badge>
+            </div>
+            {remnants.length === 0 ? (
+              <EmptyState
+                icon={Scissors}
+                title="No sheet remnants logged yet"
+                description="Log leftover usable offcuts after laser cutting so they can be reused or sold as scrap."
+              />
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-border text-xs uppercase text-muted-foreground">
+                    <tr>
+                      <th className="py-2.5 pr-3">Code</th>
+                      <th className="py-2.5 pr-3">Material</th>
+                      <th className="py-2.5 pr-3">Dimensions</th>
+                      <th className="py-2.5 pr-3 text-right">Area (sq.ft)</th>
+                      <th className="py-2.5 pr-3">Status</th>
+                      <th className="py-2.5 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/70">
+                    {remnants.map((r) => (
+                      <tr key={r.id}>
+                        <td className="py-2.5 pr-3 font-mono font-bold text-teal-700 dark:text-teal-400">
+                          {r.remnantCode}
+                        </td>
+                        <td className="py-2.5 pr-3">
+                          <p className="font-semibold text-foreground">{r.materialLabel}</p>
+                          <p className="text-xs text-muted-foreground">
+                            {r.thicknessMm ? `${r.thicknessMm}mm` : '—'}
+                            {r.sourceVariant ? ` · ${r.sourceVariant.sku}` : ''}
+                          </p>
+                        </td>
+                        <td className="py-2.5 pr-3 font-mono">
+                          {r.widthInch}&quot; × {r.heightInch}&quot;
+                        </td>
+                        <td className="py-2.5 pr-3 text-right font-mono font-bold">
+                          {r.areaSqFt.toFixed(2)}
+                        </td>
+                        <td className="py-2.5 pr-3">
+                          <Badge
+                            variant={
+                              r.status === 'AVAILABLE'
+                                ? 'success'
+                                : r.status === 'CONSUMED'
+                                  ? 'secondary'
+                                  : 'warning'
+                            }
+                          >
+                            {r.status}
+                          </Badge>
+                        </td>
+                        <td className="py-2.5 text-right">
+                          {r.status === 'AVAILABLE' && (
+                            <div className="flex justify-end gap-1.5">
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="outline"
+                                onClick={() => void handleUpdateRemnantStatus(r.id, 'CONSUMED')}
+                              >
+                                Mark Used
+                              </Button>
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="outline"
+                                onClick={() => void handleUpdateRemnantStatus(r.id, 'SOLD_SCRAP')}
+                              >
+                                Sold Scrap
+                              </Button>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {section === 'CUSTODY' && (
+          <div className="rounded-xl border border-border bg-card p-5 shadow-xs">
+            <div className="mb-4 flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-foreground">
+                  Customer-Owned Material Custody (Off-Balance-Sheet)
+                </h3>
+                <p className="text-sm text-muted-foreground">
+                  Track metal sheets brought by job-work clients without inflating your own inventory balance sheet (1200).
+                </p>
+              </div>
+              <Badge variant="info">{custodyLots.length} Custody Lots</Badge>
+            </div>
+            {custodyLots.length === 0 ? (
+              <EmptyState
+                icon={PackageCheck}
+                title="No customer material lots in custody"
+                description="When a customer brings their own MS/SS sheet for laser cutting, log it here for full auditability."
+              />
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-border text-xs uppercase text-muted-foreground">
+                    <tr>
+                      <th className="py-2.5 pr-3">Lot Code</th>
+                      <th className="py-2.5 pr-3">Customer</th>
+                      <th className="py-2.5 pr-3">Material</th>
+                      <th className="py-2.5 pr-3 text-right">Remaining / Total</th>
+                      <th className="py-2.5 pr-3">Status</th>
+                      <th className="py-2.5 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/70">
+                    {custodyLots.map((lot) => (
+                      <tr key={lot.id}>
+                        <td className="py-2.5 pr-3 font-mono font-bold text-teal-700 dark:text-teal-400">
+                          {lot.lotCode}
+                        </td>
+                        <td className="py-2.5 pr-3">
+                          <p className="font-semibold text-foreground">{lot.customerName}</p>
+                          <p className="font-mono text-xs text-muted-foreground">{lot.customerPhone}</p>
+                        </td>
+                        <td className="py-2.5 pr-3">
+                          <p className="text-foreground">{lot.materialDescription}</p>
+                          <p className="text-xs text-muted-foreground">
+                            {lot.sheetCount} sheet(s){lot.thicknessMm ? ` · ${lot.thicknessMm}mm` : ''}
+                          </p>
+                        </td>
+                        <td className="py-2.5 pr-3 text-right font-mono font-bold">
+                          {lot.remainingAreaSqFt.toFixed(2)} / {lot.totalAreaSqFt.toFixed(2)} sq.ft
+                        </td>
+                        <td className="py-2.5 pr-3">
+                          <Badge
+                            variant={
+                              lot.status === 'IN_CUSTODY'
+                                ? 'info'
+                                : lot.status === 'PARTIAL_USED'
+                                  ? 'warning'
+                                  : 'secondary'
+                            }
+                          >
+                            {lot.status}
+                          </Badge>
+                        </td>
+                        <td className="py-2.5 text-right">
+                          {lot.remainingAreaSqFt > 0 && (
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              onClick={() => {
+                                setMoveLot(lot);
+                                setMoveAreaSqFt(String(Math.min(4, lot.remainingAreaSqFt)));
+                              }}
+                            >
+                              Issue / Return
+                            </Button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {section === 'JOBS' && (viewMode === 'KANBAN' ? (
           <div className="grid gap-4 overflow-x-auto pb-2 lg:grid-cols-5">
             {KANBAN_STAGES.map((stage) => {
               const colJobs = jobs.filter((j) => j.status === stage);
@@ -423,7 +966,7 @@ export function MtoClient({ businessId }: { businessId: string }) {
               </div>
             )}
           </div>
-        )}
+        ))}
       </div>
 
       {/* Create MTO SlideOver */}
@@ -535,10 +1078,11 @@ export function MtoClient({ businessId }: { businessId: string }) {
             />
           </div>
           <div>
-            <Label className="mb-1.5 block">Quantity</Label>
+            <Label className="mb-1.5 block">Quantity (supports decimal sq.ft / kg)</Label>
             <Input
               type="number"
-              min={1}
+              step="0.01"
+              min={0.01}
               value={consumeQty}
               onChange={(e) => setConsumeQty(Number(e.target.value))}
               className="font-mono"
@@ -599,6 +1143,266 @@ export function MtoClient({ businessId }: { businessId: string }) {
             <div className="flex justify-end pt-2 no-print">
               <Button type="button" onClick={() => window.print()}>
                 <Printer className="h-4 w-4" /> Print Job Card
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Log Sheet Remnant Modal */}
+      <Modal
+        open={remnantModalOpen}
+        onClose={() => setRemnantModalOpen(false)}
+        title="Log Usable Sheet Offcut Remnant"
+        subtitle="Record leftover sheet dimensions in inches — area in sq.ft calculates automatically."
+        size="sm"
+      >
+        <form onSubmit={handleCreateRemnant} className="space-y-3 text-sm">
+          <div>
+            <Label className="mb-1 block">Material Description *</Label>
+            <Input
+              required
+              placeholder="e.g. 1.2mm MS Sheet Leftover"
+              value={remLabel}
+              onChange={(e) => setRemLabel(e.target.value)}
+            />
+          </div>
+          <div>
+            <Label className="mb-1 block">Source Sheet Variant (optional)</Label>
+            <AppSelect
+              value={remVariantId}
+              onValueChange={setRemVariantId}
+              options={[
+                { value: '', label: 'None / Generic Offcut' },
+                ...variants.map((v) => ({ value: v.id, label: `${v.sku} — ${v.productName}` })),
+              ]}
+            />
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            <div>
+              <Label className="mb-1 block">Width (in) *</Label>
+              <Input type="number" step="0.1" min={1} required value={remWidth} onChange={(e) => setRemWidth(e.target.value)} className="font-mono" />
+            </div>
+            <div>
+              <Label className="mb-1 block">Height (in) *</Label>
+              <Input type="number" step="0.1" min={1} required value={remHeight} onChange={(e) => setRemHeight(e.target.value)} className="font-mono" />
+            </div>
+            <div>
+              <Label className="mb-1 block">Thickness (mm)</Label>
+              <Input type="number" step="0.1" value={remThickness} onChange={(e) => setRemThickness(e.target.value)} className="font-mono" />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <Label className="mb-1 block">Est. Value (৳)</Label>
+              <Input type="number" min={0} value={remCostBdt} onChange={(e) => setRemCostBdt(e.target.value)} className="font-mono" />
+            </div>
+            <div>
+              <Label className="mb-1 block">Rack / Note</Label>
+              <Input value={remNote} onChange={(e) => setRemNote(e.target.value)} placeholder="Rack B-2" />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setRemnantModalOpen(false)}>Cancel</Button>
+            <Button type="submit" variant="brand" disabled={submitting}>Save Remnant</Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Receive Customer Material Custody Modal */}
+      <Modal
+        open={custodyModalOpen}
+        onClose={() => setCustodyModalOpen(false)}
+        title="Receive Customer-Owned Sheet (Custody)"
+        subtitle="Off-balance-sheet custody lot — tracked by sq.ft without touching Inventory GL 1200."
+        size="sm"
+      >
+        <form onSubmit={handleCreateCustodyLot} className="space-y-3 text-sm">
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <Label className="mb-1 block">Customer Name *</Label>
+              <Input required value={custName} onChange={(e) => setCustName(e.target.value)} placeholder="Rahim Steel" />
+            </div>
+            <div>
+              <Label className="mb-1 block">Phone *</Label>
+              <Input required value={custPhone} onChange={(e) => setCustPhone(e.target.value)} placeholder="01712345678" />
+            </div>
+          </div>
+          <div>
+            <Label className="mb-1 block">Material Description *</Label>
+            <Input required value={custDesc} onChange={(e) => setCustDesc(e.target.value)} placeholder="Customer 1.5mm SS Sheet 4x8" />
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            <div>
+              <Label className="mb-1 block">Sheets</Label>
+              <Input type="number" min={1} value={custSheets} onChange={(e) => setCustSheets(e.target.value)} className="font-mono" />
+            </div>
+            <div>
+              <Label className="mb-1 block">Total sq.ft *</Label>
+              <Input type="number" step="0.01" min={0.1} required value={custSqFt} onChange={(e) => setCustSqFt(e.target.value)} className="font-mono" />
+            </div>
+            <div>
+              <Label className="mb-1 block">Thick (mm)</Label>
+              <Input type="number" step="0.1" value={custThickness} onChange={(e) => setCustThickness(e.target.value)} className="font-mono" />
+            </div>
+          </div>
+          <Input value={custNote} onChange={(e) => setCustNote(e.target.value)} placeholder="Optional storage note" />
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setCustodyModalOpen(false)}>Cancel</Button>
+            <Button type="submit" variant="brand" disabled={submitting}>Log Custody Receipt</Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Move Customer Custody Lot Modal */}
+      <Modal
+        open={Boolean(moveLot)}
+        onClose={() => setMoveLot(null)}
+        title={moveLot ? `Custody Movement — ${moveLot.lotCode}` : ''}
+        subtitle={moveLot ? `Remaining: ${moveLot.remainingAreaSqFt.toFixed(2)} sq.ft (${moveLot.customerName})` : ''}
+        size="sm"
+      >
+        <form onSubmit={handleMoveCustody} className="space-y-3 text-sm">
+          <div>
+            <Label className="mb-1 block">Movement Type</Label>
+            <AppSelect
+              value={moveType}
+              onValueChange={(v) => setMoveType(v as 'CONSUMED_FOR_JOB' | 'RETURNED_TO_CUSTOMER' | 'WASTAGE')}
+              options={[
+                { value: 'CONSUMED_FOR_JOB', label: 'Consumed for Cutting Job' },
+                { value: 'RETURNED_TO_CUSTOMER', label: 'Returned Remaining to Customer' },
+                { value: 'WASTAGE', label: 'Kerf / Cutting Wastage' },
+              ]}
+            />
+          </div>
+          <div>
+            <Label className="mb-1 block">Area (sq.ft) *</Label>
+            <Input type="number" step="0.01" min={0.01} required value={moveAreaSqFt} onChange={(e) => setMoveAreaSqFt(e.target.value)} className="font-mono" />
+          </div>
+          <div>
+            <Label className="mb-1 block">Link MTO Job (optional)</Label>
+            <AppSelect
+              value={moveJobId}
+              onValueChange={setMoveJobId}
+              options={[
+                { value: '', label: 'None' },
+                ...jobs.map((j) => ({ value: j.id, label: `${j.jobNumber} — ${j.title}` })),
+              ]}
+            />
+          </div>
+          <Input value={moveNote} onChange={(e) => setMoveNote(e.target.value)} placeholder="Note..." />
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setMoveLot(null)}>Cancel</Button>
+            <Button type="submit" variant="brand" disabled={submitting}>Record Movement</Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Collect Job Due Payment Modal */}
+      <Modal
+        open={Boolean(payJob)}
+        onClose={() => setPayJob(null)}
+        title={payJob ? `Collect Payment — ${payJob.jobNumber}` : ''}
+        subtitle="Posts Dr Cash/Bank/MFS and Cr 2200 (Pre-Delivery Advance) or Cr 1110 (Delivered Receivable)."
+        size="sm"
+      >
+        <form onSubmit={handleRecordJobPayment} className="space-y-3 text-sm">
+          <div>
+            <Label className="mb-1 block">Amount Collected (৳) *</Label>
+            <Input
+              type="number"
+              step="0.01"
+              min={0.01}
+              required
+              value={payAmountBdt}
+              onChange={(e) => setPayAmountBdt(e.target.value)}
+              className="font-mono"
+            />
+          </div>
+          <div>
+            <Label className="mb-1 block">Deposit Account</Label>
+            <AppSelect
+              value={payAcctCode}
+              onValueChange={setPayAcctCode}
+              options={[
+                { value: '1000', label: '1000 — Cash in Hand' },
+                { value: '1010', label: '1010 — Bank Account' },
+                { value: '1020', label: '1020 — MFS (bKash / Nagad)' },
+              ]}
+            />
+          </div>
+          <Input value={payRef} onChange={(e) => setPayRef(e.target.value)} placeholder="Reference / TrxID (optional)" />
+          <Input value={payNote} onChange={(e) => setPayNote(e.target.value)} placeholder="Payment note (optional)" />
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setPayJob(null)}>Cancel</Button>
+            <Button type="submit" variant="brand" disabled={submitting}>Record Payment</Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Printable Job Invoice Modal */}
+      {invoiceData && (
+        <Modal
+          open={Boolean(invoiceData)}
+          onClose={() => setInvoiceData(null)}
+          title={`Fabrication Job Invoice — ${invoiceData.invoiceNumber}`}
+          size="md"
+        >
+          <div className="space-y-4 rounded-xl border-2 border-slate-900 bg-white p-5 text-sm text-slate-900">
+            <div className="flex items-start justify-between border-b-2 border-slate-900 pb-3">
+              <div>
+                <p className="text-lg font-extrabold">{invoiceData.business.name}</p>
+                {invoiceData.business.address && (
+                  <p className="text-xs text-slate-600">{invoiceData.business.address}</p>
+                )}
+                {invoiceData.business.phone && (
+                  <p className="font-mono text-xs text-slate-700">{invoiceData.business.phone}</p>
+                )}
+              </div>
+              <div className="text-right font-mono">
+                <p className="text-base font-extrabold">{invoiceData.invoiceNumber}</p>
+                <p className="text-xs text-slate-600">
+                  {new Date(invoiceData.issuedAt).toLocaleDateString()}
+                </p>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <p className="text-xs uppercase text-slate-500">Customer</p>
+                <p className="font-bold">{invoiceData.customer.name}</p>
+                <p className="font-mono text-xs">{invoiceData.customer.phone}</p>
+              </div>
+              <div className="text-right">
+                <p className="text-xs uppercase text-slate-500">Job Ticket</p>
+                <p className="font-mono font-bold">{invoiceData.job.jobNumber}</p>
+                <p className="text-xs">{invoiceData.job.title} (Qty {invoiceData.job.quantity})</p>
+              </div>
+            </div>
+            <div className="divide-y divide-slate-200 rounded-lg border border-slate-300 p-3 font-mono">
+              <div className="flex justify-between py-1.5">
+                <span>Metal Sheet Material Charge</span>
+                <span>{formatBdt(invoiceData.financials.sheetChargePoisha)}</span>
+              </div>
+              <div className="flex justify-between py-1.5">
+                <span>Laser Cutting &amp; Fabrication Service</span>
+                <span>{formatBdt(invoiceData.financials.cuttingChargePoisha)}</span>
+              </div>
+              <div className="flex justify-between py-1.5 font-extrabold">
+                <span>Total Billed</span>
+                <span>{formatBdt(invoiceData.financials.billedTotalPoisha)}</span>
+              </div>
+              <div className="flex justify-between py-1.5 text-emerald-700">
+                <span>Total Paid</span>
+                <span>{formatBdt(invoiceData.financials.paidPoisha)}</span>
+              </div>
+              <div className="flex justify-between py-1.5 text-base font-extrabold text-rose-700">
+                <span>Balance Due</span>
+                <span>{formatBdt(invoiceData.financials.duePoisha)}</span>
+              </div>
+            </div>
+            <div className="flex justify-end pt-2 no-print">
+              <Button type="button" onClick={() => window.print()}>
+                <Printer className="h-4 w-4" /> Print Job Invoice
               </Button>
             </div>
           </div>

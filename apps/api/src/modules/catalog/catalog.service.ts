@@ -4,8 +4,18 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma, ProductSourcingMode, StockMovementType } from '@biznex/database';
-import { bdtToPoisha, getDefaultQuantityScale } from '@biznex/shared';
+import {
+  ItemType,
+  Prisma,
+  ProductSourcingMode,
+  StockMovementType,
+} from '@biznex/database';
+import {
+  bdtToPoisha,
+  fromStoredQty,
+  getDefaultQuantityScale,
+  resolveItemClassification,
+} from '@biznex/shared';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
 import { WebhookDispatcherService } from '../../common/webhooks/webhook-dispatcher.service';
@@ -114,12 +124,23 @@ export class CatalogService {
     organizationId: string,
     businessId: string,
     query?: string,
+    channel?: string,
   ) {
+    const channelUpper = (channel || '').trim().toUpperCase();
+    const productFilter: Prisma.ProductWhereInput = {
+      isActive: true,
+      ...(channelUpper === 'POS' ? { isSellableInPos: true } : {}),
+      ...(channelUpper === 'ONLINE' ? { isSellableOnline: true } : {}),
+      ...(channelUpper === 'BOM' ? { isConsumableInBom: true } : {}),
+      ...(channelUpper === 'PURCHASE' ? { isPurchasable: true } : {}),
+    };
+
     const variants = await this.prisma.client.productVariant.findMany({
       where: {
         organizationId,
         businessId,
         isActive: true,
+        product: productFilter,
         ...(query
           ? {
               OR: [
@@ -138,6 +159,10 @@ export class CatalogService {
             name: true,
             category: true,
             sourcingMode: true,
+            itemType: true,
+            inventoryAccountCode: true,
+            isSellableInPos: true,
+            isSellableOnline: true,
             isBundle: true,
             trackExpiry: true,
             deliveryRates: true,
@@ -154,11 +179,14 @@ export class CatalogService {
     return variants.map((v) => {
       const onHand = v.stockLevels.reduce((s, l) => s + l.quantityOnHand, 0);
       const allocated = v.stockLevels.reduce((s, l) => s + l.quantityAllocated, 0);
+      const available = Math.max(0, onHand - allocated);
       return {
         ...v,
         quantityOnHand: onHand,
         quantityAllocated: allocated,
-        quantityAvailable: Math.max(0, onHand - allocated),
+        quantityAvailable: available,
+        displayQuantityOnHand: fromStoredQty(onHand, v.quantityScale),
+        displayQuantityAvailable: fromStoredQty(available, v.quantityScale),
       };
     });
   }
@@ -187,6 +215,19 @@ export class CatalogService {
       slug = `${slug}-${Date.now().toString().slice(-4)}`;
     }
 
+    const classification = resolveItemClassification({
+      itemType: dto.itemType,
+      sourcingMode: dto.sourcingMode,
+      category: dto.category,
+      inventoryAccountCode: dto.inventoryAccountCode,
+      trackInventory: dto.trackInventory,
+      isSellableInPos: dto.isSellableInPos,
+      isSellableOnline: dto.isSellableOnline,
+      isPurchasable: dto.isPurchasable,
+      isConsumableInBom: dto.isConsumableInBom,
+      allowNegativeStock: dto.allowNegativeStock,
+    });
+
     const created = await this.prisma.client.$transaction(async (tx) => {
       const product = await tx.product.create({
         data: {
@@ -201,6 +242,14 @@ export class CatalogService {
           sourcingMode:
             (dto.sourcingMode as ProductSourcingMode) ||
             ProductSourcingMode.PURCHASED,
+          itemType: classification.itemType as ItemType,
+          inventoryAccountCode: classification.inventoryAccountCode,
+          trackInventory: classification.trackInventory,
+          isSellableInPos: classification.isSellableInPos,
+          isSellableOnline: classification.isSellableOnline,
+          isPurchasable: classification.isPurchasable,
+          isConsumableInBom: classification.isConsumableInBom,
+          allowNegativeStock: classification.allowNegativeStock,
           isBundle: Boolean(dto.isBundle),
           trackExpiry: Boolean(dto.trackExpiry),
           lowStockAlertAt: dto.lowStockAlertAt ?? 10,
@@ -455,6 +504,16 @@ export class CatalogService {
         ...(dto.sourcingMode !== undefined
           ? { sourcingMode: dto.sourcingMode as ProductSourcingMode }
           : {}),
+        ...(dto.itemType !== undefined ? { itemType: dto.itemType as ItemType } : {}),
+        ...(dto.inventoryAccountCode !== undefined
+          ? { inventoryAccountCode: dto.inventoryAccountCode.trim() || '1220' }
+          : {}),
+        ...(dto.trackInventory !== undefined ? { trackInventory: dto.trackInventory } : {}),
+        ...(dto.isSellableInPos !== undefined ? { isSellableInPos: dto.isSellableInPos } : {}),
+        ...(dto.isSellableOnline !== undefined ? { isSellableOnline: dto.isSellableOnline } : {}),
+        ...(dto.isPurchasable !== undefined ? { isPurchasable: dto.isPurchasable } : {}),
+        ...(dto.isConsumableInBom !== undefined ? { isConsumableInBom: dto.isConsumableInBom } : {}),
+        ...(dto.allowNegativeStock !== undefined ? { allowNegativeStock: dto.allowNegativeStock } : {}),
         ...(dto.trackExpiry !== undefined ? { trackExpiry: dto.trackExpiry } : {}),
         ...(dto.lowStockAlertAt !== undefined
           ? { lowStockAlertAt: dto.lowStockAlertAt }
@@ -630,6 +689,13 @@ export class CatalogService {
           if (slugTaken) {
             slug = `${slug}-${Date.now().toString().slice(-4)}`;
           }
+          const importedSourcingMode =
+            (first.sourcingMode as ProductSourcingMode) ||
+            ProductSourcingMode.PURCHASED;
+          const importedClassification = resolveItemClassification({
+            sourcingMode: importedSourcingMode,
+            category: first.category ?? null,
+          });
           product = await tx.product.create({
             data: {
               organizationId: user.organizationId,
@@ -637,7 +703,15 @@ export class CatalogService {
               name: productName,
               slug,
               category: first.category ?? null,
-              sourcingMode: (first.sourcingMode as ProductSourcingMode) || ProductSourcingMode.PURCHASED,
+              sourcingMode: importedSourcingMode,
+              itemType: importedClassification.itemType as ItemType,
+              inventoryAccountCode: importedClassification.inventoryAccountCode,
+              trackInventory: importedClassification.trackInventory,
+              isSellableInPos: importedClassification.isSellableInPos,
+              isSellableOnline: importedClassification.isSellableOnline,
+              isPurchasable: importedClassification.isPurchasable,
+              isConsumableInBom: importedClassification.isConsumableInBom,
+              allowNegativeStock: importedClassification.allowNegativeStock,
               imageUrl: first.imageUrl ?? null,
             },
           });

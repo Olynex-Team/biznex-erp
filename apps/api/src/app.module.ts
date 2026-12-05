@@ -5,6 +5,7 @@ import { PrismaModule } from './common/prisma/prisma.module';
 import { LoggingModule } from './common/logging/logging.module';
 import { CryptoModule } from './common/crypto/crypto.module';
 import { AuditModule } from './common/audit/audit.module';
+import { QueuesModule } from './common/queues/queues.module';
 import { WebhooksModule } from './common/webhooks/webhooks.module';
 import { HealthModule } from './modules/health/health.module';
 import { AuthModule } from './modules/auth/auth.module';
@@ -29,6 +30,9 @@ import { WorkforceModule } from './modules/workforce/workforce.module';
 import { AssetsModule } from './modules/assets/assets.module';
 import { B2bModule } from './modules/b2b/b2b.module';
 import { ReportsModule } from './modules/reports/reports.module';
+import { UploadsModule } from './modules/uploads/uploads.module';
+import { AutomationModule } from './modules/automation/automation.module';
+import { TaxModule } from './modules/tax/tax.module';
 import { SaasModule } from './modules/saas/saas.module';
 import { MobileModule } from './modules/mobile/mobile.module';
 
@@ -47,6 +51,7 @@ import { MobileModule } from './modules/mobile/mobile.module';
     PrismaModule,
     CryptoModule,
     AuditModule,
+    QueuesModule,
     WebhooksModule,
     HealthModule,
     AuthModule,
@@ -71,6 +76,9 @@ import { MobileModule } from './modules/mobile/mobile.module';
     AssetsModule,
     B2bModule,
     ReportsModule,
+    UploadsModule,
+    AutomationModule,
+    TaxModule,
     SaasModule,
     MobileModule,
   ],

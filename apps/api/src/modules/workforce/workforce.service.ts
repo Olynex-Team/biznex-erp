@@ -11,7 +11,11 @@ import {
   OrderStatus,
   PayrollRunStatus,
 } from '@biznex/database';
-import { applyBasisPoints, bdtToPoisha } from '@biznex/shared';
+import {
+  applyBasisPoints,
+  BalancedJournalLineInput,
+  bdtToPoisha,
+} from '@biznex/shared';
 import { randomBytes } from 'node:crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
@@ -262,7 +266,7 @@ export class WorkforceService {
   }
 
   // ==========================================================================
-  // SALARY ADVANCES (AUTO DOUBLE-ENTRY: Dr 2100 / Cr Cash/Bank/MFS)
+  // SALARY ADVANCES (AUTO DOUBLE-ENTRY: Dr 1130 Employee Advances Receivable / Cr Cash/Bank/MFS)
   // ==========================================================================
 
   async listAdvances(organizationId: string, businessId: string) {
@@ -297,45 +301,47 @@ export class WorkforceService {
     const payCode = dto.paymentAccountCode || '1000';
     const advanceDate = dto.advanceDate ? new Date(dto.advanceDate) : new Date();
 
-    const journal = await this.ledger.postBalancedEntry({
-      organizationId: user.organizationId,
-      businessId,
-      actorUserId: user.id,
-      sourceType: JournalSourceType.SALARY_ADVANCE,
-      sourceId: emp.id,
-      entryDate: advanceDate,
-      description: `Salary Advance to ${emp.fullName} (${emp.employeeCode})`,
-      lines: [
-        {
-          accountCode: '2100',
-          debitPoisha: amountPoisha,
-          creditPoisha: 0n,
-          description: `Salary advance prepaid (${emp.fullName})`,
-        },
-        {
-          accountCode: payCode,
-          debitPoisha: 0n,
-          creditPoisha: amountPoisha,
-          description: `Advance disbursed via ${payCode}`,
-        },
-      ],
-    });
-
-    return this.prisma.client.salaryAdvance.create({
-      data: {
+    return this.prisma.client.$transaction(async (tx) => {
+      const journal = await this.ledger.postBalancedEntryInTx(tx, {
         organizationId: user.organizationId,
         businessId,
-        employeeId: emp.id,
-        advanceDate,
-        amountPoisha,
-        paymentAccountCode: payCode,
-        journalEntryId: journal.id,
-        createdById: user.id,
-        note: dto.note?.trim() || null,
-      },
-      include: {
-        employee: { select: { employeeCode: true, fullName: true } },
-      },
+        actorUserId: user.id,
+        sourceType: JournalSourceType.SALARY_ADVANCE,
+        sourceId: emp.id,
+        entryDate: advanceDate,
+        description: `Salary Advance to ${emp.fullName} (${emp.employeeCode})`,
+        lines: [
+          {
+            accountCode: '1130',
+            debitPoisha: amountPoisha,
+            creditPoisha: 0n,
+            description: `Employee salary advance receivable (${emp.fullName})`,
+          },
+          {
+            accountCode: payCode,
+            debitPoisha: 0n,
+            creditPoisha: amountPoisha,
+            description: `Advance disbursed via ${payCode}`,
+          },
+        ],
+      });
+
+      return tx.salaryAdvance.create({
+        data: {
+          organizationId: user.organizationId,
+          businessId,
+          employeeId: emp.id,
+          advanceDate,
+          amountPoisha,
+          paymentAccountCode: payCode,
+          journalEntryId: journal.id,
+          createdById: user.id,
+          note: dto.note?.trim() || null,
+        },
+        include: {
+          employee: { select: { employeeCode: true, fullName: true } },
+        },
+      });
     });
   }
 
@@ -724,8 +730,9 @@ export class WorkforceService {
   }
 
   /**
-   * Approves a DRAFT PayrollRun:
-   * Accrues Gross Salary Expense (Dr 6200 / Cr 2100 Salary Payable) and marks open advances as recovered.
+   * Approves a DRAFT PayrollRun atomically:
+   * Accrues Gross Salary Expense (Dr 6200 / Cr 1130 Advances Recovered + Cr 2100 Net Payable)
+   * and recovers open SalaryAdvance entries FIFO without forgiving excess unrecovered advances.
    */
   async approvePayrollRun(
     user: AuthenticatedUser,
@@ -745,50 +752,101 @@ export class WorkforceService {
       throw new BadRequestException(`Payroll run is already ${run.status}.`);
     }
 
-    let accrualJournalEntryId: string | null = null;
-    if (run.totalGrossPoisha > 0n) {
-      const journal = await this.ledger.postBalancedEntry({
-        organizationId: user.organizationId,
-        businessId,
-        actorUserId: user.id,
-        sourceType: JournalSourceType.PAYROLL,
-        sourceId: run.id,
-        description: `Payroll Accrual (${run.periodMonth}) — ${run.items.length} staff`,
-        lines: [
+    return this.prisma.client.$transaction(async (tx) => {
+      let accrualJournalEntryId: string | null = null;
+      if (run.totalGrossPoisha > 0n) {
+        const lines: BalancedJournalLineInput[] = [
           {
             accountCode: '6200',
             debitPoisha: run.totalGrossPoisha,
             creditPoisha: 0n,
             description: `Gross Salaries, Wages & Commissions (${run.periodMonth})`,
           },
-          {
+        ];
+        if (run.totalAdvancesDeductedPoisha > 0n) {
+          lines.push({
+            accountCode: '1130',
+            debitPoisha: 0n,
+            creditPoisha: run.totalAdvancesDeductedPoisha,
+            description: `Employee salary advances recovered (${run.periodMonth})`,
+          });
+        }
+        if (run.totalNetPayablePoisha > 0n) {
+          lines.push({
             accountCode: '2100',
             debitPoisha: 0n,
-            creditPoisha: run.totalGrossPoisha,
-            description: `Salary Payable accrued (${run.periodMonth})`,
-          },
-        ],
-      });
-      accrualJournalEntryId = journal.id;
-    }
+            creditPoisha: run.totalNetPayablePoisha,
+            description: `Net Salary Payable accrued (${run.periodMonth})`,
+          });
+        }
 
-    const deductedEmpIds = run.items
-      .filter((i) => i.advanceDeductionPoisha > 0n)
-      .map((i) => i.employeeId);
+        const journal = await this.ledger.postBalancedEntryInTx(tx, {
+          organizationId: user.organizationId,
+          businessId,
+          actorUserId: user.id,
+          sourceType: JournalSourceType.PAYROLL,
+          sourceId: run.id,
+          description: `Payroll Accrual (${run.periodMonth}) — ${run.items.length} staff`,
+          lines,
+        });
+        accrualJournalEntryId = journal.id;
+      }
 
-    return this.prisma.client.$transaction(async (tx) => {
-      if (deductedEmpIds.length > 0) {
-        await tx.salaryAdvance.updateMany({
+      // FIFO recovery of employee salary advances up to exact advanceDeductionPoisha
+      for (const item of run.items) {
+        if (item.advanceDeductionPoisha <= 0n) continue;
+
+        const openAdvances = await tx.salaryAdvance.findMany({
           where: {
+            organizationId: user.organizationId,
             businessId,
-            employeeId: { in: deductedEmpIds },
+            employeeId: item.employeeId,
             isRecovered: false,
           },
-          data: {
-            isRecovered: true,
-            recoveredInPayrollId: run.id,
-          },
+          orderBy: [{ advanceDate: 'asc' }, { createdAt: 'asc' }],
         });
+
+        let remainingToRecover = item.advanceDeductionPoisha;
+        for (const adv of openAdvances) {
+          if (remainingToRecover <= 0n) break;
+
+          if (adv.amountPoisha <= remainingToRecover) {
+            await tx.salaryAdvance.update({
+              where: { id: adv.id },
+              data: {
+                isRecovered: true,
+                recoveredInPayrollId: run.id,
+              },
+            });
+            remainingToRecover -= adv.amountPoisha;
+          } else {
+            // Partial recovery: keep unrecovered balance open for next payroll & record recovered slice
+            const unrecoveredBalance = adv.amountPoisha - remainingToRecover;
+            await tx.salaryAdvance.update({
+              where: { id: adv.id },
+              data: {
+                amountPoisha: unrecoveredBalance,
+                note: `${adv.note ? `${adv.note} · ` : ''}Partial carry-forward after ${run.periodMonth} payroll`,
+              },
+            });
+            await tx.salaryAdvance.create({
+              data: {
+                organizationId: user.organizationId,
+                businessId,
+                employeeId: adv.employeeId,
+                advanceDate: adv.advanceDate,
+                amountPoisha: remainingToRecover,
+                paymentAccountCode: adv.paymentAccountCode,
+                isRecovered: true,
+                recoveredInPayrollId: run.id,
+                journalEntryId: adv.journalEntryId,
+                createdById: adv.createdById,
+                note: `Recovered portion in ${run.periodMonth} payroll (from advance ${adv.id.slice(0, 8)})`,
+              },
+            });
+            remainingToRecover = 0n;
+          }
+        }
       }
 
       return tx.payrollRun.update({
@@ -802,7 +860,7 @@ export class WorkforceService {
   }
 
   /**
-   * Pays an APPROVED PayrollRun:
+   * Pays an APPROVED PayrollRun atomically:
    * Disburses Net Payable after advance deductions (Dr 2100 Salary Payable / Cr Cash/Bank/MFS).
    */
   async payPayrollRun(
@@ -826,42 +884,45 @@ export class WorkforceService {
     }
 
     const payCode = dto.paymentAccountCode || '1010';
-    let paymentJournalEntryId: string | null = null;
 
-    if (run.totalNetPayablePoisha > 0n) {
-      const journal = await this.ledger.postBalancedEntry({
-        organizationId: user.organizationId,
-        businessId,
-        actorUserId: user.id,
-        sourceType: JournalSourceType.PAYROLL,
-        sourceId: run.id,
-        description: `Payroll Disbursement (${run.periodMonth})`,
-        lines: [
-          {
-            accountCode: '2100',
-            debitPoisha: run.totalNetPayablePoisha,
-            creditPoisha: 0n,
-            description: `Net salary paid (${run.periodMonth})`,
-          },
-          {
-            accountCode: payCode,
-            debitPoisha: 0n,
-            creditPoisha: run.totalNetPayablePoisha,
-            description: `Disbursed via account ${payCode}`,
-          },
-        ],
+    return this.prisma.client.$transaction(async (tx) => {
+      let paymentJournalEntryId: string | null = null;
+
+      if (run.totalNetPayablePoisha > 0n) {
+        const journal = await this.ledger.postBalancedEntryInTx(tx, {
+          organizationId: user.organizationId,
+          businessId,
+          actorUserId: user.id,
+          sourceType: JournalSourceType.PAYROLL,
+          sourceId: run.id,
+          description: `Payroll Disbursement (${run.periodMonth})`,
+          lines: [
+            {
+              accountCode: '2100',
+              debitPoisha: run.totalNetPayablePoisha,
+              creditPoisha: 0n,
+              description: `Net salary paid (${run.periodMonth})`,
+            },
+            {
+              accountCode: payCode,
+              debitPoisha: 0n,
+              creditPoisha: run.totalNetPayablePoisha,
+              description: `Disbursed via account ${payCode}`,
+            },
+          ],
+        });
+        paymentJournalEntryId = journal.id;
+      }
+
+      return tx.payrollRun.update({
+        where: { id: run.id },
+        data: {
+          status: PayrollRunStatus.PAID,
+          paymentAccountCode: payCode,
+          paymentJournalEntryId,
+          paidAt: new Date(),
+        },
       });
-      paymentJournalEntryId = journal.id;
-    }
-
-    return this.prisma.client.payrollRun.update({
-      where: { id: run.id },
-      data: {
-        status: PayrollRunStatus.PAID,
-        paymentAccountCode: payCode,
-        paymentJournalEntryId,
-        paidAt: new Date(),
-      },
     });
   }
 }

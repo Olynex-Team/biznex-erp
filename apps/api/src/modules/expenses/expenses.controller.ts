@@ -17,7 +17,7 @@ import {
 import { PermissionsGuard } from '../../common/auth/permissions.guard';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { ExpensesService } from './expenses.service';
-import { CreateExpenseDto } from './expenses.dto';
+import { CreateExpenseDto, RejectApprovalDto, VoidExpenseDto } from './expenses.dto';
 
 @ApiTags('Expenses & Business Overview')
 @ApiBearerAuth()
@@ -38,7 +38,10 @@ export class ExpensesController {
 
   @Post('expenses')
   @RequirePermissions('expenses:write')
-  @ApiOperation({ summary: 'Record per-business expense (auto-posts double-entry ledger)' })
+  @ApiOperation({
+    summary:
+      'Record per-business expense (auto-posts GL or queues for approval if above threshold)',
+  })
   create(
     @CurrentUser() user: AuthenticatedUser,
     @Param('businessId') businessId: string,
@@ -47,15 +50,61 @@ export class ExpensesController {
     return this.expensesService.createExpense(user, businessId, dto);
   }
 
+  @Post('expenses/:expenseId/approve')
+  @RequirePermissions('expenses:approve')
+  @ApiOperation({ summary: 'Approve a pending expense and atomically post its double-entry GL voucher' })
+  approve(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('expenseId') expenseId: string,
+  ) {
+    return this.expensesService.approveExpense(user, businessId, expenseId);
+  }
+
+  @Post('expenses/:expenseId/reject')
+  @RequirePermissions('expenses:approve')
+  @ApiOperation({ summary: 'Reject a pending expense request with reason (no GL posting)' })
+  reject(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('expenseId') expenseId: string,
+    @Body() dto: RejectApprovalDto,
+  ) {
+    return this.expensesService.rejectExpense(user, businessId, expenseId, dto);
+  }
+
+  @Post('expenses/:expenseId/void')
+  @RequirePermissions('expenses:write')
+  @ApiOperation({
+    summary:
+      'Soft-void an expense with reason and post balanced journal reversal (never hard-deletes financial records)',
+  })
+  voidExpense(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('expenseId') expenseId: string,
+    @Body() dto: VoidExpenseDto,
+  ) {
+    return this.expensesService.voidExpense(user, businessId, expenseId, dto.reason);
+  }
+
   @Delete('expenses/:expenseId')
   @RequirePermissions('expenses:write')
-  @ApiOperation({ summary: 'Delete expense entry and post balanced journal reversal' })
+  @ApiOperation({
+    summary:
+      'Soft-void expense entry and post balanced journal reversal (preserves audit trail)',
+  })
   remove(
     @CurrentUser() user: AuthenticatedUser,
     @Param('businessId') businessId: string,
     @Param('expenseId') expenseId: string,
   ) {
-    return this.expensesService.deleteExpense(user, businessId, expenseId);
+    return this.expensesService.voidExpense(
+      user,
+      businessId,
+      expenseId,
+      'Voided via delete action',
+    );
   }
 
   @Get('overview')
@@ -63,8 +112,15 @@ export class ExpensesController {
   overview(
     @CurrentUser() user: AuthenticatedUser,
     @Param('businessId') businessId: string,
+    @Query('period') period?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
   ) {
-    return this.expensesService.getBusinessOverview(user, businessId);
+    return this.expensesService.getBusinessOverview(user, businessId, {
+      period,
+      from,
+      to,
+    });
   }
 
   @Get('insights')

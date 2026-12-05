@@ -1,8 +1,10 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { OrderStatus } from '@biznex/database';
-import { hasPermission, normalizeBdPhone, UserRole } from '@biznex/shared';
+import { bdtToPoisha, hasPermission, normalizeBdPhone, UserRole } from '@biznex/shared';
 import { AuthenticatedUser } from '../../common/auth/auth.decorators';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { UpdateCustomerDto, UpsertCustomerDto } from './customers.dto';
+import { computeCustomerCohortLtv } from './cohort.util';
 
 export type CustomerRiskTier = 'SAFE' | 'WARNING' | 'RISK' | 'BLOCKED' | 'NEW';
 
@@ -62,46 +64,55 @@ export class CustomersService {
     const page = Math.max(1, Number(query.page || 1));
     const limit = Math.min(100, Math.max(1, Number(query.limit || 25)));
 
-    const [orders, sisterOrders, scores, blacklist] = await Promise.all([
-      this.prisma.client.order.findMany({
-        where: {
-          organizationId,
-          businessId,
-          normalizedPhone: { not: '01000000000' },
-        },
-        select: {
-          id: true,
-          customerName: true,
-          customerPhone: true,
-          normalizedPhone: true,
-          customerAddress: true,
-          district: true,
-          upazila: true,
-          status: true,
-          totalPoisha: true,
-          createdAt: true,
-        },
-        orderBy: { createdAt: 'desc' },
-      }),
-      this.prisma.client.order.findMany({
-        where: {
-          organizationId,
-          businessId: { not: businessId },
-          normalizedPhone: { not: '01000000000' },
-        },
-        select: {
-          normalizedPhone: true,
-          businessId: true,
-        },
-      }),
-      this.prisma.client.fraudScoreCache.findMany({
-        where: { organizationId },
-      }),
-      this.prisma.client.fraudBlacklistEntry.findMany({
-        where: { organizationId, isActive: true },
-        orderBy: { createdAt: 'desc' },
-      }),
-    ]);
+    const [orders, sisterOrders, scores, blacklist, persistedCustomers] =
+      await Promise.all([
+        this.prisma.client.order.findMany({
+          where: {
+            organizationId,
+            businessId,
+            normalizedPhone: { not: '01000000000' },
+          },
+          select: {
+            id: true,
+            customerName: true,
+            customerPhone: true,
+            normalizedPhone: true,
+            customerAddress: true,
+            district: true,
+            upazila: true,
+            status: true,
+            totalPoisha: true,
+            createdAt: true,
+          },
+          orderBy: { createdAt: 'desc' },
+        }),
+        this.prisma.client.order.findMany({
+          where: {
+            organizationId,
+            businessId: { not: businessId },
+            normalizedPhone: { not: '01000000000' },
+          },
+          select: {
+            normalizedPhone: true,
+            businessId: true,
+          },
+        }),
+        this.prisma.client.fraudScoreCache.findMany({
+          where: { organizationId },
+        }),
+        this.prisma.client.fraudBlacklistEntry.findMany({
+          where: { organizationId, isActive: true },
+          orderBy: { createdAt: 'desc' },
+        }),
+        this.prisma.client.customer.findMany({
+          where: { organizationId, businessId, isActive: true },
+          orderBy: { updatedAt: 'desc' },
+        }),
+      ]);
+
+    const persistedMap = new Map(
+      persistedCustomers.map((pc) => [pc.normalizedPhone, pc]),
+    );
 
     const scoreMap = new Map(scores.map((s) => [s.normalizedPhone, s]));
     const sisterBizMap = new Map<string, Set<string>>();
@@ -169,8 +180,26 @@ export class CustomersService {
       }
     }
 
+    for (const pc of persistedCustomers) {
+      if (!aggMap.has(pc.normalizedPhone)) {
+        aggMap.set(pc.normalizedPhone, {
+          normalizedPhone: pc.normalizedPhone,
+          latestName: pc.name,
+          latestAddress: pc.address || '',
+          latestDistrict: pc.district ?? null,
+          lastOrderAt: pc.updatedAt,
+          totalOrders: 0,
+          deliveredCount: 0,
+          returnedCount: 0,
+          cancelledCount: 0,
+          lifetimeSpendPoisha: 0n,
+        });
+      }
+    }
+
     const sixtyDaysAgo = Date.now() - 60 * 24 * 60 * 60 * 1000;
     const allCustomers = [...aggMap.values()].map((c) => {
+      const persisted = persistedMap.get(c.normalizedPhone);
       const shipped = c.deliveredCount + c.returnedCount;
       const localDeliveryRatePct =
         shipped > 0 ? Math.round((c.deliveredCount / shipped) * 1000) / 10 : null;
@@ -191,6 +220,11 @@ export class CustomersService {
 
       return {
         ...c,
+        customerId: persisted?.id ?? null,
+        email: persisted?.email ?? null,
+        creditLimitPoisha: persisted?.creditLimitPoisha ?? 0n,
+        tags: persisted?.tags ?? [],
+        note: persisted?.note ?? null,
         localDeliveryRatePct,
         bdSuccessRatePct: sc?.successRatePct ?? null,
         bdTotalParcels: sc?.totalParcels ?? 0,
@@ -506,5 +540,105 @@ export class CustomersService {
       summary,
       businesses: accessibleBusinesses,
     };
+  }
+
+  async upsertCustomer(
+    user: AuthenticatedUser,
+    businessId: string,
+    dto: UpsertCustomerDto,
+  ) {
+    const normalizedPhone =
+      normalizeBdPhone(dto.phone) || dto.phone.replace(/[^\d]/g, '');
+    if (!normalizedPhone || normalizedPhone.length < 7) {
+      throw new BadRequestException('Please provide a valid customer phone number.');
+    }
+
+    return this.prisma.client.customer.upsert({
+      where: {
+        businessId_normalizedPhone: { businessId, normalizedPhone },
+      },
+      update: {
+        name: dto.name.trim(),
+        phone: dto.phone.trim(),
+        ...(dto.email !== undefined ? { email: dto.email.trim() || null } : {}),
+        ...(dto.address !== undefined ? { address: dto.address.trim() || null } : {}),
+        ...(dto.district !== undefined ? { district: dto.district.trim() || null } : {}),
+        ...(dto.upazila !== undefined ? { upazila: dto.upazila.trim() || null } : {}),
+        ...(dto.creditLimitBdt !== undefined
+          ? { creditLimitPoisha: bdtToPoisha(dto.creditLimitBdt) }
+          : {}),
+        ...(dto.tags !== undefined ? { tags: dto.tags } : {}),
+        ...(dto.note !== undefined ? { note: dto.note.trim() || null } : {}),
+        isActive: true,
+      },
+      create: {
+        organizationId: user.organizationId,
+        businessId,
+        normalizedPhone,
+        name: dto.name.trim(),
+        phone: dto.phone.trim(),
+        email: dto.email?.trim() || null,
+        address: dto.address?.trim() || null,
+        district: dto.district?.trim() || null,
+        upazila: dto.upazila?.trim() || null,
+        creditLimitPoisha: bdtToPoisha(dto.creditLimitBdt ?? 0),
+        tags: dto.tags ?? [],
+        note: dto.note?.trim() || null,
+      },
+    });
+  }
+
+  async updateCustomer(
+    user: AuthenticatedUser,
+    businessId: string,
+    customerId: string,
+    dto: UpdateCustomerDto,
+  ) {
+    const existing = await this.prisma.client.customer.findFirst({
+      where: { id: customerId, organizationId: user.organizationId, businessId },
+    });
+    if (!existing) throw new NotFoundException('Customer record not found.');
+
+    return this.prisma.client.customer.update({
+      where: { id: existing.id },
+      data: {
+        ...(dto.name !== undefined ? { name: dto.name.trim() } : {}),
+        ...(dto.email !== undefined ? { email: dto.email.trim() || null } : {}),
+        ...(dto.address !== undefined ? { address: dto.address.trim() || null } : {}),
+        ...(dto.district !== undefined ? { district: dto.district.trim() || null } : {}),
+        ...(dto.upazila !== undefined ? { upazila: dto.upazila.trim() || null } : {}),
+        ...(dto.creditLimitBdt !== undefined
+          ? { creditLimitPoisha: bdtToPoisha(dto.creditLimitBdt) }
+          : {}),
+        ...(dto.tags !== undefined ? { tags: dto.tags } : {}),
+        ...(dto.note !== undefined ? { note: dto.note.trim() || null } : {}),
+        ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
+      },
+    });
+  }
+
+  async getCustomerCohorts(
+    organizationId: string,
+    businessId: string,
+    months = 6,
+  ) {
+    const deliveredOrders = await this.prisma.client.order.findMany({
+      where: {
+        organizationId,
+        businessId,
+        status: { in: [OrderStatus.DELIVERED, OrderStatus.PARTIAL_DELIVERED] },
+      },
+      select: {
+        normalizedPhone: true,
+        createdAt: true,
+        totalPoisha: true,
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    return computeCustomerCohortLtv(
+      deliveredOrders,
+      Math.min(12, Math.max(1, months || 6)),
+    );
   }
 }

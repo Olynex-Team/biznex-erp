@@ -75,9 +75,45 @@ interface ProductOption {
   name: string;
 }
 
+interface AttributionData {
+  periodDays: number;
+  summary: {
+    totalAdSpendPoisha: string;
+    totalDeliveredRevenuePoisha: string;
+    totalDeliveredOrders: number;
+    blendedMer: number;
+    blendedDeliveredCpaPoisha: string;
+  };
+  byPlatform: Array<{
+    platform: string;
+    adSpendPoisha: string;
+    attributedOrders: number;
+    deliveredOrders: number;
+    returnedOrders: number;
+    deliveredRevenuePoisha: string;
+    roas: number;
+    deliveredCpaPoisha: string;
+    returnRatePct: number;
+  }>;
+  byCampaign: Array<{
+    campaign: string;
+    platform: string;
+    adSpendPoisha: string;
+    rawOrders: number;
+    deliveredOrders: number;
+    returnedOrders: number;
+    deliveredRevenuePoisha: string;
+    roas: number;
+    deliveredCpaPoisha: string;
+    returnRatePct: number;
+  }>;
+}
+
 export function MarketingClient({ businessId }: { businessId: string }) {
   const [entries, setEntries] = useState<AdEntry[]>([]);
   const [analytics, setAnalytics] = useState<AnalyticsData | null>(null);
+  const [attribution, setAttribution] = useState<AttributionData | null>(null);
+  const [attributionDays, setAttributionDays] = useState('90');
   const [products, setProducts] = useState<ProductOption[]>([]);
   const [platformFilter, setPlatformFilter] = useState('ALL');
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -94,24 +130,28 @@ export function MarketingClient({ businessId }: { businessId: string }) {
   const [bdtAmount, setBdtAmount] = useState(5000);
   const [paymentAccountCode, setPaymentAccountCode] = useState('1010');
 
-  async function load() {
+  async function load(days = attributionDays) {
     try {
-      const [adRes, anRes, prRes] = await Promise.all([
+      const [adRes, anRes, prRes, attrRes] = await Promise.all([
         apiRequest<{ entries: AdEntry[] }>(`/businesses/${businessId}/marketing/ad-spend`),
         apiRequest<AnalyticsData>(`/businesses/${businessId}/marketing/analytics`),
         apiRequest<ProductOption[]>(`/businesses/${businessId}/catalog/products`),
+        apiRequest<AttributionData>(
+          `/businesses/${businessId}/marketing/attribution?days=${days}`,
+        ).catch(() => null),
       ]);
       setEntries(adRes.entries);
       setAnalytics(anRes);
       setProducts(prRes);
+      setAttribution(attrRes);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to load marketing data');
     }
   }
 
   useEffect(() => {
-    load();
-  }, [businessId]);
+    load(attributionDays);
+  }, [businessId, attributionDays]);
 
   const filteredEntries = useMemo(() => {
     if (platformFilter === 'ALL') return entries;
@@ -303,6 +343,174 @@ export function MarketingClient({ businessId }: { businessId: string }) {
                 </tbody>
               </table>
             </div>
+          </div>
+        )}
+
+        {attribution && (
+          <div className="space-y-4 rounded-xl border border-border bg-card p-5 shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-foreground">
+                  Campaign &amp; Platform Attribution (Ad-ROAS &amp; Blended MER)
+                </h3>
+                <p className="text-sm text-muted-foreground">
+                  Matches online order UTM tags (<code>utm_source</code>,{' '}
+                  <code>utm_campaign</code>, <code>fbclid</code>) against logged ad spend
+                </p>
+              </div>
+              <AppSelect
+                value={attributionDays}
+                onValueChange={setAttributionDays}
+                options={[
+                  { value: '30', label: 'Last 30 Days' },
+                  { value: '90', label: 'Last 90 Days' },
+                  { value: '180', label: 'Last 180 Days' },
+                  { value: '0', label: 'All Time' },
+                ]}
+                triggerClassName="w-40"
+              />
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="rounded-xl border border-border bg-muted/40 p-3.5">
+                <p className="text-xs font-semibold uppercase text-muted-foreground">
+                  Blended MER (Delivered Rev ÷ Ad Spend)
+                </p>
+                <p className="mt-1 font-mono text-xl font-extrabold text-teal-700 dark:text-teal-400">
+                  {attribution.summary.blendedMer.toFixed(2)}x
+                </p>
+              </div>
+              <div className="rounded-xl border border-border bg-muted/40 p-3.5">
+                <p className="text-xs font-semibold uppercase text-muted-foreground">
+                  Blended Delivered CPA
+                </p>
+                <p className="mt-1 font-mono text-xl font-extrabold text-foreground">
+                  {formatBdt(attribution.summary.blendedDeliveredCpaPoisha, {
+                    showDecimals: true,
+                  })}
+                </p>
+              </div>
+              <div className="rounded-xl border border-border bg-muted/40 p-3.5">
+                <p className="text-xs font-semibold uppercase text-muted-foreground">
+                  Delivered Revenue ({attribution.summary.totalDeliveredOrders} orders)
+                </p>
+                <p className="mt-1 font-mono text-xl font-extrabold text-foreground">
+                  {formatBdt(attribution.summary.totalDeliveredRevenuePoisha)}
+                </p>
+              </div>
+            </div>
+
+            {attribution.byPlatform.length > 0 && (
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {attribution.byPlatform.map((plat) => (
+                  <div
+                    key={plat.platform}
+                    className="rounded-xl border border-border bg-card p-3.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <Badge variant="secondary" className="font-bold">
+                        {plat.platform}
+                      </Badge>
+                      <Badge
+                        variant={
+                          plat.roas >= 3
+                            ? 'default'
+                            : plat.roas >= 1.5
+                              ? 'secondary'
+                              : 'outline'
+                        }
+                        className="font-mono"
+                      >
+                        {plat.roas.toFixed(2)}x ROAS
+                      </Badge>
+                    </div>
+                    <div className="mt-2.5 space-y-1 text-xs text-muted-foreground">
+                      <div className="flex justify-between">
+                        <span>Spend</span>
+                        <span className="font-mono font-semibold text-amber-700 dark:text-amber-400">
+                          {formatBdt(plat.adSpendPoisha)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>Delivered Rev</span>
+                        <span className="font-mono font-semibold text-foreground">
+                          {formatBdt(plat.deliveredRevenuePoisha)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>Delivered / RTO</span>
+                        <span className="font-mono text-foreground">
+                          {plat.deliveredOrders} / {plat.returnedOrders} ({plat.returnRatePct}%)
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>Delivered CPA</span>
+                        <span className="font-mono text-foreground">
+                          {formatBdt(plat.deliveredCpaPoisha, { showDecimals: true })}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {attribution.byCampaign.length > 0 && (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-border text-xs uppercase text-muted-foreground">
+                    <tr>
+                      <th className="py-2.5 pr-3">UTM Campaign</th>
+                      <th className="py-2.5 pr-3">Platform</th>
+                      <th className="py-2.5 pr-3 text-right">Ad Spend</th>
+                      <th className="py-2.5 pr-3 text-right">Raw / Delivered</th>
+                      <th className="py-2.5 pr-3 text-right">Return %</th>
+                      <th className="py-2.5 pr-3 text-right">Delivered Rev</th>
+                      <th className="py-2.5 pr-3 text-right">ROAS</th>
+                      <th className="py-2.5 text-right">Delivered CPA</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/70 font-mono">
+                    {attribution.byCampaign.map((c) => (
+                      <tr key={`${c.platform}:${c.campaign}`} className="hover:bg-muted/40">
+                        <td className="py-2.5 pr-3 font-sans font-semibold text-foreground">
+                          {c.campaign}
+                        </td>
+                        <td className="py-2.5 pr-3 font-sans">
+                          <Badge variant="outline">{c.platform}</Badge>
+                        </td>
+                        <td className="py-2.5 pr-3 text-right text-amber-700 dark:text-amber-400">
+                          {formatBdt(c.adSpendPoisha)}
+                        </td>
+                        <td className="py-2.5 pr-3 text-right">
+                          {c.rawOrders} / {c.deliveredOrders}
+                        </td>
+                        <td className="py-2.5 pr-3 text-right">
+                          <span
+                            className={
+                              c.returnRatePct >= 20
+                                ? 'font-bold text-rose-600 dark:text-rose-400'
+                                : 'text-muted-foreground'
+                            }
+                          >
+                            {c.returnRatePct}%
+                          </span>
+                        </td>
+                        <td className="py-2.5 pr-3 text-right font-semibold text-foreground">
+                          {formatBdt(c.deliveredRevenuePoisha)}
+                        </td>
+                        <td className="py-2.5 pr-3 text-right font-bold text-teal-700 dark:text-teal-400">
+                          {c.roas.toFixed(2)}x
+                        </td>
+                        <td className="py-2.5 text-right">
+                          {formatBdt(c.deliveredCpaPoisha, { showDecimals: true })}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
 

@@ -20,6 +20,7 @@ import {
   PlusCircle,
   Printer,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -27,6 +28,7 @@ import {
   Trash2,
   Truck,
   UserCheck,
+  Wallet,
   MoreHorizontal,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -146,6 +148,27 @@ interface OrderRow {
     trackingUrl?: string | null;
     status: string;
   } | null;
+  refunds?: Array<{
+    id: string;
+    refundDate: string;
+    amountPoisha: string;
+    paymentAccountCode: string;
+    reason: string;
+    referenceNo?: string | null;
+  }>;
+  parentOrder?: {
+    id: string;
+    orderNumber: string;
+    status: string;
+    totalPoisha: string;
+  } | null;
+  exchangeOrders?: Array<{
+    id: string;
+    orderNumber: string;
+    status: string;
+    totalPoisha: string;
+    createdAt: string;
+  }>;
 }
 
 interface VariantOption {
@@ -308,6 +331,21 @@ export function OrdersClient({ businessId }: { businessId: string }) {
   const [dateFilter, setDateFilter] = useState('ALL');
   const [productFilter, setProductFilter] = useState('ALL');
   const [assignedFilter, setAssignedFilter] = useState('ALL');
+
+  // P1 Order Refund & Exchange Modals
+  const [refundModalOpen, setRefundModalOpen] = useState(false);
+  const [refundAmountBdt, setRefundAmountBdt] = useState('');
+  const [refundPayAcct, setRefundPayAcct] = useState('1020');
+  const [refundReason, setRefundReason] = useState('');
+  const [refundRefNo, setRefundRefNo] = useState('');
+  const [refundBusy, setRefundBusy] = useState(false);
+
+  const [exchangeModalOpen, setExchangeModalOpen] = useState(false);
+  const [exchangeItems, setExchangeItems] = useState<EditableItem[]>([]);
+  const [exchangeDeliveryBdt, setExchangeDeliveryBdt] = useState(0);
+  const [exchangeReason, setExchangeReason] = useState('');
+  const [exchangeQueueQc, setExchangeQueueQc] = useState(true);
+  const [exchangeBusy, setExchangeBusy] = useState(false);
   const [paymentStatusFilter, setPaymentStatusFilter] = useState('ALL');
   const [courierFilter, setCourierFilter] = useState('ALL');
   const [search, setSearch] = useState(urlSearchParams.get('search') || '');
@@ -565,6 +603,100 @@ export function OrdersClient({ businessId }: { businessId: string }) {
         .catch(() => setCustomerProfile(null));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to load order details');
+    }
+  }
+
+  function openRefundModal() {
+    if (!detailOrder) return;
+    const defaultBdt =
+      BigInt(detailOrder.advancePaidPoisha) > 0n
+        ? poishaToBdt(detailOrder.advancePaidPoisha)
+        : poishaToBdt(detailOrder.totalPoisha);
+    setRefundAmountBdt(String(defaultBdt));
+    setRefundReason('');
+    setRefundRefNo('');
+    setRefundModalOpen(true);
+  }
+
+  async function handleSubmitRefund(e: React.FormEvent) {
+    e.preventDefault();
+    if (!detailOrder) return;
+    setRefundBusy(true);
+    try {
+      await apiRequest(`/businesses/${businessId}/orders/${detailOrder.id}/refunds`, {
+        method: 'POST',
+        body: {
+          amountBdt: Number(refundAmountBdt),
+          paymentAccountCode: refundPayAcct,
+          reason: refundReason,
+          referenceNo: refundRefNo || undefined,
+        },
+      });
+      toast.success('Customer refund posted to GL');
+      setRefundModalOpen(false);
+      await openOrderDetail(detailOrder, 'OVERVIEW');
+      await load(page);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Refund failed');
+    } finally {
+      setRefundBusy(false);
+    }
+  }
+
+  function openExchangeModal() {
+    if (!detailOrder) return;
+    setExchangeItems(
+      detailOrder.items.map((it) => ({
+        variantId: it.variantId || undefined,
+        sku: it.sku,
+        title: it.title,
+        variantLabel: it.variantLabel || undefined,
+        quantity: it.quantity,
+        unitPriceBdt: poishaToBdt(it.unitPricePoisha),
+      })),
+    );
+    setExchangeDeliveryBdt(0);
+    setExchangeReason('');
+    setExchangeQueueQc(true);
+    setExchangeModalOpen(true);
+  }
+
+  async function handleSubmitExchange(e: React.FormEvent) {
+    e.preventDefault();
+    if (!detailOrder || exchangeItems.length === 0) return;
+    setExchangeBusy(true);
+    try {
+      const res = await apiRequest<{
+        exchangeOrder: { orderNumber: string };
+        returnInspectionQueued: boolean;
+      }>(`/businesses/${businessId}/orders/${detailOrder.id}/exchange`, {
+        method: 'POST',
+        body: {
+          items: exchangeItems.map((i) => ({
+            variantId: i.variantId,
+            sku: i.sku,
+            title: i.title,
+            variantLabel: i.variantLabel,
+            quantity: Number(i.quantity),
+            unitPriceBdt: Number(i.unitPriceBdt),
+          })),
+          deliveryChargeBdt: Number(exchangeDeliveryBdt || 0),
+          reason: exchangeReason || undefined,
+          queueReturnInspection: exchangeQueueQc,
+        },
+      });
+      toast.success(
+        `Exchange order ${res.exchangeOrder.orderNumber} created${
+          res.returnInspectionQueued ? ' & warehouse return QC queued' : ''
+        }`,
+      );
+      setExchangeModalOpen(false);
+      await openOrderDetail(detailOrder, 'OVERVIEW');
+      await load(page);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Exchange creation failed');
+    } finally {
+      setExchangeBusy(false);
     }
   }
 
@@ -2320,6 +2452,11 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                       <StatusBadge status={detailOrder.status} />
                       <StatusBadge status={detailOrder.fraudStatus} />
                       <Badge variant="outline">{detailOrder.paymentStatus}</Badge>
+                      {detailOrder.parentOrder && (
+                        <Badge variant="info">
+                          Exchange of {detailOrder.parentOrder.orderNumber}
+                        </Badge>
+                      )}
                     </div>
                     <div className="mt-2 flex items-start gap-1.5">
                       <p className="flex-1 text-foreground">
@@ -2479,7 +2616,70 @@ export function OrdersClient({ businessId }: { businessId: string }) {
                         <Ban className="h-4 w-4" /> Cancel with Reason
                       </Button>
                     )}
+                  {detailOrder.status !== 'CANCELLED' && (
+                    <>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={openRefundModal}
+                      >
+                        <Wallet className="h-4 w-4 text-rose-600" /> Record Refund
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={openExchangeModal}
+                      >
+                        <RotateCcw className="h-4 w-4 text-indigo-600" /> Create Exchange
+                      </Button>
+                    </>
+                  )}
                 </div>
+
+                {/* Linked Refunds & Exchange Orders */}
+                {((detailOrder.refunds && detailOrder.refunds.length > 0) ||
+                  (detailOrder.exchangeOrders && detailOrder.exchangeOrders.length > 0)) && (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {detailOrder.refunds && detailOrder.refunds.length > 0 && (
+                      <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-3 dark:border-rose-900 dark:bg-rose-950/20">
+                        <p className="mb-1.5 text-xs font-bold uppercase text-rose-700 dark:text-rose-400">
+                          Recorded Refunds ({detailOrder.refunds.length})
+                        </p>
+                        <div className="space-y-1.5 text-xs">
+                          {detailOrder.refunds.map((rf) => (
+                            <div key={rf.id} className="flex items-center justify-between">
+                              <span className="text-foreground">
+                                {rf.reason} ({rf.paymentAccountCode})
+                              </span>
+                              <span className="font-mono font-bold text-rose-700 dark:text-rose-400">
+                                {formatBdt(rf.amountPoisha)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {detailOrder.exchangeOrders && detailOrder.exchangeOrders.length > 0 && (
+                      <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3 dark:border-indigo-900 dark:bg-indigo-950/20">
+                        <p className="mb-1.5 text-xs font-bold uppercase text-indigo-700 dark:text-indigo-400">
+                          Linked Exchange Orders ({detailOrder.exchangeOrders.length})
+                        </p>
+                        <div className="space-y-1.5 text-xs">
+                          {detailOrder.exchangeOrders.map((ex) => (
+                            <div key={ex.id} className="flex items-center justify-between font-mono">
+                              <span className="font-bold text-foreground">{ex.orderNumber}</span>
+                              <span>
+                                {ex.status} · {formatBdt(ex.totalPoisha)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Items List */}
                 <div className="rounded-xl border border-border p-3.5">
@@ -3266,6 +3466,178 @@ export function OrdersClient({ businessId }: { businessId: string }) {
           }
         }}
       />
+
+      {/* P1 Order Refund Modal */}
+      <Modal
+        open={refundModalOpen}
+        onClose={() => setRefundModalOpen(false)}
+        title={detailOrder ? `Record Customer Refund — ${detailOrder.orderNumber}` : 'Record Refund'}
+        subtitle="Pre-delivery posts Dr 2200 Advance / Cr Cash; Post-delivery posts Dr 4100 Sales Refunds / Cr Cash."
+        size="sm"
+      >
+        <form onSubmit={handleSubmitRefund} className="space-y-3 text-sm">
+          <div>
+            <Label className="mb-1 block">Refund Amount (৳) *</Label>
+            <Input
+              type="number"
+              step="0.01"
+              min={0.01}
+              required
+              value={refundAmountBdt}
+              onChange={(e) => setRefundAmountBdt(e.target.value)}
+              className="font-mono"
+            />
+          </div>
+          <div>
+            <Label className="mb-1 block">Paid From Account</Label>
+            <AppSelect
+              value={refundPayAcct}
+              onValueChange={setRefundPayAcct}
+              options={[
+                { value: '1020', label: '1020 — MFS (bKash / Nagad)' },
+                { value: '1000', label: '1000 — Cash in Hand' },
+                { value: '1010', label: '1010 — Bank Account' },
+              ]}
+            />
+          </div>
+          <div>
+            <Label className="mb-1 block">Refund Reason *</Label>
+            <Input
+              required
+              placeholder="e.g. Damaged piece / customer cancelled prepaid order"
+              value={refundReason}
+              onChange={(e) => setRefundReason(e.target.value)}
+            />
+          </div>
+          <Input
+            placeholder="bKash / Bank TrxID (optional)"
+            value={refundRefNo}
+            onChange={(e) => setRefundRefNo(e.target.value)}
+          />
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setRefundModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="destructive" disabled={refundBusy}>
+              {refundBusy ? 'Posting...' : 'Post Refund'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* P1 Order Exchange Modal */}
+      <Modal
+        open={exchangeModalOpen}
+        onClose={() => setExchangeModalOpen(false)}
+        title={detailOrder ? `Create Exchange Order — ${detailOrder.orderNumber}` : 'Create Exchange'}
+        subtitle="Spawns a linked replacement order and optionally queues warehouse return QC on the original parcel."
+        size="md"
+      >
+        <form onSubmit={handleSubmitExchange} className="space-y-3 text-sm">
+          <div className="space-y-2">
+            <Label className="block">Replacement Items</Label>
+            {exchangeItems.map((it, idx) => (
+              <div key={idx} className="grid grid-cols-12 items-center gap-2">
+                <div className="col-span-6">
+                  <Input
+                    value={it.title}
+                    onChange={(e) =>
+                      setExchangeItems((prev) =>
+                        prev.map((row, i) =>
+                          i === idx ? { ...row, title: e.target.value } : row,
+                        ),
+                      )
+                    }
+                  />
+                </div>
+                <div className="col-span-2">
+                  <Input
+                    type="number"
+                    min={1}
+                    value={it.quantity}
+                    onChange={(e) =>
+                      setExchangeItems((prev) =>
+                        prev.map((row, i) =>
+                          i === idx ? { ...row, quantity: Number(e.target.value) } : row,
+                        ),
+                      )
+                    }
+                    className="font-mono"
+                  />
+                </div>
+                <div className="col-span-3">
+                  <Input
+                    type="number"
+                    min={0}
+                    value={it.unitPriceBdt}
+                    onChange={(e) =>
+                      setExchangeItems((prev) =>
+                        prev.map((row, i) =>
+                          i === idx
+                            ? { ...row, unitPriceBdt: Number(e.target.value) }
+                            : row,
+                        ),
+                      )
+                    }
+                    className="font-mono"
+                  />
+                </div>
+                <div className="col-span-1 text-right">
+                  {exchangeItems.length > 1 && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      onClick={() =>
+                        setExchangeItems((prev) => prev.filter((_, i) => i !== idx))
+                      }
+                    >
+                      <Trash2 className="h-3.5 w-3.5 text-rose-500" />
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label className="mb-1 block">Delivery Charge (৳)</Label>
+              <Input
+                type="number"
+                min={0}
+                value={exchangeDeliveryBdt}
+                onChange={(e) => setExchangeDeliveryBdt(Number(e.target.value))}
+                className="font-mono"
+              />
+            </div>
+            <div>
+              <Label className="mb-1 block">Exchange Reason</Label>
+              <Input
+                placeholder="e.g. Size swap M -> L / defective part"
+                value={exchangeReason}
+                onChange={(e) => setExchangeReason(e.target.value)}
+              />
+            </div>
+          </div>
+          <div className="flex items-center gap-2 pt-1">
+            <Checkbox
+              checked={exchangeQueueQc}
+              onCheckedChange={(v) => setExchangeQueueQc(Boolean(v))}
+            />
+            <span className="text-xs text-foreground">
+              Queue warehouse Return Inspection (QC) on original order
+            </span>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setExchangeModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="brand" disabled={exchangeBusy}>
+              {exchangeBusy ? 'Creating...' : 'Create Exchange Order'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </AppShell>
   );
 }

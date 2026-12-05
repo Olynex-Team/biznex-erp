@@ -3,4 +3,5 @@ export const BIZNEX_QUEUES = {
   COURIER_SYNC: 'biznex-courier-sync',
   WEBHOOK_DELIVERY: 'biznex-webhook-delivery',
   REPORT_EXPORT: 'biznex-report-export',
+  AUTOMATION: 'biznex-automation',
 } as const;

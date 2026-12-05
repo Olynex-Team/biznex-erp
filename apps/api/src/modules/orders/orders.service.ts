@@ -15,19 +15,24 @@ import {
   PaymentMethod,
   PaymentStatus,
   Prisma,
+  ReturnInspectionStatus,
+  ShipmentStatus,
 } from '@biznex/database';
 import {
   BalancedJournalLineInput,
   bdtToPoisha,
+  calculateBdVat,
   calculateParcelWeightGrams,
   getCancelReasonLabel,
   hasPermission,
+  isValidOrderTransition,
   normalizeBdPhone,
   parseOperationalSettings,
   UserRole,
 } from '@biznex/shared';
 import { randomBytes } from 'node:crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { QueueProducerService } from '../../common/queues/queue-producer.service';
 import { AuditService } from '../../common/audit/audit.service';
 import { WebhookDispatcherService } from '../../common/webhooks/webhook-dispatcher.service';
 import { AuthenticatedUser } from '../../common/auth/auth.decorators';
@@ -38,6 +43,8 @@ import {
   AddOrderNoteDto,
   BulkUpdateOrderStatusDto,
   CreateManualOrderDto,
+  CreateOrderExchangeDto,
+  CreateOrderRefundDto,
   CreatePosSaleDto,
   OrderItemInputDto,
   UpdateOrderDto,
@@ -64,7 +71,14 @@ export class OrdersService {
     private readonly audit: AuditService,
     private readonly webhooks: WebhookDispatcherService,
     @Optional() private readonly smsService?: SmsService,
+    @Optional() private readonly queues?: QueueProducerService,
   ) {}
+
+  private getAdvancePaymentAccountCode(method: PaymentMethod): string {
+    if (method === PaymentMethod.CASH) return '1000';
+    if (method === PaymentMethod.BANK) return '1010';
+    return '1020';
+  }
 
   private async hydrateOrdersWithCachedFraud<
     T extends { businessId: string; normalizedPhone: string },
@@ -253,6 +267,38 @@ export class OrdersService {
         },
         shipment: true,
         returnInspections: true,
+        customer: {
+          select: {
+            id: true,
+            name: true,
+            phone: true,
+            email: true,
+            creditLimitPoisha: true,
+            tags: true,
+          },
+        },
+        refunds: {
+          orderBy: { refundDate: 'desc' },
+          include: { createdBy: { select: { id: true, fullName: true } } },
+        },
+        parentOrder: {
+          select: {
+            id: true,
+            orderNumber: true,
+            status: true,
+            totalPoisha: true,
+          },
+        },
+        exchangeOrders: {
+          orderBy: { createdAt: 'desc' },
+          select: {
+            id: true,
+            orderNumber: true,
+            status: true,
+            totalPoisha: true,
+            createdAt: true,
+          },
+        },
         business: {
           select: {
             name: true,
@@ -277,6 +323,7 @@ export class OrdersService {
     businessId: string;
     actorUserId?: string;
     externalOrderId?: string;
+    parentOrderId?: string;
     source: OrderSource;
     customerName: string;
     customerPhone: string;
@@ -331,6 +378,7 @@ export class OrdersService {
 
     const matchedVariants = await this.prisma.client.productVariant.findMany({
       where: {
+        organizationId: params.organizationId,
         businessId: params.businessId,
         OR: [
           { sku: { in: skus } },
@@ -346,7 +394,7 @@ export class OrdersService {
 
     // Anti-fraud & business operational rules: Blacklist + BDCourier cache + configurable Duplicate Guard
     const businessRecord = await this.prisma.client.business.findFirst({
-      where: { id: params.businessId },
+      where: { id: params.businessId, organizationId: params.organizationId },
       select: { operationalSettings: true },
     });
     const opSettings = parseOperationalSettings(businessRecord?.operationalSettings);
@@ -372,6 +420,7 @@ export class OrdersService {
       }),
       this.prisma.client.order.findFirst({
         where: {
+          organizationId: params.organizationId,
           businessId: params.businessId,
           normalizedPhone,
           status: { notIn: [OrderStatus.CANCELLED] },
@@ -471,10 +520,43 @@ export class OrdersService {
       const year = new Date().getUTCFullYear();
       const orderNumber = `${biz.invoicePrefix}-${year}-${String(biz.orderSequence).padStart(5, '0')}`;
 
+      let customerId: string | null = null;
+      if (normalizedPhone && normalizedPhone !== '01000000000') {
+        const customer = await tx.customer.upsert({
+          where: {
+            businessId_normalizedPhone: {
+              businessId: params.businessId,
+              normalizedPhone,
+            },
+          },
+          create: {
+            organizationId: params.organizationId,
+            businessId: params.businessId,
+            normalizedPhone,
+            name: params.customerName.trim(),
+            phone: params.customerPhone.trim(),
+            address: params.customerAddress.trim(),
+            district: params.district?.trim() || null,
+            upazila: params.upazila?.trim() || null,
+          },
+          update: {
+            name: params.customerName.trim(),
+            phone: params.customerPhone.trim(),
+            address: params.customerAddress.trim(),
+            ...(params.district?.trim() ? { district: params.district.trim() } : {}),
+            ...(params.upazila?.trim() ? { upazila: params.upazila.trim() } : {}),
+          },
+          select: { id: true },
+        });
+        customerId = customer.id;
+      }
+
       const createdOrder = await tx.order.create({
         data: {
           organizationId: params.organizationId,
           businessId: params.businessId,
+          customerId,
+          parentOrderId: params.parentOrderId ?? null,
           orderNumber,
           externalOrderId: params.externalOrderId ?? null,
           source: params.source,
@@ -532,6 +614,7 @@ export class OrdersService {
               jobNumber: `MTO-${biz.invoicePrefix}-${stamp}-${suffix}`,
               orderId: createdOrder.id,
               orderItemId: item.id,
+              customerId,
               variantId: item.variantId,
               title: `${item.title} (${createdOrder.orderNumber})`,
               quantity: item.quantity,
@@ -545,6 +628,33 @@ export class OrdersService {
         }
       }
 
+      // Post Customer Advance Deposit liability immediately on cash/MFS receipt (Dr Cash/Bank/MFS -> Cr 2200)
+      if (advancePaidPoisha > 0n) {
+        const payAccount = this.getAdvancePaymentAccountCode(params.paymentMethod);
+        await this.ledger.postBalancedEntryInTx(tx, {
+          organizationId: params.organizationId,
+          businessId: params.businessId,
+          actorUserId: params.actorUserId,
+          sourceType: JournalSourceType.ORDER_DELIVERY,
+          sourceId: createdOrder.id,
+          description: `Customer Advance Deposit received (${createdOrder.orderNumber})`,
+          lines: [
+            {
+              accountCode: payAccount,
+              debitPoisha: advancePaidPoisha,
+              creditPoisha: 0n,
+              description: `Advance collected via ${params.paymentMethod} (${createdOrder.orderNumber})`,
+            },
+            {
+              accountCode: '2200',
+              debitPoisha: 0n,
+              creditPoisha: advancePaidPoisha,
+              description: `Unearned Customer Advance Deposit (${createdOrder.orderNumber})`,
+            },
+          ],
+        });
+      }
+
       return createdOrder;
     });
 
@@ -552,6 +662,7 @@ export class OrdersService {
       await this.prisma.client.coupon
         .updateMany({
           where: {
+            organizationId: params.organizationId,
             businessId: params.businessId,
             code: params.couponCode.trim().toUpperCase(),
           },
@@ -570,6 +681,13 @@ export class OrdersService {
       totalPoisha: order.totalPoisha,
       eventType: 'ORDER_PLACED',
     });
+
+    if (!cachedScore && normalizedPhone && normalizedPhone !== '01000000000') {
+      void this.queues?.enqueueFraudCheck({
+        businessId: params.businessId,
+        normalizedPhone,
+      });
+    }
 
     await this.audit.log({
       organizationId: params.organizationId,
@@ -636,6 +754,7 @@ export class OrdersService {
 
     const matchedVariants = await this.prisma.client.productVariant.findMany({
       where: {
+        organizationId: user.organizationId,
         businessId,
         OR: [
           { sku: { in: skus } },
@@ -710,10 +829,48 @@ export class OrdersService {
       const biz = await tx.business.update({
         where: { id: businessId },
         data: { orderSequence: { increment: 1 } },
-        select: { invoicePrefix: true, orderSequence: true },
+        select: { invoicePrefix: true, orderSequence: true, operationalSettings: true },
       });
+      const opSettings = parseOperationalSettings(biz.operationalSettings);
+      const posVat =
+        opSettings.vatEnabled && opSettings.defaultVatRatePct > 0 && totalPoisha > 0n
+          ? calculateBdVat({
+              amountPoisha: totalPoisha,
+              vatRatePct: opSettings.defaultVatRatePct,
+              mode: 'INCLUSIVE',
+            })
+          : null;
       const year = now.getUTCFullYear();
       const orderNumber = `POS-${biz.invoicePrefix}-${year}-${String(biz.orderSequence).padStart(5, '0')}`;
+
+      let posCustomerId: string | null = null;
+      if (normalizedPhone && normalizedPhone !== '01000000000') {
+        const customer = await tx.customer.upsert({
+          where: {
+            businessId_normalizedPhone: {
+              businessId,
+              normalizedPhone,
+            },
+          },
+          create: {
+            organizationId: user.organizationId,
+            businessId,
+            normalizedPhone,
+            name: dto.customerName?.trim() || 'Showroom Customer',
+            phone: phoneRaw,
+            address: dto.customerAddress?.trim() || 'Showroom Counter',
+          },
+          update: {
+            ...(dto.customerName?.trim() ? { name: dto.customerName.trim() } : {}),
+            phone: phoneRaw,
+            ...(dto.customerAddress?.trim()
+              ? { address: dto.customerAddress.trim() }
+              : {}),
+          },
+          select: { id: true },
+        });
+        posCustomerId = customer.id;
+      }
 
       const physicalReqs = resolvedItems
         .filter((r) => r.matched)
@@ -731,10 +888,11 @@ export class OrdersService {
         actorUserId: user.id,
       });
 
-      return tx.order.create({
+      const createdPosOrder = await tx.order.create({
         data: {
           organizationId: user.organizationId,
           businessId,
+          customerId: posCustomerId,
           orderNumber,
           source: OrderSource.SHOWROOM_POS,
           status: OrderStatus.DELIVERED,
@@ -752,6 +910,10 @@ export class OrdersService {
           codAmountPoisha: 0n,
           duePoisha,
           totalCogsPoisha: deduction.totalCogsPoisha,
+          vatRatePct: posVat ? posVat.vatRatePct : 0,
+          vatMode: posVat ? posVat.mode : 'NONE',
+          taxableValuePoisha: posVat ? posVat.taxableValuePoisha : totalPoisha,
+          vatAmountPoisha: posVat ? posVat.vatAmountPoisha : 0n,
           paymentMethod,
           paymentStatus,
           paymentSplits: normalizedSplits as Prisma.InputJsonValue,
@@ -776,6 +938,7 @@ export class OrdersService {
                 variantLabel:
                   r.item.variantLabel?.trim() || r.matched?.variantName || null,
                 quantity: r.item.quantity,
+                deliveredQuantity: r.item.quantity,
                 unitPricePoisha: r.unitPricePoisha,
                 unitCostPoisha:
                   costInfo?.averageUnitCostPoisha ??
@@ -788,71 +951,100 @@ export class OrdersService {
         },
         include: { items: true },
       });
-    });
 
-    // Auto-post balanced Double-Entry Journal for Offline POS Sale (Revenue + Splits + COGS)
-    const lines: BalancedJournalLineInput[] = [];
-    const debitByAccount = new Map<string, bigint>();
-    for (const s of normalizedSplits) {
-      const amt = BigInt(s.amountPoisha);
-      if (amt <= 0n) continue;
-      const acctCode =
-        s.method === 'CASH'
-          ? '1000'
-          : s.method === 'BANK'
-            ? '1010'
-            : s.method === 'DUE'
-              ? '1110'
-              : '1020'; // bKash / Nagad / MFS
-      debitByAccount.set(acctCode, (debitByAccount.get(acctCode) ?? 0n) + amt);
-    }
+      // Atomic Double-Entry Journal for Offline POS Sale inside the same DB transaction
+      const lines: BalancedJournalLineInput[] = [];
+      const debitByAccount = new Map<string, bigint>();
+      for (const s of normalizedSplits) {
+        const amt = BigInt(s.amountPoisha);
+        if (amt <= 0n) continue;
+        const acctCode =
+          s.method === 'CASH'
+            ? '1000'
+            : s.method === 'BANK'
+              ? '1010'
+              : s.method === 'DUE'
+                ? '1110'
+                : '1020'; // bKash / Nagad / MFS
+        debitByAccount.set(acctCode, (debitByAccount.get(acctCode) ?? 0n) + amt);
+      }
 
-    for (const [accountCode, debitPoisha] of debitByAccount.entries()) {
-      lines.push({
-        accountCode,
-        debitPoisha,
-        creditPoisha: 0n,
-        description: `POS payment (${order.orderNumber})`,
-      });
-    }
-
-    if (totalPoisha > 0n) {
-      lines.push({
-        accountCode: '4010',
-        debitPoisha: 0n,
-        creditPoisha: totalPoisha,
-        description: `Offline Showroom/POS Revenue (${order.orderNumber})`,
-      });
-    }
-
-    if (order.totalCogsPoisha > 0n) {
-      lines.push(
-        {
-          accountCode: '5000',
-          debitPoisha: order.totalCogsPoisha,
+      for (const [accountCode, debitPoisha] of debitByAccount.entries()) {
+        lines.push({
+          accountCode,
+          debitPoisha,
           creditPoisha: 0n,
-          description: `Historical Batch COGS (${order.orderNumber})`,
-        },
-        {
-          accountCode: '1220',
-          debitPoisha: 0n,
-          creditPoisha: order.totalCogsPoisha,
-          description: `Inventory deduction (${order.orderNumber})`,
-        },
-      );
-    }
+          description: `POS payment (${createdPosOrder.orderNumber})`,
+        });
+      }
 
-    if (lines.length >= 2) {
-      await this.ledger.postBalancedEntry({
-        organizationId: user.organizationId,
-        businessId,
-        actorUserId: user.id,
-        sourceType: JournalSourceType.POS_SALE,
-        sourceId: order.id,
-        description: `Offline Quick POS Sale ${order.orderNumber}`,
-        lines,
-      });
-    }
+      if (totalPoisha > 0n) {
+        if (posVat && posVat.vatAmountPoisha > 0n) {
+          if (posVat.taxableValuePoisha > 0n) {
+            lines.push({
+              accountCode: '4010',
+              debitPoisha: 0n,
+              creditPoisha: posVat.taxableValuePoisha,
+              description: `Offline Showroom/POS Net Revenue (${createdPosOrder.orderNumber})`,
+            });
+          }
+          lines.push({
+            accountCode: '2300',
+            debitPoisha: 0n,
+            creditPoisha: posVat.vatAmountPoisha,
+            description: `Output VAT ${posVat.vatRatePct}% (${createdPosOrder.orderNumber})`,
+          });
+        } else {
+          lines.push({
+            accountCode: '4010',
+            debitPoisha: 0n,
+            creditPoisha: totalPoisha,
+            description: `Offline Showroom/POS Revenue (${createdPosOrder.orderNumber})`,
+          });
+        }
+      }
+
+      if (createdPosOrder.totalCogsPoisha > 0n) {
+        lines.push({
+          accountCode: '5000',
+          debitPoisha: createdPosOrder.totalCogsPoisha,
+          creditPoisha: 0n,
+          description: `Historical Batch COGS (${createdPosOrder.orderNumber})`,
+        });
+        if (deduction.costByInventoryAccount.size > 0) {
+          for (const [acctCode, creditPoisha] of deduction.costByInventoryAccount.entries()) {
+            if (creditPoisha <= 0n) continue;
+            lines.push({
+              accountCode: acctCode,
+              debitPoisha: 0n,
+              creditPoisha,
+              description: `Inventory deduction (${createdPosOrder.orderNumber})`,
+            });
+          }
+        } else {
+          lines.push({
+            accountCode: '1220',
+            debitPoisha: 0n,
+            creditPoisha: createdPosOrder.totalCogsPoisha,
+            description: `Inventory deduction (${createdPosOrder.orderNumber})`,
+          });
+        }
+      }
+
+      if (lines.length >= 2) {
+        await this.ledger.postBalancedEntryInTx(tx, {
+          organizationId: user.organizationId,
+          businessId,
+          actorUserId: user.id,
+          sourceType: JournalSourceType.POS_SALE,
+          sourceId: createdPosOrder.id,
+          description: `Offline Quick POS Sale ${createdPosOrder.orderNumber}`,
+          lines,
+        });
+      }
+
+      return createdPosOrder;
+    });
 
     return order;
   }
@@ -875,21 +1067,57 @@ export class OrdersService {
     if (!existing) throw new NotFoundException('Order not found.');
 
     const targetStatus = dto.status as OrderStatus;
+    if (!isValidOrderTransition(existing.status, targetStatus)) {
+      throw new BadRequestException(
+        `Invalid order status transition from ${existing.status} to ${targetStatus}.`,
+      );
+    }
+
     const now = new Date();
     const physicalReqs = existing.items
       .filter((i) => i.variantId)
       .map((i) => ({ variantId: i.variantId!, quantity: i.quantity }));
 
-    const deliveryFeePoisha = bdtToPoisha(dto.deliveryFeeBdt ?? 0);
-    const codFeePoisha = bdtToPoisha(dto.codFeeBdt ?? 0);
-    const returnFeePoisha = bdtToPoisha(dto.returnFeeBdt ?? 0);
+    const unpostedShipmentFees =
+      Boolean(existing.shipment) &&
+      existing.shipment!.postedCourierFeePoisha === 0n;
+    const deliveryFeePoisha =
+      dto.deliveryFeeBdt !== undefined
+        ? bdtToPoisha(dto.deliveryFeeBdt)
+        : unpostedShipmentFees
+          ? existing.shipment!.deliveryFeePoisha
+          : 0n;
+    const codFeePoisha =
+      dto.codFeeBdt !== undefined
+        ? bdtToPoisha(dto.codFeeBdt)
+        : unpostedShipmentFees
+          ? existing.shipment!.codFeePoisha
+          : 0n;
+    const returnFeePoisha =
+      dto.returnFeeBdt !== undefined
+        ? bdtToPoisha(dto.returnFeeBdt)
+        : targetStatus === OrderStatus.RETURNED && unpostedShipmentFees
+          ? existing.shipment!.returnFeePoisha > 0n
+            ? existing.shipment!.returnFeePoisha
+            : existing.shipment!.deliveryFeePoisha
+          : 0n;
 
     const updated = await this.prisma.client.$transaction(async (tx) => {
       let stockReserved = existing.stockReserved;
       let stockDeducted = existing.stockDeducted;
       let totalCogsPoisha = existing.totalCogsPoisha;
+      let revenuePosted = existing.revenuePosted;
+      let vatRatePct = existing.vatRatePct;
+      let vatMode = existing.vatMode;
+      let taxableValuePoisha = existing.taxableValuePoisha;
+      let vatAmountPoisha = existing.vatAmountPoisha;
+      const wasAlreadyDispatched = existing.stockDeducted;
+      let deductedCostByAccount = new Map<string, bigint>();
+      const effectiveUnitCostByItemId = new Map<string, bigint>(
+        existing.items.map((i) => [i.id, i.unitCostPoisha]),
+      );
 
-      // 1. Soft-reserve on CONFIRMED
+      // 1. Soft-reserve on CONFIRMED / PACKING
       if (
         (targetStatus === OrderStatus.CONFIRMED ||
           targetStatus === OrderStatus.PACKING) &&
@@ -906,7 +1134,7 @@ export class OrdersService {
         stockReserved = true;
       }
 
-      // 2. Physical Stock-Out Boundary on DISPATCHED / DELIVERED
+      // 2. Physical Stock-Out Boundary on DISPATCHED / DELIVERED / PARTIAL_DELIVERED
       if (
         (targetStatus === OrderStatus.DISPATCHED ||
           targetStatus === OrderStatus.DELIVERED ||
@@ -928,16 +1156,61 @@ export class OrdersService {
         stockDeducted = true;
         stockReserved = false;
         totalCogsPoisha = deduction.totalCogsPoisha;
+        deductedCostByAccount = deduction.costByInventoryAccount;
 
         for (const item of existing.items) {
           if (!item.variantId) continue;
           const costInfo = deduction.perRequestedVariant.get(item.variantId);
           if (costInfo) {
+            effectiveUnitCostByItemId.set(item.id, costInfo.averageUnitCostPoisha);
             await tx.orderItem.update({
               where: { id: item.id },
               data: { unitCostPoisha: costInfo.averageUnitCostPoisha },
             });
           }
+        }
+
+        // Move dispatched inventory into 1240 Goods in Transit atomically
+        if (
+          targetStatus === OrderStatus.DISPATCHED &&
+          deduction.totalCogsPoisha > 0n
+        ) {
+          const dispatchLines: BalancedJournalLineInput[] = [
+            {
+              accountCode: '1240',
+              debitPoisha: deduction.totalCogsPoisha,
+              creditPoisha: 0n,
+              description: `Goods in Transit dispatched (${existing.orderNumber})`,
+            },
+          ];
+          if (deductedCostByAccount.size > 0) {
+            for (const [acctCode, creditPoisha] of deductedCostByAccount.entries()) {
+              if (creditPoisha <= 0n) continue;
+              dispatchLines.push({
+                accountCode: acctCode,
+                debitPoisha: 0n,
+                creditPoisha,
+                description: `Inventory moved to transit (${existing.orderNumber})`,
+              });
+            }
+          } else {
+            dispatchLines.push({
+              accountCode: '1220',
+              debitPoisha: 0n,
+              creditPoisha: deduction.totalCogsPoisha,
+              description: `Finished Goods moved to transit (${existing.orderNumber})`,
+            });
+          }
+
+          await this.ledger.postBalancedEntryInTx(tx, {
+            organizationId,
+            businessId,
+            actorUserId: user?.id,
+            sourceType: JournalSourceType.ORDER_DELIVERY,
+            sourceId: existing.id,
+            description: `Dispatched Order ${existing.orderNumber} (Goods in Transit)`,
+            lines: dispatchLines,
+          });
         }
       }
 
@@ -974,6 +1247,441 @@ export class OrdersService {
         }
       }
 
+      // 5. Atomic Double-Entry Accounting on DELIVERED / PARTIAL_DELIVERED
+      if (
+        (targetStatus === OrderStatus.DELIVERED ||
+          targetStatus === OrderStatus.PARTIAL_DELIVERED) &&
+        !revenuePosted
+      ) {
+        const deliveredMap = new Map<string, number>();
+        if (targetStatus === OrderStatus.PARTIAL_DELIVERED && dto.deliveredItems?.length) {
+          for (const d of dto.deliveredItems) {
+            deliveredMap.set(d.orderItemId, d.deliveredQuantity);
+          }
+        }
+
+        let deliveredSubtotalPoisha = 0n;
+        let recognizedCogsPoisha = 0n;
+        let hasUndeliveredRemainder = false;
+
+        for (const item of existing.items) {
+          let delQty = item.quantity;
+          if (targetStatus === OrderStatus.PARTIAL_DELIVERED) {
+            if (dto.deliveredItems?.length) {
+              const requested = deliveredMap.get(item.id) ?? 0;
+              if (requested < 0 || requested > item.quantity) {
+                throw new BadRequestException(
+                  `Delivered quantity (${requested}) for ${item.sku} must be between 0 and ${item.quantity}.`,
+                );
+              }
+              delQty = requested;
+            } else {
+              delQty =
+                item.deliveredQuantity !== null && item.deliveredQuantity > 0
+                  ? item.deliveredQuantity
+                  : item.quantity;
+            }
+          }
+
+          if (delQty < item.quantity) {
+            hasUndeliveredRemainder = true;
+          }
+
+          await tx.orderItem.update({
+            where: { id: item.id },
+            data: { deliveredQuantity: delQty },
+          });
+
+          deliveredSubtotalPoisha += item.unitPricePoisha * BigInt(delQty);
+          const itemUnitCost = effectiveUnitCostByItemId.get(item.id) ?? item.unitCostPoisha;
+          recognizedCogsPoisha += itemUnitCost * BigInt(delQty);
+        }
+
+        let recognizedDeliveryPoisha = existing.deliveryChargePoisha;
+        let recognizedProductRevPoisha =
+          existing.totalPoisha > existing.deliveryChargePoisha
+            ? existing.totalPoisha - existing.deliveryChargePoisha
+            : existing.totalPoisha;
+        let recognizedTotalPoisha = existing.totalPoisha;
+
+        if (targetStatus === OrderStatus.PARTIAL_DELIVERED) {
+          const proRataDiscountPoisha =
+            existing.subtotalPoisha > 0n
+              ? (existing.discountPoisha * deliveredSubtotalPoisha) / existing.subtotalPoisha
+              : 0n;
+          recognizedDeliveryPoisha =
+            deliveredSubtotalPoisha > 0n ? existing.deliveryChargePoisha : 0n;
+          recognizedProductRevPoisha =
+            deliveredSubtotalPoisha > proRataDiscountPoisha
+              ? deliveredSubtotalPoisha - proRataDiscountPoisha
+              : 0n;
+          recognizedTotalPoisha = recognizedProductRevPoisha + recognizedDeliveryPoisha;
+
+          if (hasUndeliveredRemainder && stockDeducted) {
+            const existingInspection = await tx.returnInspection.findFirst({
+              where: { orderId: existing.id },
+            });
+            if (!existingInspection) {
+              await tx.returnInspection.create({
+                data: {
+                  organizationId,
+                  businessId,
+                  orderId: existing.id,
+                  status: 'PENDING_INSPECTION',
+                  inspectionNote: `Undelivered remainder from partial delivery of ${existing.orderNumber}`,
+                },
+              });
+            }
+          }
+        } else {
+          recognizedCogsPoisha = totalCogsPoisha;
+        }
+
+        const lines: BalancedJournalLineInput[] = [];
+        const advanceAppliedPoisha =
+          existing.advancePaidPoisha > recognizedTotalPoisha
+            ? recognizedTotalPoisha
+            : existing.advancePaidPoisha;
+        const codRecognizedPoisha =
+          recognizedTotalPoisha > advanceAppliedPoisha
+            ? recognizedTotalPoisha - advanceAppliedPoisha
+            : 0n;
+
+        if (codRecognizedPoisha > 0n) {
+          lines.push({
+            accountCode: '1100',
+            debitPoisha: codRecognizedPoisha,
+            creditPoisha: 0n,
+            description: `Courier COD Receivable (${existing.orderNumber})`,
+          });
+        }
+        if (advanceAppliedPoisha > 0n) {
+          lines.push({
+            accountCode: '2200',
+            debitPoisha: advanceAppliedPoisha,
+            creditPoisha: 0n,
+            description: `Customer Advance Deposit applied (${existing.orderNumber})`,
+          });
+        }
+        if (recognizedProductRevPoisha > 0n) {
+          const bizTaxRow = await tx.business.findUnique({
+            where: { id: businessId },
+            select: { operationalSettings: true },
+          });
+          const bizOp = parseOperationalSettings(bizTaxRow?.operationalSettings);
+          const delVat =
+            bizOp.vatEnabled && bizOp.defaultVatRatePct > 0
+              ? calculateBdVat({
+                  amountPoisha: recognizedProductRevPoisha,
+                  vatRatePct: bizOp.defaultVatRatePct,
+                  mode: 'INCLUSIVE',
+                })
+              : null;
+
+          if (delVat && delVat.vatAmountPoisha > 0n) {
+            vatRatePct = delVat.vatRatePct;
+            vatMode = delVat.mode;
+            taxableValuePoisha = delVat.taxableValuePoisha;
+            vatAmountPoisha = delVat.vatAmountPoisha;
+            if (delVat.taxableValuePoisha > 0n) {
+              lines.push({
+                accountCode: '4000',
+                debitPoisha: 0n,
+                creditPoisha: delVat.taxableValuePoisha,
+                description: `Online Net Sales Revenue (${existing.orderNumber})`,
+              });
+            }
+            lines.push({
+              accountCode: '2300',
+              debitPoisha: 0n,
+              creditPoisha: delVat.vatAmountPoisha,
+              description: `Output VAT ${delVat.vatRatePct}% (${existing.orderNumber})`,
+            });
+          } else {
+            lines.push({
+              accountCode: '4000',
+              debitPoisha: 0n,
+              creditPoisha: recognizedProductRevPoisha,
+              description: `Online Sales Revenue (${existing.orderNumber})`,
+            });
+          }
+        }
+        if (recognizedDeliveryPoisha > 0n) {
+          lines.push({
+            accountCode: '4030',
+            debitPoisha: 0n,
+            creditPoisha: recognizedDeliveryPoisha,
+            description: `Delivery Charge Collected (${existing.orderNumber})`,
+          });
+        }
+
+        if (wasAlreadyDispatched) {
+          if (recognizedCogsPoisha > 0n) {
+            lines.push(
+              {
+                accountCode: '5000',
+                debitPoisha: recognizedCogsPoisha,
+                creditPoisha: 0n,
+                description: `Historical Batch COGS (${existing.orderNumber})`,
+              },
+              {
+                accountCode: '1240',
+                debitPoisha: 0n,
+                creditPoisha: recognizedCogsPoisha,
+                description: `Goods in Transit delivered (${existing.orderNumber})`,
+              },
+            );
+          }
+        } else if (totalCogsPoisha > 0n) {
+          const deliveredCogs =
+            recognizedCogsPoisha > totalCogsPoisha
+              ? totalCogsPoisha
+              : recognizedCogsPoisha;
+          const undeliveredTransitCogs = totalCogsPoisha - deliveredCogs;
+          if (deliveredCogs > 0n) {
+            lines.push({
+              accountCode: '5000',
+              debitPoisha: deliveredCogs,
+              creditPoisha: 0n,
+              description: `Historical Batch COGS (${existing.orderNumber})`,
+            });
+          }
+          if (undeliveredTransitCogs > 0n) {
+            lines.push({
+              accountCode: '1240',
+              debitPoisha: undeliveredTransitCogs,
+              creditPoisha: 0n,
+              description: `Undelivered partial remainder in transit (${existing.orderNumber})`,
+            });
+          }
+          if (deductedCostByAccount.size > 0) {
+            for (const [acctCode, creditPoisha] of deductedCostByAccount.entries()) {
+              if (creditPoisha <= 0n) continue;
+              lines.push({
+                accountCode: acctCode,
+                debitPoisha: 0n,
+                creditPoisha,
+                description: `Inventory dispatched (${existing.orderNumber})`,
+              });
+            }
+          } else {
+            lines.push({
+              accountCode: '1220',
+              debitPoisha: 0n,
+              creditPoisha: totalCogsPoisha,
+              description: `Finished Goods dispatched (${existing.orderNumber})`,
+            });
+          }
+        }
+
+        const courierFeeTotal = deliveryFeePoisha + codFeePoisha;
+        if (courierFeeTotal > 0n) {
+          lines.push(
+            {
+              accountCode: '5100',
+              debitPoisha: courierFeeTotal,
+              creditPoisha: 0n,
+              description: `Courier Delivery & COD Charge (${existing.orderNumber})`,
+            },
+            {
+              accountCode: '1100',
+              debitPoisha: 0n,
+              creditPoisha: courierFeeTotal,
+              description: `Courier Fee Deduction (${existing.orderNumber})`,
+            },
+          );
+        }
+
+        if (existing.shipment) {
+          const nextNetReceivable =
+            codRecognizedPoisha > courierFeeTotal
+              ? codRecognizedPoisha - courierFeeTotal
+              : 0n;
+          await tx.shipment.update({
+            where: { id: existing.shipment.id },
+            data: {
+              status: ShipmentStatus.DELIVERED,
+              deliveredAt: existing.shipment.deliveredAt ?? now,
+              lastSyncedAt: now,
+              ...(existing.shipment.providerStatus === 'booked' ||
+              existing.shipment.providerStatus === 'dispatched'
+                ? { providerStatus: 'delivered' }
+                : {}),
+              ...(courierFeeTotal > 0n
+                ? { postedCourierFeePoisha: { increment: courierFeeTotal } }
+                : {}),
+              codAmountPoisha: codRecognizedPoisha,
+              netReceivablePoisha: nextNetReceivable,
+            },
+          });
+        }
+
+        if (lines.length >= 2) {
+          await this.ledger.postBalancedEntryInTx(tx, {
+            organizationId,
+            businessId,
+            actorUserId: user?.id,
+            sourceType: JournalSourceType.ORDER_DELIVERY,
+            sourceId: existing.id,
+            description: `${targetStatus === OrderStatus.PARTIAL_DELIVERED ? 'Partial Delivered' : 'Delivered'} Order ${existing.orderNumber}`,
+            lines,
+          });
+          revenuePosted = true;
+        }
+      }
+
+      // 6. Atomic Return Reversal (if post-delivery return) & Courier Return Fee on RETURNED
+      if (targetStatus === OrderStatus.RETURNED) {
+        if (existing.revenuePosted && existing.status !== OrderStatus.RETURNED) {
+          const reversalLines: BalancedJournalLineInput[] = [];
+          const revProduct =
+            existing.totalPoisha > existing.deliveryChargePoisha
+              ? existing.totalPoisha - existing.deliveryChargePoisha
+              : existing.totalPoisha;
+          if (revProduct > 0n) {
+            const vatRev =
+              existing.vatAmountPoisha > 0n && existing.vatAmountPoisha <= revProduct
+                ? existing.vatAmountPoisha
+                : 0n;
+            const netProductRev = revProduct - vatRev;
+            if (netProductRev > 0n) {
+              reversalLines.push({
+                accountCode: '4000',
+                debitPoisha: netProductRev,
+                creditPoisha: 0n,
+                description: `Sales return reversal (${existing.orderNumber})`,
+              });
+            }
+            if (vatRev > 0n) {
+              reversalLines.push({
+                accountCode: '2300',
+                debitPoisha: vatRev,
+                creditPoisha: 0n,
+                description: `Output VAT return reversal (${existing.orderNumber})`,
+              });
+            }
+          }
+          if (existing.deliveryChargePoisha > 0n) {
+            reversalLines.push({
+              accountCode: '4030',
+              debitPoisha: existing.deliveryChargePoisha,
+              creditPoisha: 0n,
+              description: `Delivery charge return reversal (${existing.orderNumber})`,
+            });
+          }
+          const codRev =
+            existing.totalPoisha > existing.advancePaidPoisha
+              ? existing.totalPoisha - existing.advancePaidPoisha
+              : 0n;
+          const advRev = existing.totalPoisha - codRev;
+          if (codRev > 0n) {
+            reversalLines.push({
+              accountCode: '1100',
+              debitPoisha: 0n,
+              creditPoisha: codRev,
+              description: `Clear Courier COD Receivable on return (${existing.orderNumber})`,
+            });
+          }
+          if (advRev > 0n) {
+            reversalLines.push({
+              accountCode: '2200',
+              debitPoisha: 0n,
+              creditPoisha: advRev,
+              description: `Restore refundable Customer Advance (${existing.orderNumber})`,
+            });
+          }
+          if (totalCogsPoisha > 0n) {
+            reversalLines.push(
+              {
+                accountCode: '1240',
+                debitPoisha: totalCogsPoisha,
+                creditPoisha: 0n,
+                description: `Returned goods back in transit awaiting inspection (${existing.orderNumber})`,
+              },
+              {
+                accountCode: '5000',
+                debitPoisha: 0n,
+                creditPoisha: totalCogsPoisha,
+                description: `Reverse COGS on customer return (${existing.orderNumber})`,
+              },
+            );
+          }
+          if (reversalLines.length >= 2) {
+            await this.ledger.postBalancedEntryInTx(tx, {
+              organizationId,
+              businessId,
+              actorUserId: user?.id,
+              sourceType: JournalSourceType.COURIER_RETURN,
+              sourceId: existing.id,
+              description: `Post-Delivery Return Reversal (${existing.orderNumber})`,
+              lines: reversalLines,
+            });
+            revenuePosted = false;
+          }
+        }
+
+        if (returnFeePoisha > 0n) {
+          await this.ledger.postBalancedEntryInTx(tx, {
+            organizationId,
+            businessId,
+            actorUserId: user?.id,
+            sourceType: JournalSourceType.COURIER_RETURN,
+            sourceId: existing.id,
+            description: `Courier Return / RTO Fee (${existing.orderNumber})`,
+            lines: [
+              {
+                accountCode: '5110',
+                debitPoisha: returnFeePoisha,
+                creditPoisha: 0n,
+                description: `Return fee (${existing.orderNumber})`,
+              },
+              {
+                accountCode: '1100',
+                debitPoisha: 0n,
+                creditPoisha: returnFeePoisha,
+                description: `Deducted from Courier Receivable (${existing.orderNumber})`,
+              },
+            ],
+          });
+        }
+
+        if (existing.shipment) {
+          await tx.shipment.update({
+            where: { id: existing.shipment.id },
+            data: {
+              status: ShipmentStatus.RETURNED,
+              returnedAt: existing.shipment.returnedAt ?? now,
+              lastSyncedAt: now,
+              ...(existing.shipment.providerStatus === 'booked' ||
+              existing.shipment.providerStatus === 'dispatched'
+                ? { providerStatus: 'returned' }
+                : {}),
+              ...(returnFeePoisha > 0n
+                ? {
+                    returnFeePoisha,
+                    postedCourierFeePoisha: { increment: returnFeePoisha },
+                  }
+                : {}),
+            },
+          });
+        }
+      }
+
+      if (
+        targetStatus === OrderStatus.CANCELLED &&
+        existing.shipment &&
+        existing.shipment.status !== ShipmentStatus.DELIVERED &&
+        existing.shipment.status !== ShipmentStatus.CANCELLED
+      ) {
+        await tx.shipment.update({
+          where: { id: existing.shipment.id },
+          data: {
+            status: ShipmentStatus.CANCELLED,
+            lastSyncedAt: now,
+          },
+        });
+      }
+
       const cancelReasonCode =
         targetStatus === OrderStatus.CANCELLED
           ? dto.cancelReasonCode?.trim() || existing.cancelReasonCode || null
@@ -1006,6 +1714,11 @@ export class OrdersService {
           stockReserved,
           stockDeducted,
           totalCogsPoisha,
+          revenuePosted,
+          vatRatePct,
+          vatMode,
+          taxableValuePoisha,
+          vatAmountPoisha,
           ...(targetStatus === OrderStatus.CANCELLED
             ? { cancelReasonCode, cancelReasonNote }
             : {}),
@@ -1018,6 +1731,9 @@ export class OrdersService {
           ...(targetStatus === OrderStatus.DELIVERED && !existing.deliveredAt
             ? { deliveredAt: now, paymentStatus: PaymentStatus.PAID }
             : {}),
+          ...(targetStatus === OrderStatus.PARTIAL_DELIVERED && !existing.deliveredAt
+            ? { deliveredAt: now, paymentStatus: PaymentStatus.PARTIAL }
+            : {}),
           ...(targetStatus === OrderStatus.RETURNED && !existing.returnedAt
             ? { returnedAt: now }
             : {}),
@@ -1028,128 +1744,6 @@ export class OrdersService {
         include: { items: true, shipment: true },
       });
     });
-
-    // 5. Auto-Post Balanced Double-Entry Accounting on DELIVERED (Idempotent via revenuePosted flag)
-    if (
-      targetStatus === OrderStatus.DELIVERED &&
-      !existing.revenuePosted &&
-      updated.totalPoisha > 0n
-    ) {
-      const lines: BalancedJournalLineInput[] = [];
-      const productRevPoisha =
-        updated.totalPoisha > updated.deliveryChargePoisha
-          ? updated.totalPoisha - updated.deliveryChargePoisha
-          : updated.totalPoisha;
-
-      if (updated.codAmountPoisha > 0n) {
-        lines.push({
-          accountCode: '1100',
-          debitPoisha: updated.codAmountPoisha,
-          creditPoisha: 0n,
-          description: `Courier COD Receivable (${updated.orderNumber})`,
-        });
-      }
-      if (updated.advancePaidPoisha > 0n) {
-        lines.push({
-          accountCode: '1020',
-          debitPoisha: updated.advancePaidPoisha,
-          creditPoisha: 0n,
-          description: `Advance Payment (${updated.orderNumber})`,
-        });
-      }
-      if (productRevPoisha > 0n) {
-        lines.push({
-          accountCode: '4000',
-          debitPoisha: 0n,
-          creditPoisha: productRevPoisha,
-          description: `Online Sales Revenue (${updated.orderNumber})`,
-        });
-      }
-      if (updated.deliveryChargePoisha > 0n) {
-        lines.push({
-          accountCode: '4030',
-          debitPoisha: 0n,
-          creditPoisha: updated.deliveryChargePoisha,
-          description: `Delivery Charge Collected (${updated.orderNumber})`,
-        });
-      }
-      if (updated.totalCogsPoisha > 0n) {
-        lines.push(
-          {
-            accountCode: '5000',
-            debitPoisha: updated.totalCogsPoisha,
-            creditPoisha: 0n,
-            description: `Historical Batch COGS (${updated.orderNumber})`,
-          },
-          {
-            accountCode: '1220',
-            debitPoisha: 0n,
-            creditPoisha: updated.totalCogsPoisha,
-            description: `Finished Goods Dispatched (${updated.orderNumber})`,
-          },
-        );
-      }
-
-      const courierFeeTotal = deliveryFeePoisha + codFeePoisha;
-      if (courierFeeTotal > 0n) {
-        lines.push(
-          {
-            accountCode: '5100',
-            debitPoisha: courierFeeTotal,
-            creditPoisha: 0n,
-            description: `Courier Delivery & COD Charge (${updated.orderNumber})`,
-          },
-          {
-            accountCode: '1100',
-            debitPoisha: 0n,
-            creditPoisha: courierFeeTotal,
-            description: `Courier Fee Deduction (${updated.orderNumber})`,
-          },
-        );
-      }
-
-      if (lines.length >= 2) {
-        await this.ledger.postBalancedEntry({
-          organizationId,
-          businessId,
-          actorUserId: user?.id,
-          sourceType: JournalSourceType.ORDER_DELIVERY,
-          sourceId: updated.id,
-          description: `Delivered Order ${updated.orderNumber}`,
-          lines,
-        });
-        await this.prisma.client.order.update({
-          where: { id: updated.id },
-          data: { revenuePosted: true },
-        });
-      }
-    }
-
-    // 6. Auto-Post Courier Return Fee Expense on RETURNED
-    if (targetStatus === OrderStatus.RETURNED && returnFeePoisha > 0n) {
-      await this.ledger.postBalancedEntry({
-        organizationId,
-        businessId,
-        actorUserId: user?.id,
-        sourceType: JournalSourceType.COURIER_RETURN,
-        sourceId: updated.id,
-        description: `Courier Return / RTO Fee (${updated.orderNumber})`,
-        lines: [
-          {
-            accountCode: '5110',
-            debitPoisha: returnFeePoisha,
-            creditPoisha: 0n,
-            description: `Return fee (${updated.orderNumber})`,
-          },
-          {
-            accountCode: '1100',
-            debitPoisha: 0n,
-            creditPoisha: returnFeePoisha,
-            description: `Deducted from Courier Receivable (${updated.orderNumber})`,
-          },
-        ],
-      });
-    }
 
     // 7. Push signed HMAC webhook back to connected websites + automated SMS lifecycle trigger
     if (
@@ -1327,6 +1921,7 @@ export class OrdersService {
           .filter((id): id is string => Boolean(id));
         const matchedVariants = await tx.productVariant.findMany({
           where: {
+            organizationId: user.organizationId,
             businessId,
             OR: [
               { sku: { in: skus } },
@@ -1433,6 +2028,53 @@ export class OrdersService {
         dto.parcelWeightGrams !== undefined
           ? dto.parcelWeightGrams
           : computedWeightGrams;
+
+      const advanceDelta = advancePaidPoisha - existing.advancePaidPoisha;
+      if (advanceDelta !== 0n && !existing.revenuePosted) {
+        const payAccount = this.getAdvancePaymentAccountCode(existing.paymentMethod);
+        const absDelta = advanceDelta > 0n ? advanceDelta : -advanceDelta;
+        await this.ledger.postBalancedEntryInTx(tx, {
+          organizationId: user.organizationId,
+          businessId,
+          actorUserId: user.id,
+          sourceType: JournalSourceType.ORDER_DELIVERY,
+          sourceId: existing.id,
+          description:
+            advanceDelta > 0n
+              ? `Additional Customer Advance received (${existing.orderNumber})`
+              : `Customer Advance reduced/refunded (${existing.orderNumber})`,
+          lines:
+            advanceDelta > 0n
+              ? [
+                  {
+                    accountCode: payAccount,
+                    debitPoisha: absDelta,
+                    creditPoisha: 0n,
+                    description: `Advance collected (${existing.orderNumber})`,
+                  },
+                  {
+                    accountCode: '2200',
+                    debitPoisha: 0n,
+                    creditPoisha: absDelta,
+                    description: `Unearned Customer Advance (${existing.orderNumber})`,
+                  },
+                ]
+              : [
+                  {
+                    accountCode: '2200',
+                    debitPoisha: absDelta,
+                    creditPoisha: 0n,
+                    description: `Customer Advance adjusted (${existing.orderNumber})`,
+                  },
+                  {
+                    accountCode: payAccount,
+                    debitPoisha: 0n,
+                    creditPoisha: absDelta,
+                    description: `Advance refunded/adjusted (${existing.orderNumber})`,
+                  },
+                ],
+        });
+      }
 
       return tx.order.update({
         where: { id: existing.id },
@@ -2081,6 +2723,246 @@ export class OrdersService {
         invoicePrefix: b.invoicePrefix,
         operationalSettings: parseOperationalSettings(b.operationalSettings),
       })),
+    };
+  }
+
+  /**
+   * P1: Record customer refund with atomic double-entry accounting.
+   * - Pre-delivery (!revenuePosted): clears Unearned Customer Advance (Dr 2200 / Cr Cash/Bank/MFS).
+   * - Post-delivery (revenuePosted): posts Sales Returns & Refunds contra-revenue (Dr 4100 / Cr Cash/Bank/MFS).
+   */
+  async recordOrderRefund(
+    user: AuthenticatedUser,
+    businessId: string,
+    orderId: string,
+    dto: CreateOrderRefundDto,
+  ) {
+    const order = await this.prisma.client.order.findFirst({
+      where: { id: orderId, organizationId: user.organizationId, businessId },
+      include: { refunds: true },
+    });
+    if (!order) throw new NotFoundException('Order not found.');
+
+    const amountPoisha = bdtToPoisha(dto.amountBdt);
+    if (amountPoisha <= 0n) {
+      throw new BadRequestException('Refund amount must be positive.');
+    }
+
+    const alreadyRefunded = order.refunds.reduce(
+      (sum, r) => sum + r.amountPoisha,
+      0n,
+    );
+    const refundCeilingPoisha = order.revenuePosted
+      ? order.totalPoisha
+      : order.advancePaidPoisha;
+
+    if (refundCeilingPoisha <= 0n) {
+      throw new BadRequestException(
+        order.revenuePosted
+          ? 'This order has zero billed total to refund.'
+          : 'This order has no collected advance deposit to refund before delivery.',
+      );
+    }
+
+    const remainingRefundable =
+      refundCeilingPoisha > alreadyRefunded
+        ? refundCeilingPoisha - alreadyRefunded
+        : 0n;
+
+    if (amountPoisha > remainingRefundable) {
+      throw new BadRequestException(
+        `Refund exceeds maximum refundable balance of ৳${(Number(remainingRefundable) / 100).toFixed(2)}.`,
+      );
+    }
+
+    const payAcct = ['1000', '1010', '1020'].includes(
+      dto.paymentAccountCode || '',
+    )
+      ? dto.paymentAccountCode!
+      : '1020';
+    const debitAcct = order.revenuePosted ? '4100' : '2200';
+    const refundDate = dto.refundDate ? new Date(dto.refundDate) : new Date();
+
+    const result = await this.prisma.client.$transaction(async (tx) => {
+      const je = await this.ledger.postBalancedEntryInTx(tx, {
+        organizationId: user.organizationId,
+        businessId,
+        actorUserId: user.id,
+        entryDate: refundDate,
+        sourceType: JournalSourceType.REVERSAL,
+        sourceId: order.id,
+        description: `Order Refund ${order.orderNumber}: ${dto.reason.trim()}`,
+        lines: [
+          {
+            accountCode: debitAcct,
+            debitPoisha: amountPoisha,
+            creditPoisha: 0n,
+            description: order.revenuePosted
+              ? `Sales refund (${order.orderNumber})`
+              : `Advance deposit refund (${order.orderNumber})`,
+          },
+          {
+            accountCode: payAcct,
+            debitPoisha: 0n,
+            creditPoisha: amountPoisha,
+            description: `Refund disbursed via ${payAcct}${dto.referenceNo ? ` [${dto.referenceNo.trim()}]` : ''}`,
+          },
+        ],
+      });
+
+      const refund = await tx.orderRefund.create({
+        data: {
+          organizationId: user.organizationId,
+          businessId,
+          orderId: order.id,
+          refundDate,
+          amountPoisha,
+          paymentAccountCode: payAcct,
+          reason: dto.reason.trim(),
+          referenceNo: dto.referenceNo?.trim() || null,
+          journalEntryId: je.id,
+          createdById: user.id,
+        },
+      });
+
+      const newTotalRefunded = alreadyRefunded + amountPoisha;
+      const nextPaymentStatus =
+        newTotalRefunded >= refundCeilingPoisha
+          ? PaymentStatus.REFUNDED
+          : order.paymentStatus;
+
+      await tx.order.update({
+        where: { id: order.id },
+        data: { paymentStatus: nextPaymentStatus },
+      });
+
+      await tx.orderNote.create({
+        data: {
+          orderId: order.id,
+          authorId: user.id,
+          callTag: 'NOTE',
+          content: `Refunded ৳${(Number(amountPoisha) / 100).toFixed(2)} via ${payAcct} (${dto.reason.trim()})${dto.referenceNo ? ` Ref: ${dto.referenceNo.trim()}` : ''}.`,
+        },
+      });
+
+      return { refund, journalEntryId: je.id, paymentStatus: nextPaymentStatus };
+    });
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      action: 'ORDER_REFUNDED',
+      entityType: 'OrderRefund',
+      entityId: result.refund.id,
+      after: {
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        amountPoisha,
+        debitAccountCode: debitAcct,
+        paymentAccountCode: payAcct,
+      },
+    });
+
+    return result;
+  }
+
+  /**
+   * P1: Create a linked exchange/replacement order referencing the original order
+   * and optionally queuing warehouse return inspection on the original order.
+   */
+  async createExchangeOrder(
+    user: AuthenticatedUser,
+    businessId: string,
+    orderId: string,
+    dto: CreateOrderExchangeDto,
+  ) {
+    const original = await this.prisma.client.order.findFirst({
+      where: { id: orderId, organizationId: user.organizationId, businessId },
+      include: {
+        returnInspections: {
+          where: { status: ReturnInspectionStatus.PENDING_INSPECTION },
+        },
+      },
+    });
+    if (!original) throw new NotFoundException('Original order not found.');
+    if (original.status === OrderStatus.CANCELLED) {
+      throw new BadRequestException(
+        'Cannot create an exchange from a cancelled order.',
+      );
+    }
+
+    const notePrefix = `[Exchange for ${original.orderNumber}]`;
+    const combinedNote = dto.reason?.trim()
+      ? `${notePrefix} ${dto.reason.trim()}`
+      : notePrefix;
+
+    const created = await this.createOrderInternal({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      parentOrderId: original.id,
+      source: original.source,
+      customerName: original.customerName,
+      customerPhone: original.customerPhone,
+      customerAddress: original.customerAddress,
+      district: original.district ?? undefined,
+      upazila: original.upazila ?? undefined,
+      customerNote: combinedNote,
+      items: dto.items,
+      deliveryChargeBdt: dto.deliveryChargeBdt ?? 0,
+      discountBdt: dto.discountBdt ?? 0,
+      paymentMethod: (dto.paymentMethod as PaymentMethod) || PaymentMethod.COD,
+      advancePaidBdt: dto.advancePaidBdt ?? 0,
+    });
+
+    let returnInspectionQueued = false;
+    if (
+      (dto.queueReturnInspection ?? true) &&
+      original.stockDeducted &&
+      original.returnInspections.length === 0
+    ) {
+      await this.prisma.client.returnInspection.create({
+        data: {
+          organizationId: user.organizationId,
+          businessId,
+          orderId: original.id,
+          status: ReturnInspectionStatus.PENDING_INSPECTION,
+          inspectionNote: `Exchange return queued for ${created.order.orderNumber}${dto.reason?.trim() ? `: ${dto.reason.trim()}` : ''}`,
+        },
+      });
+      returnInspectionQueued = true;
+    }
+
+    await this.prisma.client.orderNote.create({
+      data: {
+        orderId: original.id,
+        authorId: user.id,
+        callTag: 'NOTE',
+        content: `Exchange order ${created.order.orderNumber} created${dto.reason?.trim() ? ` (${dto.reason.trim()})` : ''}.${returnInspectionQueued ? ' Warehouse return inspection queued.' : ''}`,
+      },
+    });
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      action: 'ORDER_EXCHANGE_CREATED',
+      entityType: 'Order',
+      entityId: created.order.id,
+      after: {
+        originalOrderId: original.id,
+        originalOrderNumber: original.orderNumber,
+        exchangeOrderNumber: created.order.orderNumber,
+        returnInspectionQueued,
+      },
+    });
+
+    return {
+      exchangeOrder: created.order,
+      originalOrderId: original.id,
+      originalOrderNumber: original.orderNumber,
+      returnInspectionQueued,
     };
   }
 }

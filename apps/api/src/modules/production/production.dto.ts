@@ -99,8 +99,8 @@ export class CustomConsumptionInputDto {
   variantId: string;
 
   @ApiProperty()
-  @IsInt()
-  @Min(1)
+  @IsNumber()
+  @Min(0.01)
   plannedQuantity: number;
 
   @ApiPropertyOptional({ default: false })
@@ -159,7 +159,7 @@ export class ConsumptionOverrideDto {
   consumptionId: string;
 
   @ApiProperty()
-  @IsInt()
+  @IsNumber()
   @Min(0)
   actualConsumedQty: number;
 }
@@ -304,6 +304,18 @@ export class UpdateMtoJobDto {
   @Min(0)
   overheadCostBdt?: number;
 
+  @ApiPropertyOptional({ example: 45, description: 'Laser / machine runtime in minutes' })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  machineMinutes?: number;
+
+  @ApiPropertyOptional({ example: 0.5, description: 'Gas cylinder / consumable units used' })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  gasConsumedUnits?: number;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
@@ -315,9 +327,9 @@ export class ConsumeMtoMaterialDto {
   @IsString()
   variantId: string;
 
-  @ApiProperty()
-  @IsInt()
-  @Min(1)
+  @ApiProperty({ example: 2.5 })
+  @IsNumber()
+  @Min(0.01)
   quantity: number;
 }
 
@@ -426,6 +438,18 @@ export class CreateFabricationJobDto {
   @Min(0)
   gasConsumableCostBdt?: number;
 
+  @ApiPropertyOptional({ default: 0, example: 35, description: 'Laser / machine runtime in minutes' })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  machineMinutes?: number;
+
+  @ApiPropertyOptional({ example: 0.25, description: 'Gas cylinder fraction / units consumed' })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  gasConsumedUnits?: number;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
@@ -508,6 +532,145 @@ export class SellScrapDto {
   @IsOptional()
   @IsString()
   paymentAccountCode?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  note?: string;
+}
+
+
+export class CreateSheetRemnantDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  sourceVariantId?: string;
+
+  @ApiProperty({ example: 'MS Sheet 1.2mm Usable Offcut' })
+  @IsString()
+  materialLabel: string;
+
+  @ApiPropertyOptional({ example: 1.2 })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  thicknessMm?: number;
+
+  @ApiProperty({ example: 24 })
+  @IsNumber()
+  @Min(0.5)
+  widthInch: number;
+
+  @ApiProperty({ example: 36 })
+  @IsNumber()
+  @Min(0.5)
+  heightInch: number;
+
+  @ApiPropertyOptional({ example: 650 })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  estimatedCostBdt?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  note?: string;
+}
+
+export class UpdateSheetRemnantStatusDto {
+  @ApiProperty({ enum: ['AVAILABLE', 'CONSUMED', 'SCRAPPED'] })
+  @IsString()
+  status: 'AVAILABLE' | 'CONSUMED' | 'SCRAPPED';
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  consumedByJobId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  note?: string;
+}
+
+export class CreateCustomerMaterialLotDto {
+  @ApiProperty({ example: 'Rahim Metal Works' })
+  @IsString()
+  customerName: string;
+
+  @ApiProperty({ example: '01712345678' })
+  @IsString()
+  customerPhone: string;
+
+  @ApiProperty({ example: 'Customer-supplied 1.5mm SS 304 Mirror Sheet' })
+  @IsString()
+  materialDescription: string;
+
+  @ApiPropertyOptional({ example: 1.5 })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  thicknessMm?: number;
+
+  @ApiPropertyOptional({ default: 1 })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  sheetCount?: number;
+
+  @ApiProperty({ example: 32 })
+  @IsNumber()
+  @Min(0.01)
+  totalAreaSqFt: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  note?: string;
+}
+
+export class MoveCustomerMaterialDto {
+  @ApiProperty({ enum: ['IN_RECEIPT', 'OUT_CUT', 'OUT_RETURN', 'SCRAP'] })
+  @IsString()
+  type: 'IN_RECEIPT' | 'OUT_CUT' | 'OUT_RETURN' | 'SCRAP';
+
+  @ApiProperty({ example: 6.5 })
+  @IsNumber()
+  @Min(0.01)
+  areaSqFt: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  mtoJobTicketId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  note?: string;
+}
+
+export class RecordMtoJobPaymentDto {
+  @ApiProperty({ example: 1500 })
+  @IsNumber()
+  @Min(0.01)
+  amountBdt: number;
+
+  @ApiPropertyOptional({ default: '1000', description: '1000 Cash | 1010 Bank | 1020 MFS' })
+  @IsOptional()
+  @IsString()
+  paymentAccountCode?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  paymentDate?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  referenceNo?: string;
 
   @ApiPropertyOptional()
   @IsOptional()

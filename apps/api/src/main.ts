@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { Logger, ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
@@ -10,6 +11,7 @@ import { AllExceptionsFilter } from './common/logging/all-exceptions.filter';
 import { createHttpRequestLoggerMiddleware } from './common/logging/http-request-logger.middleware';
 import { apiNestLogger } from './common/logging/logging.module';
 import { RequestContextInterceptor } from './common/logging/request-context.interceptor';
+import { createApiRateLimitMiddleware } from './common/security/rate-limit.middleware';
 
 async function bootstrap() {
   const biznexLogger = apiNestLogger.getLogger();
@@ -23,10 +25,18 @@ async function bootstrap() {
     process.exit(1);
   });
 
-  const app = await NestFactory.create(AppModule, {
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     logger: apiNestLogger,
+    rawBody: true,
   });
   app.useLogger(apiNestLogger);
+  app.useBodyParser('json', {
+    limit: '10mb',
+    verify: (req: unknown, _res: unknown, buf: Buffer) => {
+      (req as { rawBody?: Buffer }).rawBody = buf;
+    },
+  });
+  app.useBodyParser('urlencoded', { limit: '10mb', extended: true });
 
   app.use(helmet());
   app.use(cookieParser());
@@ -43,6 +53,7 @@ async function bootstrap() {
   });
 
   app.use(createHttpRequestLoggerMiddleware(biznexLogger));
+  app.use(createApiRateLimitMiddleware());
 
   app.setGlobalPrefix('api/v1');
 
@@ -61,23 +72,30 @@ async function bootstrap() {
 
   app.useGlobalFilters(new AllExceptionsFilter(biznexLogger));
 
-  // OpenAPI / Swagger — ready for Web client & future Flutter / React Native Android APK
-  const swaggerConfig = new DocumentBuilder()
-    .setTitle('Biznex ERP API')
-    .setDescription(
-      'Multi-Business E-Commerce, Offline POS & Manufacturing ERP REST API (Integer Poisha Accounting + Multi-Tenant RBAC)',
-    )
-    .setVersion('0.1.0')
-    .addBearerAuth()
-    .build();
+  const swaggerEnabled =
+    process.env.NODE_ENV !== 'production' ||
+    process.env.ENABLE_SWAGGER === 'true';
 
-  const document = SwaggerModule.createDocument(app, swaggerConfig);
-  SwaggerModule.setup('api/docs', app, document);
+  if (swaggerEnabled) {
+    const swaggerConfig = new DocumentBuilder()
+      .setTitle('Biznex ERP API')
+      .setDescription(
+        'Multi-Business E-Commerce, Offline POS & Manufacturing ERP REST API (Integer Poisha Accounting + Multi-Tenant RBAC)',
+      )
+      .setVersion('0.1.0')
+      .addBearerAuth()
+      .build();
+
+    const document = SwaggerModule.createDocument(app, swaggerConfig);
+    SwaggerModule.setup('api/docs', app, document);
+  }
 
   const port = Number(process.env.API_PORT || 4000);
   await app.listen(port);
   logger.log(`Biznex ERP API listening on http://localhost:${port}/api/v1`);
-  logger.log(`Swagger OpenAPI Docs available at http://localhost:${port}/api/docs`);
+  if (swaggerEnabled) {
+    logger.log(`Swagger OpenAPI Docs available at http://localhost:${port}/api/docs`);
+  }
 }
 
 bootstrap();

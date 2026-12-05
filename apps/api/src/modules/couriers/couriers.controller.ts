@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   Param,
   Post,
   Query,
@@ -259,12 +260,18 @@ export class CouriersController {
   }
 
   @Post('webhooks/courier/:provider/:businessId')
-  @ApiOperation({ summary: 'Public idempotent webhook endpoint for Steadfast / Pathao / RedX' })
+  @ApiOperation({ summary: 'Authenticated idempotent webhook endpoint for Steadfast / Pathao / RedX' })
   webhook(
     @Param('provider') provider: string,
     @Param('businessId') businessId: string,
     @Body() payload: Record<string, unknown>,
+    @Headers() headers: Record<string, string | string[] | undefined>,
   ) {
-    return this.couriersService.handleWebhook(provider, businessId, payload);
+    return this.couriersService.handleWebhook(
+      provider,
+      businessId,
+      payload,
+      headers,
+    );
   }
 }

@@ -8,6 +8,7 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
+import { FiscalPeriodStatus } from '@biznex/database';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import {
   AuthenticatedUser,
@@ -203,5 +204,51 @@ export class LedgerController {
     @Body() dto: CreateBankReconciliationDto,
   ) {
     return this.ledgerService.recordReconciliation(user, businessId, dto);
+  }
+
+  @Get('periods')
+  @RequirePermissions('accounting:read')
+  @ApiOperation({ summary: 'List open and closed fiscal accounting periods (YYYY-MM)' })
+  listPeriods(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+  ) {
+    return this.ledgerService.listFiscalPeriods(user.organizationId, businessId);
+  }
+
+  @Post('periods/:periodMonth/close')
+  @RequirePermissions('accounting:post')
+  @ApiOperation({ summary: 'Close and lock a fiscal period (YYYY-MM) against backdated postings' })
+  closePeriod(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('periodMonth') periodMonth: string,
+    @Body() body?: { note?: string },
+  ) {
+    return this.ledgerService.setFiscalPeriodStatus(
+      user,
+      businessId,
+      periodMonth,
+      FiscalPeriodStatus.CLOSED,
+      body?.note,
+    );
+  }
+
+  @Post('periods/:periodMonth/reopen')
+  @RequirePermissions('accounting:post')
+  @ApiOperation({ summary: 'Reopen a previously closed fiscal period (YYYY-MM)' })
+  reopenPeriod(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('businessId') businessId: string,
+    @Param('periodMonth') periodMonth: string,
+    @Body() body?: { note?: string },
+  ) {
+    return this.ledgerService.setFiscalPeriodStatus(
+      user,
+      businessId,
+      periodMonth,
+      FiscalPeriodStatus.OPEN,
+      body?.note,
+    );
   }
 }

@@ -12,7 +12,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { bdtToPoisha, formatBdt } from '@biznex/shared';
+import { bdtToPoisha, formatBdt, formatStockQty } from '@biznex/shared';
 import { AppShell } from '@/components/AppShell';
 import { AppSelect, Badge, Button, Input, PageHeader } from '@/components/ui';
 import { useLocale } from '@/i18n/LocaleProvider';
@@ -25,8 +25,11 @@ interface PosVariant {
   variantName: string;
   posPricePoisha: string;
   retailPricePoisha: string;
+  stockUnit?: string;
+  quantityScale?: number;
   quantityAvailable: number;
-  product: { name: string; category?: string | null; isBundle: boolean };
+  displayQuantityAvailable?: number;
+  product: { name: string; category?: string | null; isBundle: boolean; itemType?: string };
 }
 
 interface CartItem {
@@ -79,8 +82,10 @@ export function PosClient({ businessId }: { businessId: string }) {
 
   async function searchCatalog(q?: string) {
     try {
+      const qs = new URLSearchParams({ channel: 'POS' });
+      if (q && q.trim()) qs.set('q', q.trim());
       const res = await apiRequest<PosVariant[]>(
-        `/businesses/${businessId}/catalog/variants/search${q ? `?q=${encodeURIComponent(q)}` : ''}`,
+        `/businesses/${businessId}/catalog/variants/search?${qs.toString()}`,
       );
       setVariants(res);
     } catch (err) {
@@ -356,7 +361,12 @@ export function PosClient({ businessId }: { businessId: string }) {
                       {v.sku}
                     </span>
                     <Badge variant={v.quantityAvailable > 0 ? 'success' : 'destructive'}>
-                      Stock: {v.quantityAvailable}
+                      Stock:{' '}
+                      {formatStockQty(
+                        v.quantityAvailable,
+                        v.stockUnit || 'pcs',
+                        v.quantityScale || 1,
+                      )}
                     </Badge>
                   </div>
                   <p className="mt-2 line-clamp-2 whitespace-normal text-sm font-bold text-foreground">

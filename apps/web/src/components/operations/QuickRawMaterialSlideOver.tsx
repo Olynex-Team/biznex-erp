@@ -11,6 +11,7 @@ import {
   Input,
   Label,
   SlideOver,
+  Switch,
 } from '@/components/ui';
 import { apiRequest } from '@/lib/api';
 
@@ -45,6 +46,7 @@ export function QuickRawMaterialSlideOver({
   const [purchaseUnit, setPurchaseUnit] = useState('sheet');
   const [multiplier, setMultiplier] = useState('32');
   const [sellingRateBdt, setSellingRateBdt] = useState('0');
+  const [isSellableInPos, setIsSellableInPos] = useState(false);
 
   const [openingQty, setOpeningQty] = useState('');
   const [totalBillBdt, setTotalBillBdt] = useState('');
@@ -77,6 +79,7 @@ export function QuickRawMaterialSlideOver({
   function resetForm() {
     setName('');
     setSellingRateBdt('0');
+    setIsSellableInPos(false);
     setOpeningQty('');
     setTotalBillBdt('');
     setPayAcct('1000');
@@ -92,6 +95,10 @@ export function QuickRawMaterialSlideOver({
     setSaving(true);
     try {
       const sku = buildQuickSku(name.trim());
+      const itemType =
+        category === 'Packaging' ? 'PACKAGING_MATERIAL' : 'RAW_MATERIAL';
+      const inventoryAccountCode =
+        category === 'Packaging' ? '1230' : '1200';
       const created = await apiRequest<{
         id: string;
         name: string;
@@ -102,6 +109,13 @@ export function QuickRawMaterialSlideOver({
           name: name.trim(),
           category,
           sourcingMode: 'PURCHASED',
+          itemType,
+          inventoryAccountCode,
+          trackInventory: true,
+          isSellableInPos,
+          isSellableOnline: false,
+          isPurchasable: true,
+          isConsumableInBom: true,
           lowStockAlertAt: stockUnit === 'sqft' ? 64 : 20,
           variants: [
             {
@@ -268,6 +282,21 @@ export function QuickRawMaterialSlideOver({
             <p className="text-xs text-muted-foreground">
               For Cutnex sheets sold by sq.ft. (auto-fills Laser Job Counter). Leave 0 for Khamari internal raw materials.
             </p>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-muted/35 p-3 sm:col-span-2">
+            <div>
+              <p className="font-semibold text-foreground">
+                Allow Direct POS Counter Sale (Optional)
+              </p>
+              <p className="text-xs text-muted-foreground">
+                Off by default so factory raw materials &amp; packaging stay hidden from Showroom POS and online storefronts.
+              </p>
+            </div>
+            <Switch
+              checked={isSellableInPos}
+              onCheckedChange={setIsSellableInPos}
+            />
           </div>
         </div>
 

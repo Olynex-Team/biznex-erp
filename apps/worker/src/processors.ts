@@ -9,6 +9,7 @@ import {
   OrderStatus,
   Prisma,
   ShipmentStatus,
+  WebhookDeliveryStatus,
 } from '@biznex/database';
 import { normalizeBdPhone } from '@biznex/shared';
 import { BIZNEX_QUEUES } from './queues.constants';
@@ -60,7 +61,9 @@ export class WebhookDeliveryProcessor extends WorkerHost {
 
   async process(
     job: Job<{
+      organizationId?: string;
       businessId: string;
+      connectorId?: string;
       event: string;
       targetUrl?: string;
       payload?: Record<string, unknown>;
@@ -72,6 +75,7 @@ export class WebhookDeliveryProcessor extends WorkerHost {
           businessId: job.data.businessId,
           isActive: true,
           webhookUrl: { not: null },
+          ...(job.data.connectorId ? { id: job.data.connectorId } : {}),
           ...(job.data.targetUrl ? { webhookUrl: job.data.targetUrl } : {}),
         },
       });
@@ -80,17 +84,21 @@ export class WebhookDeliveryProcessor extends WorkerHost {
         return { deliveredCount: 0 };
       }
 
-      const bodyJson = JSON.stringify({
+      const envelope: Record<string, unknown> = {
         event: job.data.event,
+        type: job.data.event,
+        timestamp: new Date().toISOString(),
         businessId: job.data.businessId,
         ...(job.data.payload ?? {}),
-        deliveredAt: new Date().toISOString(),
-      });
+      };
+      const bodyJson = JSON.stringify(envelope);
 
       const outboundLogger = workerNestLogger
         .getLogger()
         .child('WebhookDelivery');
       let deliveredCount = 0;
+      const attemptCount = (job.attemptsMade ?? 0) + 1;
+
       for (const conn of connectors) {
         if (!conn.webhookUrl) continue;
         let signature = '';
@@ -107,35 +115,73 @@ export class WebhookDeliveryProcessor extends WorkerHost {
           signature = signHmacSha256(secret, bodyJson);
         }
 
-        const res = await loggedFetch(
-          outboundLogger,
-          conn.webhookUrl,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              ...(signature ? { 'X-Biznex-Signature': signature } : {}),
-            },
-            body: bodyJson,
-            signal: AbortSignal.timeout(8000),
-          },
-          {
-            provider: 'WEBHOOK',
-            target: conn.domain,
-            propagateRequestId: true,
-          },
-        );
+        const startedAt = Date.now();
+        let httpStatus: number | null = null;
+        let responseSnippet: string | null = null;
+        let status: WebhookDeliveryStatus = WebhookDeliveryStatus.FAILED;
+        let failureMessage: string | null = null;
 
-        if (!res.ok) {
-          throw new Error(
-            `Webhook delivery to ${conn.webhookUrl} failed with HTTP ${res.status}`,
+        try {
+          const res = await loggedFetch(
+            outboundLogger,
+            conn.webhookUrl,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Biznex-Event': job.data.event,
+                ...(signature ? { 'X-Biznex-Signature': signature } : {}),
+              },
+              body: bodyJson,
+              signal: AbortSignal.timeout(8000),
+            },
+            {
+              provider: 'WEBHOOK',
+              target: conn.domain,
+              propagateRequestId: true,
+            },
           );
+          httpStatus = res.status;
+          const responseText = await res.text().catch(() => '');
+          responseSnippet = (responseText || `HTTP ${res.status}`).slice(0, 500);
+          if (res.ok) {
+            status = WebhookDeliveryStatus.SUCCESS;
+          } else {
+            failureMessage = `Webhook delivery to ${conn.webhookUrl} failed with HTTP ${res.status}`;
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          responseSnippet = msg.slice(0, 500);
+          failureMessage = `Webhook delivery to ${conn.webhookUrl} threw: ${msg}`;
         }
+
+        const durationMs = Math.max(0, Date.now() - startedAt);
+
+        await this.prisma.client.webhookDeliveryLog.create({
+          data: {
+            organizationId: conn.organizationId,
+            businessId: conn.businessId,
+            connectorId: conn.id,
+            eventName: job.data.event,
+            targetUrl: conn.webhookUrl,
+            payloadJson: envelope as Prisma.InputJsonValue,
+            status,
+            httpStatus,
+            responseSnippet,
+            durationMs,
+            attemptCount,
+          },
+        });
 
         await this.prisma.client.websiteConnector.update({
           where: { id: conn.id },
           data: { lastEventAt: new Date() },
         });
+
+        if (failureMessage) {
+          throw new Error(failureMessage);
+        }
+
         deliveredCount++;
       }
 
@@ -411,6 +457,98 @@ export class CourierSyncProcessor extends WorkerHost {
         `Courier sync job #${job.id} synced ${syncedCount}/${activeShipments.length} Steadfast shipment(s).`,
       );
       return { syncedCount };
+    });
+  }
+}
+
+@Processor(BIZNEX_QUEUES.REPORT_EXPORT)
+export class ReportExportProcessor extends WorkerHost {
+  private readonly logger = new Logger(ReportExportProcessor.name);
+
+  constructor(private readonly prisma: WorkerPrismaService) {
+    super();
+  }
+
+  async process(
+    job: Job<{
+      organizationId: string;
+      businessId: string;
+      actorUserId: string;
+      reportType: 'TRIAL_BALANCE' | 'PNL_SUMMARY' | 'INVENTORY_VALUATION';
+      from?: string;
+      to?: string;
+    }>,
+  ): Promise<{ reportType: string; totalDebitPoisha: string; totalCreditPoisha: string; rowCount: number }> {
+    return runLoggedJob(BIZNEX_QUEUES.REPORT_EXPORT, job, async () => {
+      const { organizationId, businessId, actorUserId, reportType, from, to } =
+        job.data;
+
+      let totalDebit = 0n;
+      let totalCredit = 0n;
+      let rowCount = 0;
+
+      if (reportType === 'INVENTORY_VALUATION') {
+        const batches = await this.prisma.client.stockBatch.findMany({
+          where: { organizationId, businessId, remainingQuantity: { gt: 0 } },
+          select: { remainingQuantity: true, unitCostPoisha: true },
+        });
+        rowCount = batches.length;
+        for (const b of batches) {
+          totalDebit += BigInt(b.remainingQuantity) * b.unitCostPoisha;
+        }
+        totalCredit = totalDebit;
+      } else {
+        const dateFilter: Prisma.DateTimeFilter = {};
+        if (from) dateFilter.gte = new Date(from);
+        if (to) dateFilter.lte = new Date(to);
+
+        const lines = await this.prisma.client.journalLine.groupBy({
+          by: ['accountId'],
+          where: {
+            journalEntry: {
+              organizationId,
+              businessId,
+              ...(from || to ? { entryDate: dateFilter } : {}),
+            },
+          },
+          _sum: { debitPoisha: true, creditPoisha: true },
+        });
+        rowCount = lines.length;
+        for (const l of lines) {
+          totalDebit += l._sum?.debitPoisha ?? 0n;
+          totalCredit += l._sum?.creditPoisha ?? 0n;
+        }
+      }
+
+      await this.prisma.client.auditLog.create({
+        data: {
+          organizationId,
+          businessId,
+          actorUserId,
+          action: 'ASYNC_REPORT_EXPORTED',
+          entityType: 'ReportExport',
+          entityId: String(job.id ?? reportType),
+          afterJson: {
+            reportType,
+            from: from ?? null,
+            to: to ?? null,
+            rowCount,
+            totalDebitPoisha: totalDebit.toString(),
+            totalCreditPoisha: totalCredit.toString(),
+            balanced: totalDebit === totalCredit,
+          },
+        },
+      });
+
+      this.logger.log(
+        `Async report export #${job.id} (${reportType}) completed: ${rowCount} rows.`,
+      );
+      return {
+        reportType,
+        totalDebitPoisha: totalDebit.toString(),
+        totalCreditPoisha: totalCredit.toString(),
+        rowCount,
+      };
     });
   }
 }

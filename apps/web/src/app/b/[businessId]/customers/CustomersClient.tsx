@@ -8,9 +8,11 @@ import {
   Download,
   MessageCircle,
   Phone,
+  Repeat,
   Search,
   ShieldCheck,
   ShieldOff,
+  TrendingUp,
   Users,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -26,6 +28,9 @@ import {
   PageHeader,
   SlideOver,
   StatusBadge,
+  Tabs,
+  TabsList,
+  TabsTrigger,
   exportToCsv,
 } from '@/components/ui';
 import { apiRequest } from '@/lib/api';
@@ -91,6 +96,32 @@ interface CustomerDetail360 {
   }>;
 }
 
+interface CustomerCohortReport {
+  summary: {
+    uniqueDeliveredCustomers: number;
+    repeatCustomers: number;
+    repeatPurchaseRatePct: number;
+    totalDeliveredOrders: number;
+    totalDeliveredRevenuePoisha: string;
+    newCustomerRevenuePoisha: string;
+    repeatCustomerRevenuePoisha: string;
+    repeatRevenueSharePct: number;
+    averageOrderValuePoisha: string;
+    averageOrdersPerCustomer: number;
+    averageLtvPoisha: string;
+  };
+  cohorts: Array<{
+    cohortMonth: string;
+    acquiredCustomers: number;
+    cohortRevenuePoisha: string;
+    retentionPctByMonth: Array<{
+      monthOffset: number;
+      retainedCustomers: number;
+      pct: number;
+    }>;
+  }>;
+}
+
 const SEGMENTS = [
   { key: 'ALL', label: 'All Customers' },
   { key: 'REPEAT_BUYERS', label: 'Repeat Buyers (2+)' },
@@ -101,7 +132,11 @@ const SEGMENTS = [
 ];
 
 export function CustomersClient({ businessId }: { businessId: string }) {
+  const [view, setView] = useState<'DIRECTORY' | 'COHORTS'>('DIRECTORY');
   const [data, setData] = useState<CustomersResponse | null>(null);
+  const [cohortData, setCohortData] = useState<CustomerCohortReport | null>(null);
+  const [cohortMonths, setCohortMonths] = useState('6');
+  const [cohortLoading, setCohortLoading] = useState(false);
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const [riskFilter, setRiskFilter] = useState('ALL');
@@ -127,9 +162,29 @@ export function CustomersClient({ businessId }: { businessId: string }) {
     }
   }
 
+  async function loadCohorts(months = cohortMonths) {
+    setCohortLoading(true);
+    try {
+      const res = await apiRequest<CustomerCohortReport>(
+        `/businesses/${businessId}/customers/cohorts?months=${months}`,
+      );
+      setCohortData(res);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to load cohort retention');
+    } finally {
+      setCohortLoading(false);
+    }
+  }
+
   useEffect(() => {
     load(page);
   }, [businessId, page, riskFilter, segment]);
+
+  useEffect(() => {
+    if (view === 'COHORTS') {
+      void loadCohorts(cohortMonths);
+    }
+  }, [businessId, view, cohortMonths]);
 
   async function openDetail(c: CustomerCrmRow) {
     setSelectedCustomer(c);
@@ -189,42 +244,177 @@ export function CustomersClient({ businessId }: { businessId: string }) {
       <div className="space-y-4">
         <PageHeader
           title="Customer CRM & Retargeting Segments"
-          subtitle="Lifetime spend, delivery reliability vs BDCourier score, repeat segments & Meta Custom Audience export"
+          subtitle="Lifetime spend, cohort repeat retention, delivery reliability vs BDCourier score & Meta Custom Audience export"
           actions={
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() =>
-                exportToCsv(
-                  'customers-meta-audience.csv',
-                  [
-                    'phone',
-                    'fn',
-                    'ct',
-                    'country',
-                    'total_orders',
-                    'delivered_orders',
-                    'lifetime_spend_bdt',
-                    'risk_tier',
-                  ],
-                  items.map((c) => [
-                    `88${c.normalizedPhone}`,
-                    c.latestName,
-                    c.latestDistrict || '',
-                    'BD',
-                    c.totalOrders,
-                    c.deliveredCount,
-                    poishaToBdt(c.lifetimeSpendPoisha),
-                    c.riskTier,
-                  ]),
-                )
-              }
-            >
-              <Download className="h-4 w-4" /> Export Meta Audience CSV
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Tabs
+                value={view}
+                onValueChange={(v) => setView(v as 'DIRECTORY' | 'COHORTS')}
+              >
+                <TabsList>
+                  <TabsTrigger value="DIRECTORY">Customer Directory</TabsTrigger>
+                  <TabsTrigger value="COHORTS">Cohort Retention &amp; LTV</TabsTrigger>
+                </TabsList>
+              </Tabs>
+              {view === 'DIRECTORY' ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() =>
+                    exportToCsv(
+                      'customers-meta-audience.csv',
+                      [
+                        'phone',
+                        'fn',
+                        'ct',
+                        'country',
+                        'total_orders',
+                        'delivered_orders',
+                        'lifetime_spend_bdt',
+                        'risk_tier',
+                      ],
+                      items.map((c) => [
+                        `88${c.normalizedPhone}`,
+                        c.latestName,
+                        c.latestDistrict || '',
+                        'BD',
+                        c.totalOrders,
+                        c.deliveredCount,
+                        poishaToBdt(c.lifetimeSpendPoisha),
+                        c.riskTier,
+                      ]),
+                    )
+                  }
+                >
+                  <Download className="h-4 w-4" /> Export Meta Audience CSV
+                </Button>
+              ) : (
+                <AppSelect
+                  value={cohortMonths}
+                  onValueChange={setCohortMonths}
+                  options={[
+                    { value: '6', label: 'Last 6 Cohorts' },
+                    { value: '12', label: 'Last 12 Cohorts' },
+                  ]}
+                  triggerClassName="w-40"
+                />
+              )}
+            </div>
           }
         />
 
+        {view === 'COHORTS' ? (
+          <div className="space-y-4">
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <KpiCard
+                label="Average Customer LTV"
+                value={formatBdt(cohortData?.summary.averageLtvPoisha ?? '0')}
+                icon={TrendingUp}
+                sub={`${cohortData?.summary.averageOrdersPerCustomer ?? 0} orders/customer · ${cohortData?.summary.uniqueDeliveredCustomers ?? 0} delivered buyers`}
+              />
+              <KpiCard
+                label="Repeat Purchase Rate"
+                value={`${cohortData?.summary.repeatPurchaseRatePct ?? 0}%`}
+                icon={Repeat}
+                tone="teal"
+                sub={`${cohortData?.summary.repeatCustomers ?? 0} repeat customers`}
+              />
+              <KpiCard
+                label="Average Order Value (AOV)"
+                value={formatBdt(cohortData?.summary.averageOrderValuePoisha ?? '0')}
+                sub={`${cohortData?.summary.totalDeliveredOrders ?? 0} delivered orders`}
+              />
+              <KpiCard
+                label="Repeat Revenue Share"
+                value={`${cohortData?.summary.repeatRevenueSharePct ?? 0}%`}
+                tone="indigo"
+                sub={`Repeat: ${formatBdt(cohortData?.summary.repeatCustomerRevenuePoisha ?? '0')} · New: ${formatBdt(cohortData?.summary.newCustomerRevenuePoisha ?? '0')}`}
+              />
+            </div>
+
+            <div className="overflow-x-auto rounded-xl border border-border bg-card p-5 shadow-xs">
+              <div className="mb-4">
+                <h3 className="text-base font-bold text-foreground">
+                  Monthly Acquisition Cohort Retention Matrix (M0 to M+5)
+                </h3>
+                <p className="text-sm text-muted-foreground">
+                  Tracks delivered buyers grouped by their first purchase month (Asia/Dhaka) and the % returning in subsequent months
+                </p>
+              </div>
+              {cohortLoading ? (
+                <p className="py-8 text-center text-sm text-muted-foreground">
+                  Computing cohort retention matrix...
+                </p>
+              ) : !cohortData || cohortData.cohorts.length === 0 ? (
+                <EmptyState
+                  icon={Repeat}
+                  title="No delivered customer cohorts yet"
+                  description="Once delivered orders accumulate with customer phone numbers, monthly acquisition cohorts and repeat retention % will appear here."
+                />
+              ) : (
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-border bg-muted/60 text-xs uppercase text-muted-foreground">
+                    <tr>
+                      <th className="px-3.5 py-2.5 font-semibold">Cohort Month</th>
+                      <th className="px-3.5 py-2.5 text-right font-semibold">Acquired</th>
+                      <th className="px-3.5 py-2.5 text-right font-semibold">Cohort Revenue</th>
+                      <th className="px-3 py-2.5 text-center font-semibold">M0</th>
+                      <th className="px-3 py-2.5 text-center font-semibold">M+1</th>
+                      <th className="px-3 py-2.5 text-center font-semibold">M+2</th>
+                      <th className="px-3 py-2.5 text-center font-semibold">M+3</th>
+                      <th className="px-3 py-2.5 text-center font-semibold">M+4</th>
+                      <th className="px-3 py-2.5 text-center font-semibold">M+5</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/70 font-mono">
+                    {cohortData.cohorts.map((row) => (
+                      <tr key={row.cohortMonth} className="hover:bg-muted/30">
+                        <td className="px-3.5 py-2.5 font-bold text-foreground">
+                          {row.cohortMonth}
+                        </td>
+                        <td className="px-3.5 py-2.5 text-right font-semibold">
+                          {row.acquiredCustomers}
+                        </td>
+                        <td className="px-3.5 py-2.5 text-right text-teal-700 dark:text-teal-400">
+                          {formatBdt(row.cohortRevenuePoisha)}
+                        </td>
+                        {row.retentionPctByMonth.map((cell) => {
+                          const cellTone =
+                            cell.monthOffset === 0
+                              ? 'bg-slate-900/10 text-foreground dark:bg-slate-100/15'
+                              : cell.pct >= 30
+                                ? 'bg-teal-600/25 text-teal-900 dark:text-teal-200 font-bold'
+                                : cell.pct >= 15
+                                  ? 'bg-teal-500/15 text-teal-800 dark:text-teal-300 font-semibold'
+                                  : cell.pct > 0
+                                    ? 'bg-teal-500/8 text-teal-700 dark:text-teal-400'
+                                    : 'text-muted-foreground/50';
+                          return (
+                            <td key={cell.monthOffset} className="px-2 py-2 text-center">
+                              <div className={`rounded-md px-2 py-1 text-xs ${cellTone}`}>
+                                {cell.pct > 0 ? (
+                                  <>
+                                    <span>{cell.pct}%</span>
+                                    <span className="ml-1 opacity-70">
+                                      ({cell.retainedCustomers})
+                                    </span>
+                                  </>
+                                ) : (
+                                  '—'
+                                )}
+                              </div>
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        ) : (
+          <>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
           <KpiCard label="Total Customers" value={summary?.totalCustomers ?? 0} icon={Users} />
           <KpiCard
@@ -493,6 +683,8 @@ export function CustomersClient({ businessId }: { businessId: string }) {
             </div>
           </div>
         </div>
+          </>
+        )}
       </div>
 
       {/* Customer 360° SlideOver */}

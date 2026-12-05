@@ -1,9 +1,11 @@
 import {
+  BadRequestException,
   ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import {
+  ApprovalStatus,
   ExpenseCategory,
   JournalSourceType,
   MtoJobStatus,
@@ -21,9 +23,10 @@ import {
 } from '@biznex/shared';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
+import { resolveOverviewPeriod } from '../../common/utils/date-period.util';
 import { LedgerService } from '../ledger/ledger.service';
 import { AuthenticatedUser } from '../../common/auth/auth.decorators';
-import { CreateExpenseDto } from './expenses.dto';
+import { CreateExpenseDto, RejectApprovalDto } from './expenses.dto';
 import {
   computeBusinessHealthScore,
   computeReorderForecast,
@@ -77,19 +80,38 @@ export class ExpensesService {
   async listExpenses(organizationId: string, businessId: string) {
     const items = await this.prisma.client.expense.findMany({
       where: { organizationId, businessId },
-      include: { createdBy: { select: { fullName: true } } },
+      include: {
+        createdBy: { select: { fullName: true } },
+        approvedBy: { select: { fullName: true } },
+        voidedBy: { select: { fullName: true } },
+      },
       orderBy: [{ expenseDate: 'desc' }, { createdAt: 'desc' }],
-      take: 200,
+      take: 250,
     });
 
-    const totalPoisha = items.reduce((s, e) => s + e.amountPoisha, 0n);
+    const activeItems = items.filter((e) => e.approvalStatus === ApprovalStatus.APPROVED);
+    const pendingItems = items.filter(
+      (e) => e.approvalStatus === ApprovalStatus.PENDING_APPROVAL,
+    );
+
+    const totalPoisha = activeItems.reduce((s, e) => s + e.amountPoisha, 0n);
+    const pendingApprovalPoisha = pendingItems.reduce(
+      (s, e) => s + e.amountPoisha,
+      0n,
+    );
     const byCategory: Record<string, bigint> = {};
-    for (const item of items) {
+    for (const item of activeItems) {
       byCategory[item.category] =
         (byCategory[item.category] ?? 0n) + item.amountPoisha;
     }
 
-    return { items, totalPoisha, byCategory };
+    return {
+      items,
+      totalPoisha,
+      byCategory,
+      pendingApprovalCount: pendingItems.length,
+      pendingApprovalPoisha,
+    };
   }
 
   async createExpense(
@@ -101,49 +123,102 @@ export class ExpensesService {
     const category = dto.category as ExpenseCategory;
     const expenseAccountCode = CATEGORY_TO_ACCOUNT_CODE[category] || '6900';
     const payCode = dto.paymentAccountCode || '1000';
+    const expenseDate = new Date(dto.expenseDate);
 
-    const journal = await this.ledger.postBalancedEntry({
+    const biz = await this.prisma.client.business.findFirst({
+      where: { id: businessId, organizationId: user.organizationId },
+      select: { operationalSettings: true },
+    });
+    const opSettings = parseOperationalSettings(biz?.operationalSettings);
+    const thresholdBdt = opSettings.expenseApprovalThresholdBdt || 0;
+    const requiresApproval =
+      thresholdBdt > 0 && dto.amountBdt > thresholdBdt && !user.isSuperAdmin;
+
+    const created = await this.prisma.client.$transaction(async (tx) => {
+      if (requiresApproval) {
+        return tx.expense.create({
+          data: {
+            organizationId: user.organizationId,
+            businessId,
+            expenseDate,
+            category,
+            accountCode: expenseAccountCode,
+            paymentAccountCode: payCode,
+            amountPoisha,
+            vendorName: dto.vendorName?.trim() || null,
+            title: dto.title.trim(),
+            note: dto.note?.trim() || null,
+            attachmentUrl: dto.attachmentUrl?.trim() || null,
+            approvalStatus: ApprovalStatus.PENDING_APPROVAL,
+            journalEntryId: null,
+            createdById: user.id,
+          },
+        });
+      }
+
+      const journal = await this.ledger.postBalancedEntryInTx(tx, {
+        organizationId: user.organizationId,
+        businessId,
+        actorUserId: user.id,
+        sourceType: JournalSourceType.EXPENSE,
+        entryDate: expenseDate,
+        description: `Expense (${category}): ${dto.title}`,
+        lines: [
+          {
+            accountCode: expenseAccountCode,
+            debitPoisha: amountPoisha,
+            creditPoisha: 0n,
+            description: dto.title,
+          },
+          {
+            accountCode: payCode,
+            debitPoisha: 0n,
+            creditPoisha: amountPoisha,
+            description: `Paid via ${payCode}`,
+          },
+        ],
+      });
+
+      return tx.expense.create({
+        data: {
+          organizationId: user.organizationId,
+          businessId,
+          expenseDate,
+          category,
+          accountCode: expenseAccountCode,
+          paymentAccountCode: payCode,
+          amountPoisha,
+          vendorName: dto.vendorName?.trim() || null,
+          title: dto.title.trim(),
+          note: dto.note?.trim() || null,
+          attachmentUrl: dto.attachmentUrl?.trim() || null,
+          approvalStatus: ApprovalStatus.APPROVED,
+          approvedById: user.id,
+          approvedAt: new Date(),
+          journalEntryId: journal.id,
+          createdById: user.id,
+        },
+      });
+    });
+
+    await this.audit.log({
       organizationId: user.organizationId,
       businessId,
       actorUserId: user.id,
-      sourceType: JournalSourceType.EXPENSE,
-      entryDate: new Date(dto.expenseDate),
-      description: `Expense (${category}): ${dto.title}`,
-      lines: [
-        {
-          accountCode: expenseAccountCode,
-          debitPoisha: amountPoisha,
-          creditPoisha: 0n,
-          description: dto.title,
-        },
-        {
-          accountCode: payCode,
-          debitPoisha: 0n,
-          creditPoisha: amountPoisha,
-          description: `Paid via ${payCode}`,
-        },
-      ],
-    });
-
-    return this.prisma.client.expense.create({
-      data: {
-        organizationId: user.organizationId,
-        businessId,
-        expenseDate: new Date(dto.expenseDate),
-        category,
-        accountCode: expenseAccountCode,
-        paymentAccountCode: payCode,
-        amountPoisha,
-        vendorName: dto.vendorName?.trim() || null,
-        title: dto.title.trim(),
-        note: dto.note?.trim() || null,
-        journalEntryId: journal.id,
-        createdById: user.id,
+      action: requiresApproval ? 'EXPENSE_SUBMITTED_FOR_APPROVAL' : 'EXPENSE_POSTED',
+      entityType: 'Expense',
+      entityId: created.id,
+      after: {
+        title: created.title,
+        amountPoisha: created.amountPoisha,
+        approvalStatus: created.approvalStatus,
       },
     });
+
+    return created;
   }
 
-  async deleteExpense(
+  async approveExpense(
     user: AuthenticatedUser,
     businessId: string,
     expenseId: string,
@@ -153,66 +228,234 @@ export class ExpensesService {
       where: { id: expenseId, organizationId: user.organizationId, businessId },
     });
     if (!expense) throw new NotFoundException('Expense entry not found.');
-
-    if (expense.journalEntryId) {
-      const je = await this.prisma.client.journalEntry.findFirst({
-        where: {
-          id: expense.journalEntryId,
-          organizationId: user.organizationId,
-          businessId,
-        },
-        include: { lines: { include: { account: { select: { code: true } } } } },
-      });
-      if (je && je.lines.length >= 2) {
-        await this.ledger.postBalancedEntry({
-          organizationId: user.organizationId,
-          businessId,
-          actorUserId: user.id,
-          sourceType: JournalSourceType.REVERSAL,
-          sourceId: je.id,
-          description: `Reversal of deleted expense: ${expense.title}`,
-          lines: je.lines.map((l) => ({
-            accountCode: l.account.code,
-            debitPoisha: l.creditPoisha,
-            creditPoisha: l.debitPoisha,
-            description: `Expense deletion reversal (${expense.title})`,
-          })),
-        });
-      }
+    if (expense.approvalStatus !== ApprovalStatus.PENDING_APPROVAL) {
+      throw new BadRequestException(
+        `Expense is already in status ${expense.approvalStatus}.`,
+      );
     }
 
-    await this.prisma.client.expense.delete({ where: { id: expense.id } });
+    const updated = await this.prisma.client.$transaction(async (tx) => {
+      const journal = await this.ledger.postBalancedEntryInTx(tx, {
+        organizationId: user.organizationId,
+        businessId,
+        actorUserId: user.id,
+        sourceType: JournalSourceType.EXPENSE,
+        entryDate: expense.expenseDate,
+        description: `Approved Expense (${expense.category}): ${expense.title}`,
+        lines: [
+          {
+            accountCode: expense.accountCode,
+            debitPoisha: expense.amountPoisha,
+            creditPoisha: 0n,
+            description: expense.title,
+          },
+          {
+            accountCode: expense.paymentAccountCode,
+            debitPoisha: 0n,
+            creditPoisha: expense.amountPoisha,
+            description: `Paid via ${expense.paymentAccountCode}`,
+          },
+        ],
+      });
+
+      return tx.expense.update({
+        where: { id: expense.id },
+        data: {
+          approvalStatus: ApprovalStatus.APPROVED,
+          approvedById: user.id,
+          approvedAt: new Date(),
+          journalEntryId: journal.id,
+        },
+      });
+    });
 
     await this.audit.log({
       organizationId: user.organizationId,
       businessId,
       actorUserId: user.id,
-      action: 'EXPENSE_DELETED',
+      action: 'EXPENSE_APPROVED',
+      entityType: 'Expense',
+      entityId: expense.id,
+      after: {
+        title: expense.title,
+        amountPoisha: expense.amountPoisha,
+        journalEntryId: updated.journalEntryId,
+      },
+    });
+
+    return updated;
+  }
+
+  async rejectExpense(
+    user: AuthenticatedUser,
+    businessId: string,
+    expenseId: string,
+    dto: RejectApprovalDto,
+  ) {
+    await this.assertBusinessAccess(user, businessId);
+    const expense = await this.prisma.client.expense.findFirst({
+      where: { id: expenseId, organizationId: user.organizationId, businessId },
+    });
+    if (!expense) throw new NotFoundException('Expense entry not found.');
+    if (expense.approvalStatus !== ApprovalStatus.PENDING_APPROVAL) {
+      throw new BadRequestException(
+        `Only PENDING_APPROVAL expenses can be rejected (current: ${expense.approvalStatus}).`,
+      );
+    }
+
+    const updated = await this.prisma.client.expense.update({
+      where: { id: expense.id },
+      data: {
+        approvalStatus: ApprovalStatus.REJECTED,
+        approvedById: user.id,
+        approvedAt: new Date(),
+        rejectedReason: dto.reason.trim(),
+      },
+    });
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      action: 'EXPENSE_REJECTED',
+      entityType: 'Expense',
+      entityId: expense.id,
+      after: { rejectedReason: updated.rejectedReason },
+    });
+
+    return updated;
+  }
+
+  /**
+   * P2 Soft-Void: Never hard-deletes financial expense rows.
+   * Marks approvalStatus = VOIDED and posts an immutable reversal journal entry if posted to GL.
+   */
+  async voidExpense(
+    user: AuthenticatedUser,
+    businessId: string,
+    expenseId: string,
+    reason: string,
+  ) {
+    await this.assertBusinessAccess(user, businessId);
+    const expense = await this.prisma.client.expense.findFirst({
+      where: { id: expenseId, organizationId: user.organizationId, businessId },
+    });
+    if (!expense) throw new NotFoundException('Expense entry not found.');
+    if (expense.approvalStatus === ApprovalStatus.VOIDED) {
+      throw new BadRequestException('This expense has already been voided.');
+    }
+
+    const cleanReason = reason?.trim() || 'Voided by operator';
+
+    const updated = await this.prisma.client.$transaction(async (tx) => {
+      let voidJournalEntryId: string | null = null;
+      if (expense.journalEntryId) {
+        const je = await tx.journalEntry.findFirst({
+          where: {
+            id: expense.journalEntryId,
+            organizationId: user.organizationId,
+            businessId,
+          },
+          include: { lines: { include: { account: { select: { code: true } } } } },
+        });
+        if (je && je.lines.length >= 2) {
+          const rev = await this.ledger.postBalancedEntryInTx(tx, {
+            organizationId: user.organizationId,
+            businessId,
+            actorUserId: user.id,
+            sourceType: JournalSourceType.REVERSAL,
+            sourceId: je.id,
+            description: `Void Reversal of Expense: ${expense.title} (${cleanReason})`,
+            lines: je.lines.map((l) => ({
+              accountCode: l.account.code,
+              debitPoisha: l.creditPoisha,
+              creditPoisha: l.debitPoisha,
+              description: `Expense void reversal (${expense.title})`,
+            })),
+          });
+          voidJournalEntryId = rev.id;
+        }
+      }
+
+      return tx.expense.update({
+        where: { id: expense.id },
+        data: {
+          approvalStatus: ApprovalStatus.VOIDED,
+          voidedAt: new Date(),
+          voidedById: user.id,
+          voidReason: cleanReason,
+          voidJournalEntryId,
+        },
+      });
+    });
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      businessId,
+      actorUserId: user.id,
+      action: 'EXPENSE_VOIDED',
       entityType: 'Expense',
       entityId: expense.id,
       before: {
         title: expense.title,
         category: expense.category,
         amountPoisha: expense.amountPoisha,
+        approvalStatus: expense.approvalStatus,
+      },
+      after: {
+        approvalStatus: ApprovalStatus.VOIDED,
+        voidReason: cleanReason,
+        voidJournalEntryId: updated.voidJournalEntryId,
       },
     });
 
-    return { deleted: true, id: expense.id };
+    return {
+      voided: true,
+      deleted: true,
+      id: expense.id,
+      voidJournalEntryId: updated.voidJournalEntryId,
+    };
   }
 
   /**
    * Business-Level Executive Overview combining Live Double-Entry Ledger + Order Funnel + Stock & COD alerts.
    */
-  async getBusinessOverview(user: AuthenticatedUser, businessId: string) {
+  async getBusinessOverview(
+    user: AuthenticatedUser,
+    businessId: string,
+    filter?: { period?: string; from?: string; to?: string },
+  ) {
     await this.assertBusinessAccess(user, businessId);
     const organizationId = user.organizationId;
     const overdueCutoff = new Date(Date.now() - 5 * 24 * 60 * 60 * 1000);
     const expiry30Cutoff = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
 
+    const resolvedPeriod = resolveOverviewPeriod(
+      filter?.period,
+      filter?.from,
+      filter?.to,
+    );
+    const hasRange = Boolean(resolvedPeriod.startDate || resolvedPeriod.endDate);
+    const rangeFilter: { gte?: Date; lt?: Date } = {};
+    if (resolvedPeriod.startDate) rangeFilter.gte = resolvedPeriod.startDate;
+    if (resolvedPeriod.endDate) rangeFilter.lt = resolvedPeriod.endDate;
+
+    // Current Asia/Dhaka calendar month bounds for monthly CAPEX reserve preview
+    const offsetMs = 6 * 60 * 60 * 1000;
+    const nowDhaka = new Date(Date.now() + offsetMs);
+    const monthStart = new Date(
+      Date.UTC(nowDhaka.getUTCFullYear(), nowDhaka.getUTCMonth(), 1) - offsetMs,
+    );
+    const monthEnd = new Date(
+      Date.UTC(nowDhaka.getUTCFullYear(), nowDhaka.getUTCMonth() + 1, 1) - offsetMs,
+    );
+
     const [
       businessRow,
       accounts,
-      lineSums,
+      bsLineSums,
+      pnlLineSums,
+      currentMonthLineSums,
       orders,
       pendingReturnsCount,
       overdueCodCount,
@@ -236,11 +479,41 @@ export class ExpensesService {
       }),
       this.prisma.client.journalLine.groupBy({
         by: ['accountId'],
-        where: { organizationId, businessId },
+        where: {
+          organizationId,
+          businessId,
+          ...(resolvedPeriod.endDate
+            ? { journalEntry: { entryDate: { lt: resolvedPeriod.endDate } } }
+            : {}),
+        },
+        _sum: { debitPoisha: true, creditPoisha: true },
+      }),
+      hasRange
+        ? this.prisma.client.journalLine.groupBy({
+            by: ['accountId'],
+            where: {
+              organizationId,
+              businessId,
+              journalEntry: { entryDate: rangeFilter },
+            },
+            _sum: { debitPoisha: true, creditPoisha: true },
+          })
+        : Promise.resolve(null),
+      this.prisma.client.journalLine.groupBy({
+        by: ['accountId'],
+        where: {
+          organizationId,
+          businessId,
+          journalEntry: { entryDate: { gte: monthStart, lt: monthEnd } },
+        },
         _sum: { debitPoisha: true, creditPoisha: true },
       }),
       this.prisma.client.order.findMany({
-        where: { organizationId, businessId },
+        where: {
+          organizationId,
+          businessId,
+          ...(hasRange ? { createdAt: rangeFilter } : {}),
+        },
         select: { status: true, isOfflineSale: true, totalPoisha: true },
       }),
       this.prisma.client.returnInspection.count({
@@ -260,7 +533,11 @@ export class ExpensesService {
         },
       }),
       this.prisma.client.adSpendEntry.aggregate({
-        where: { organizationId, businessId },
+        where: {
+          organizationId,
+          businessId,
+          ...(hasRange ? { spendDate: rangeFilter } : {}),
+        },
         _sum: { bdtAmountPoisha: true },
       }),
       this.prisma.client.stockLevel.findMany({
@@ -331,8 +608,8 @@ export class ExpensesService {
       }),
     ]);
 
-    const sumMap = new Map(
-      lineSums.map((r) => [
+    const bsSumMap = new Map(
+      bsLineSums.map((r) => [
         r.accountId,
         {
           debit: r._sum.debitPoisha ?? 0n,
@@ -340,6 +617,17 @@ export class ExpensesService {
         },
       ]),
     );
+    const pnlSumMap = pnlLineSums
+      ? new Map(
+          pnlLineSums.map((r) => [
+            r.accountId,
+            {
+              debit: r._sum.debitPoisha ?? 0n,
+              credit: r._sum.creditPoisha ?? 0n,
+            },
+          ]),
+        )
+      : bsSumMap;
 
     let revenuePoisha = 0n;
     let cogsPoisha = 0n;
@@ -352,16 +640,23 @@ export class ExpensesService {
     let payablePoisha = 0n;
 
     for (const a of accounts) {
-      const s = sumMap.get(a.id);
+      if (a.type === 'REVENUE' || a.type === 'COGS' || a.type === 'EXPENSE') {
+        const s = pnlSumMap.get(a.id);
+        if (!s) continue;
+        if (a.type === 'REVENUE') revenuePoisha += s.credit - s.debit;
+        else if (a.type === 'COGS') cogsPoisha += s.debit - s.credit;
+        else {
+          const net = s.debit - s.credit;
+          expensePoisha += net;
+          if (a.code === '6600') depreciationPoisha += net;
+          else operatingExpensePoisha += net;
+        }
+        continue;
+      }
+
+      const s = bsSumMap.get(a.id);
       if (!s) continue;
-      if (a.type === 'REVENUE') revenuePoisha += s.credit - s.debit;
-      else if (a.type === 'COGS') cogsPoisha += s.debit - s.credit;
-      else if (a.type === 'EXPENSE') {
-        const net = s.debit - s.credit;
-        expensePoisha += net;
-        if (a.code === '6600') depreciationPoisha += net;
-        else operatingExpensePoisha += net;
-      } else if (
+      if (
         a.subType === 'CASH' ||
         a.subType === 'BANK' ||
         a.subType === 'MFS_CLEARING'
@@ -405,12 +700,39 @@ export class ExpensesService {
         monthlyDepreciationPoisha += base / BigInt(fa.usefulLifeMonths);
       }
     }
+    const monthSumMap = new Map(
+      currentMonthLineSums.map((r) => [
+        r.accountId,
+        {
+          debit: r._sum.debitPoisha ?? 0n,
+          credit: r._sum.creditPoisha ?? 0n,
+        },
+      ]),
+    );
+
+    let currentMonthRevenuePoisha = 0n;
+    let currentMonthCogsPoisha = 0n;
+    let currentMonthOperatingExpensePoisha = 0n;
+    for (const a of accounts) {
+      const ms = monthSumMap.get(a.id);
+      if (!ms) continue;
+      if (a.type === 'REVENUE') currentMonthRevenuePoisha += ms.credit - ms.debit;
+      else if (a.type === 'COGS') currentMonthCogsPoisha += ms.debit - ms.credit;
+      else if (a.type === 'EXPENSE' && a.code !== '6600') {
+        currentMonthOperatingExpensePoisha += ms.debit - ms.credit;
+      }
+    }
+    const currentMonthOperatingProfitPoisha =
+      currentMonthRevenuePoisha -
+      currentMonthCogsPoisha -
+      currentMonthOperatingExpensePoisha;
+
     const totalRecoveredPoisha = capexAllocations._sum.allocatedPoisha ?? 0n;
     const capexSummary = computeCapexRecoverySummary({
       totalInvestedPoisha,
       totalRecoveredPoisha,
-      periodRevenuePoisha: revenuePoisha,
-      periodOperatingProfitPoisha: operatingProfitPoisha,
+      periodRevenuePoisha: currentMonthRevenuePoisha,
+      periodOperatingProfitPoisha: currentMonthOperatingProfitPoisha,
       monthlyDepreciationPoisha,
       mode: opSettings.capexRecoveryMode,
       ratePct: opSettings.capexRecoveryPct,
@@ -428,6 +750,11 @@ export class ExpensesService {
     ).length;
 
     return {
+      period: {
+        key: resolvedPeriod.periodKey,
+        from: resolvedPeriod.startDate?.toISOString() ?? null,
+        to: resolvedPeriod.endDate?.toISOString() ?? null,
+      },
       financials: {
         revenuePoisha,
         cogsPoisha,

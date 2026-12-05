@@ -3,6 +3,7 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import {
   CourierProvider,
@@ -20,10 +21,13 @@ import {
   BalancedJournalLineInput,
   bdtToPoisha,
   calculateParcelWeightGrams,
+  calculateScaledCostPoisha,
+  computeCodSettlementMath,
   hasPermission,
   normalizeBdPhone,
   parseOperationalSettings,
   poishaToBdt,
+  toStoredQty,
   UserRole,
 } from '@biznex/shared';
 import { PrismaService } from '../../common/prisma/prisma.service';
@@ -53,6 +57,7 @@ import {
   SettleCodPayoutDto,
 } from './couriers.dto';
 import { parseCodPayoutCsv } from './cod-csv.util';
+import { verifyCourierWebhookAuth } from './courier-webhook-auth.util';
 
 const TERMINAL_SHIPMENT_STATES: ShipmentStatus[] = [
   ShipmentStatus.DELIVERED,
@@ -396,12 +401,13 @@ export class CouriersService {
   }
 
   /**
-   * Idempotent Webhook Receiver for Steadfast, Pathao & RedX.
+   * Authenticated Idempotent Webhook Receiver for Steadfast, Pathao & RedX.
    */
   async handleWebhook(
     providerRaw: string,
     businessId: string,
     payload: Record<string, unknown>,
+    headers: Record<string, string | string[] | undefined> = {},
   ) {
     const provider = providerRaw.toUpperCase() as CourierProvider;
     const consignmentId = String(
@@ -416,6 +422,33 @@ export class CouriersService {
       select: { id: true, organizationId: true },
     });
     if (!business) throw new NotFoundException('Unknown businessId.');
+
+    // Verify per-business courier webhook secret (or global COURIER_WEBHOOK_SECRET) — fail-closed
+    const providerSecrets =
+      provider === CourierProvider.STEADFAST ||
+      provider === CourierProvider.PATHAO ||
+      provider === CourierProvider.REDX
+        ? await this.getDecryptedProviderSecrets(
+            business.organizationId,
+            business.id,
+            provider as unknown as IntegrationProvider,
+          )
+        : null;
+
+    const authCheck = verifyCourierWebhookAuth({
+      headers,
+      expectedSecrets: [
+        providerSecrets?.webhookSecret,
+        providerSecrets?.secretKey,
+        providerSecrets?.apiSecret,
+        process.env.COURIER_WEBHOOK_SECRET,
+      ],
+    });
+    if (!authCheck.valid) {
+      throw new UnauthorizedException(
+        authCheck.reason || 'Unauthorized courier webhook request.',
+      );
+    }
 
     const eventId = String(
       payload.event_id ||
@@ -444,6 +477,7 @@ export class CouriersService {
 
     const shipment = await this.prisma.client.shipment.findFirst({
       where: {
+        organizationId: business.organizationId,
         businessId,
         OR: [{ consignmentId }, { trackingCode: consignmentId }],
       },
@@ -499,6 +533,19 @@ export class CouriersService {
           deliveryFeeBdt: poishaToBdt(shipment.deliveryFeePoisha),
           codFeeBdt: poishaToBdt(shipment.codFeePoisha),
           note: `Auto-marked DELIVERED via ${shipment.provider}`,
+        },
+      );
+    } else if (nextStatus === ShipmentStatus.PARTIAL_DELIVERED) {
+      await this.ordersService.updateStatus(
+        user,
+        shipment.organizationId,
+        shipment.businessId,
+        shipment.orderId,
+        {
+          status: OrderStatus.PARTIAL_DELIVERED as unknown as never,
+          deliveryFeeBdt: poishaToBdt(shipment.deliveryFeePoisha),
+          codFeeBdt: poishaToBdt(shipment.codFeePoisha),
+          note: `Auto-marked PARTIAL_DELIVERED via ${shipment.provider}`,
         },
       );
     } else if (nextStatus === ShipmentStatus.RETURNED) {
@@ -676,7 +723,23 @@ export class CouriersService {
   ) {
     const inspection = await this.prisma.client.returnInspection.findFirst({
       where: { id: inspectionId, organizationId: user.organizationId, businessId },
-      include: { order: { include: { items: true } } },
+      include: {
+        order: {
+          include: {
+            items: {
+              include: {
+                variant: {
+                  select: {
+                    id: true,
+                    quantityScale: true,
+                    product: { select: { inventoryAccountCode: true } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
     });
     if (!inspection) throw new NotFoundException('Return inspection record not found.');
     if (inspection.status === ReturnInspectionStatus.COMPLETED) {
@@ -684,8 +747,6 @@ export class CouriersService {
     }
 
     const itemById = new Map(inspection.order.items.map((i) => [i.id, i]));
-    let restockCostPoisha = 0n;
-    let damageCostPoisha = 0n;
 
     const completed = await this.prisma.client.$transaction(async (tx) => {
       const warehouse = await this.inventory.getDefaultWarehouse(
@@ -694,15 +755,44 @@ export class CouriersService {
         businessId,
       );
 
+      const restockByAccount = new Map<string, bigint>();
+      let totalRestockCostPoisha = 0n;
+      let damageCostPoisha = 0n;
+
       for (const dec of dto.decisions) {
         const orderItem = itemById.get(dec.orderItemId);
         if (!orderItem) continue;
+
+        const maxReturnableQty =
+          inspection.order.status === OrderStatus.PARTIAL_DELIVERED
+            ? Math.max(0, orderItem.quantity - (orderItem.deliveredQuantity ?? 0))
+            : orderItem.quantity;
+        const totalInspectedQty =
+          dec.restockableQty + dec.damagedQty + dec.wastageQty;
+        if (totalInspectedQty > maxReturnableQty) {
+          throw new BadRequestException(
+            `Inspected qty (${totalInspectedQty}) exceeds returnable qty (${maxReturnableQty}) for SKU ${orderItem.sku}.`,
+          );
+        }
+
         const variantId = dec.variantId || orderItem.variantId;
         const unitCost = orderItem.unitCostPoisha;
+        const quantityScale = orderItem.variant?.quantityScale ?? 1;
+        const invAccountCode =
+          orderItem.variant?.product?.inventoryAccountCode || '1220';
 
         if (dec.restockableQty > 0 && variantId) {
-          const lineCost = unitCost * BigInt(dec.restockableQty);
-          restockCostPoisha += lineCost;
+          const restockStoredQty = toStoredQty(dec.restockableQty, quantityScale);
+          const lineCost = calculateScaledCostPoisha(
+            unitCost,
+            restockStoredQty,
+            quantityScale,
+          );
+          totalRestockCostPoisha += lineCost;
+          restockByAccount.set(
+            invAccountCode,
+            (restockByAccount.get(invAccountCode) ?? 0n) + lineCost,
+          );
 
           const batchCode = `RET-${inspection.order.orderNumber}`;
           const batch = await tx.stockBatch.upsert({
@@ -715,8 +805,8 @@ export class CouriersService {
               },
             },
             update: {
-              initialQuantity: { increment: dec.restockableQty },
-              remainingQuantity: { increment: dec.restockableQty },
+              initialQuantity: { increment: restockStoredQty },
+              remainingQuantity: { increment: restockStoredQty },
             },
             create: {
               organizationId: user.organizationId,
@@ -726,8 +816,8 @@ export class CouriersService {
               batchCode,
               sourceType: 'RETURN',
               unitCostPoisha: unitCost,
-              initialQuantity: dec.restockableQty,
-              remainingQuantity: dec.restockableQty,
+              initialQuantity: restockStoredQty,
+              remainingQuantity: restockStoredQty,
             },
           });
 
@@ -735,13 +825,13 @@ export class CouriersService {
             where: {
               warehouseId_variantId: { warehouseId: warehouse.id, variantId },
             },
-            update: { quantityOnHand: { increment: dec.restockableQty } },
+            update: { quantityOnHand: { increment: restockStoredQty } },
             create: {
               organizationId: user.organizationId,
               businessId,
               warehouseId: warehouse.id,
               variantId,
-              quantityOnHand: dec.restockableQty,
+              quantityOnHand: restockStoredQty,
             },
           });
 
@@ -753,7 +843,7 @@ export class CouriersService {
               variantId,
               batchId: batch.id,
               movementType: StockMovementType.IN_RETURN,
-              quantityDelta: dec.restockableQty,
+              quantityDelta: restockStoredQty,
               balanceAfter: level.quantityOnHand,
               unitCostPoisha: unitCost,
               totalCostPoisha: lineCost,
@@ -767,21 +857,26 @@ export class CouriersService {
 
         const lostQty = dec.damagedQty + dec.wastageQty;
         if (lostQty > 0 && variantId) {
-          const lostCost = unitCost * BigInt(lostQty);
+          const lostStoredQty = toStoredQty(lostQty, quantityScale);
+          const lostCost = calculateScaledCostPoisha(
+            unitCost,
+            lostStoredQty,
+            quantityScale,
+          );
           damageCostPoisha += lostCost;
 
           const level = await tx.stockLevel.upsert({
             where: {
               warehouseId_variantId: { warehouseId: warehouse.id, variantId },
             },
-            update: { quantityDamaged: { increment: lostQty } },
+            update: { quantityDamaged: { increment: lostStoredQty } },
             create: {
               organizationId: user.organizationId,
               businessId,
               warehouseId: warehouse.id,
               variantId,
               quantityOnHand: 0,
-              quantityDamaged: lostQty,
+              quantityDamaged: lostStoredQty,
             },
           });
 
@@ -805,6 +900,47 @@ export class CouriersService {
         }
       }
 
+      // Atomic Double-Entry Journal: clear 1240 Goods in Transit -> Restocked Inventory & 5200 Write-off
+      const lines: BalancedJournalLineInput[] = [];
+      for (const [acctCode, amt] of restockByAccount.entries()) {
+        if (amt <= 0n) continue;
+        lines.push({
+          accountCode: acctCode,
+          debitPoisha: amt,
+          creditPoisha: 0n,
+          description: `Restocked return (${inspection.order.orderNumber})`,
+        });
+      }
+      if (damageCostPoisha > 0n) {
+        lines.push({
+          accountCode: '5200',
+          debitPoisha: damageCostPoisha,
+          creditPoisha: 0n,
+          description: `Damaged/Wastage return write-off (${inspection.order.orderNumber})`,
+        });
+      }
+      const totalTransitCleared = totalRestockCostPoisha + damageCostPoisha;
+      if (totalTransitCleared > 0n) {
+        lines.push({
+          accountCode: '1240',
+          debitPoisha: 0n,
+          creditPoisha: totalTransitCleared,
+          description: `Goods in Transit cleared on return inspection (${inspection.order.orderNumber})`,
+        });
+      }
+
+      if (lines.length >= 2) {
+        await this.ledger.postBalancedEntryInTx(tx, {
+          organizationId: user.organizationId,
+          businessId,
+          actorUserId: user.id,
+          sourceType: JournalSourceType.COURIER_RETURN,
+          sourceId: inspection.id,
+          description: `Return Inspection ${inspection.order.orderNumber}`,
+          lines,
+        });
+      }
+
       return tx.returnInspection.update({
         where: { id: inspection.id },
         data: {
@@ -816,52 +952,6 @@ export class CouriersService {
         },
       });
     });
-
-    const lines: BalancedJournalLineInput[] = [];
-    if (restockCostPoisha > 0n) {
-      lines.push(
-        {
-          accountCode: '1220',
-          debitPoisha: restockCostPoisha,
-          creditPoisha: 0n,
-          description: `Restocked return (${inspection.order.orderNumber})`,
-        },
-        {
-          accountCode: '5000',
-          debitPoisha: 0n,
-          creditPoisha: restockCostPoisha,
-          description: `COGS reversal on restocked return`,
-        },
-      );
-    }
-    if (damageCostPoisha > 0n) {
-      lines.push(
-        {
-          accountCode: '5200',
-          debitPoisha: damageCostPoisha,
-          creditPoisha: 0n,
-          description: `Damaged/Wastage return write-off (${inspection.order.orderNumber})`,
-        },
-        {
-          accountCode: '5000',
-          debitPoisha: 0n,
-          creditPoisha: damageCostPoisha,
-          description: `COGS reclassification to damage loss`,
-        },
-      );
-    }
-
-    if (lines.length >= 2) {
-      await this.ledger.postBalancedEntry({
-        organizationId: user.organizationId,
-        businessId,
-        actorUserId: user.id,
-        sourceType: JournalSourceType.COURIER_RETURN,
-        sourceId: inspection.id,
-        description: `Return Inspection ${inspection.order.orderNumber}`,
-        lines,
-      });
-    }
 
     return completed;
   }
@@ -907,8 +997,14 @@ export class CouriersService {
     const pendingShipments = unsettled.map((s) => {
       const isOverdue = Boolean(s.deliveredAt && s.deliveredAt < overdueCutoff);
       if (isOverdue) overdueCount++;
+      const expectedNet =
+        s.postedCourierFeePoisha > 0n
+          ? s.codAmountPoisha > s.postedCourierFeePoisha
+            ? s.codAmountPoisha - s.postedCourierFeePoisha
+            : 0n
+          : s.netReceivablePoisha;
       totalPendingCodPoisha += s.codAmountPoisha;
-      totalExpectedNetPoisha += s.netReceivablePoisha;
+      totalExpectedNetPoisha += expectedNet;
       return { ...s, isOverdue };
     });
 
@@ -951,8 +1047,17 @@ export class CouriersService {
       (s, sh) => s + sh.codAmountPoisha,
       0n,
     );
+    const alreadyPostedFeesPoisha = shipments.reduce(
+      (s, sh) => s + sh.postedCourierFeePoisha,
+      0n,
+    );
     const netReceivedPoisha = bdtToPoisha(dto.netReceivedBdt);
-    const totalFeesDeductedPoisha =
+    const math = computeCodSettlementMath({
+      totalCodCollectedPoisha,
+      alreadyPostedFeesPoisha,
+      netReceivedPoisha,
+    });
+    const actualTotalFeesPoisha =
       totalCodCollectedPoisha > netReceivedPoisha
         ? totalCodCollectedPoisha - netReceivedPoisha
         : 0n;
@@ -967,37 +1072,43 @@ export class CouriersService {
         description: `Courier COD Payout (${dto.provider}: ${dto.referenceCode})`,
       });
     }
-    if (totalFeesDeductedPoisha > 0n) {
+    if (math.feeVariancePoisha > 0n) {
       lines.push({
         accountCode: '5100',
-        debitPoisha: totalFeesDeductedPoisha,
+        debitPoisha: math.feeVariancePoisha,
         creditPoisha: 0n,
-        description: `Courier Fee & COD Adjustment (${dto.referenceCode})`,
+        description: `Courier Fee Variance (additional charge: ${dto.referenceCode})`,
+      });
+    } else if (math.feeVariancePoisha < 0n) {
+      lines.push({
+        accountCode: '5100',
+        debitPoisha: 0n,
+        creditPoisha: -math.feeVariancePoisha,
+        description: `Courier Fee Variance (fee rebate/over-estimate reversal: ${dto.referenceCode})`,
       });
     }
-    const creditReceivable = netReceivedPoisha + totalFeesDeductedPoisha;
-    if (creditReceivable > 0n) {
+    if (math.expectedReceivablePoisha > 0n) {
       lines.push({
         accountCode: '1100',
         debitPoisha: 0n,
-        creditPoisha: creditReceivable,
+        creditPoisha: math.expectedReceivablePoisha,
         description: `Clear Courier COD Receivable (${shipments.length} parcels)`,
       });
     }
 
-    const journal =
-      lines.length >= 2
-        ? await this.ledger.postBalancedEntry({
-            organizationId: user.organizationId,
-            businessId,
-            actorUserId: user.id,
-            sourceType: JournalSourceType.COURIER_SETTLEMENT,
-            description: `COD Payout Reconciliation ${dto.provider} (${dto.referenceCode})`,
-            lines,
-          })
-        : null;
-
     const batch = await this.prisma.client.$transaction(async (tx) => {
+      const journal =
+        lines.length >= 2
+          ? await this.ledger.postBalancedEntryInTx(tx, {
+              organizationId: user.organizationId,
+              businessId,
+              actorUserId: user.id,
+              sourceType: JournalSourceType.COURIER_SETTLEMENT,
+              description: `COD Payout Reconciliation ${dto.provider} (${dto.referenceCode})`,
+              lines,
+            })
+          : null;
+
       const created = await tx.codPayoutBatch.create({
         data: {
           organizationId: user.organizationId,
@@ -1006,7 +1117,7 @@ export class CouriersService {
           referenceCode: dto.referenceCode.trim(),
           settledAccountCode: settledAccount,
           totalCodCollectedPoisha,
-          totalFeesDeductedPoisha,
+          totalFeesDeductedPoisha: actualTotalFeesPoisha,
           netReceivedPoisha,
           consignmentCount: shipments.length,
           note: dto.note?.trim() || null,

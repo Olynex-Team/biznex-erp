@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { Download, RefreshCw, TrendingUp } from 'lucide-react';
+import { Download, Factory, Gauge, RefreshCw, TrendingUp } from 'lucide-react';
 import {
   Bar,
   BarChart,
@@ -22,6 +22,7 @@ import {
 import { AppShell } from '@/components/AppShell';
 import {
   AppSelect,
+  Badge,
   Button,
   Input,
   KpiCard,
@@ -96,10 +97,64 @@ interface LiveProfitabilityResponse {
   };
 }
 
+interface CostAnalyticsResponse {
+  period: { key: string; from: string | null; to: string | null };
+  manufacturing: {
+    totalUnitsProduced: number;
+    periodUnabsorbedOpexPoisha: string;
+    periodMarketingAdsPoisha: string;
+    periodDeliveryLogisticsPoisha: string;
+    totalIndirectPoolPoisha: string;
+    allocatedIndirectPerUnitPoisha: string;
+    products: Array<{
+      variantId: string;
+      sku: string;
+      productName: string;
+      variantName: string;
+      unitsProduced: number;
+      unitsSold: number;
+      directMaterialPerUnitPoisha: string;
+      directLabourPerUnitPoisha: string;
+      factoryOverheadPerUnitPoisha: string;
+      variableUnitCostPoisha: string;
+      allocatedIndirectPerUnitPoisha: string;
+      fullLoadedUnitCostPoisha: string;
+      avgSellingPricePoisha: string;
+      variableMarginPerUnitPoisha: string;
+      loadedNetMarginPerUnitPoisha: string;
+      loadedMarginPct: number;
+    }>;
+  };
+  machineHours: {
+    totalJobs: number;
+    deliveredJobs: number;
+    totalAreaSqFt: number;
+    totalMachineMinutes: number;
+    totalMachineHours: number;
+    totalGasUnits: number;
+    sheetMaterialRevenuePoisha: string;
+    cuttingServiceRevenuePoisha: string;
+    totalBilledRevenuePoisha: string;
+    sheetMaterialCostPoisha: string;
+    gasConsumableCostPoisha: string;
+    maintenanceCostPoisha: string;
+    scrapRecoveredPoisha: string;
+    netContributionPoisha: string;
+    revenuePerMachineHourPoisha: string;
+    cuttingRevenuePerMachineHourPoisha: string;
+    gasCostPerMachineHourPoisha: string;
+    maintenanceCostPerMachineHourPoisha: string;
+    netContributionPerMachineHourPoisha: string;
+    avgPricePerSqFtPoisha: string;
+  };
+}
+
 export function ProfitabilityClient({ businessId }: { businessId: string }) {
-  const [mode, setMode] = useState<'LIVE' | 'SIMULATOR'>('LIVE');
+  const [mode, setMode] = useState<'LIVE' | 'COST_ANALYTICS' | 'SIMULATOR'>('LIVE');
   const [days, setDays] = useState(30);
+  const [costPeriod, setCostPeriod] = useState('THIS_MONTH');
   const [data, setData] = useState<LiveProfitabilityResponse | null>(null);
+  const [costData, setCostData] = useState<CostAnalyticsResponse | null>(null);
 
   const [sim, setSim] = useState({
     sellingPriceBdt: 1200,
@@ -132,6 +187,17 @@ export function ProfitabilityClient({ businessId }: { businessId: string }) {
   useEffect(() => {
     load(days);
   }, [businessId, days]);
+
+  useEffect(() => {
+    if (mode !== 'COST_ANALYTICS') return;
+    apiRequest<CostAnalyticsResponse>(
+      `/businesses/${businessId}/production/cost-analytics?period=${costPeriod}`,
+    )
+      .then(setCostData)
+      .catch((err) =>
+        toast.error(err instanceof Error ? err.message : 'Failed to load cost analytics'),
+      );
+  }, [businessId, mode, costPeriod]);
 
   const simResult = useMemo(
     () =>
@@ -244,9 +310,28 @@ export function ProfitabilityClient({ businessId }: { businessId: string }) {
                   />
                 </>
               )}
-              <Tabs value={mode} onValueChange={(v) => setMode(v as 'LIVE' | 'SIMULATOR')}>
+              {mode === 'COST_ANALYTICS' && (
+                <AppSelect
+                  value={costPeriod}
+                  onValueChange={setCostPeriod}
+                  options={[
+                    { value: 'THIS_MONTH', label: 'This Month' },
+                    { value: 'LAST_MONTH', label: 'Last Month' },
+                    { value: 'THIS_QUARTER', label: 'This Quarter' },
+                    { value: 'ALL', label: 'All Time' },
+                  ]}
+                  triggerClassName="w-40"
+                />
+              )}
+              <Tabs
+                value={mode}
+                onValueChange={(v) =>
+                  setMode(v as 'LIVE' | 'COST_ANALYTICS' | 'SIMULATOR')
+                }
+              >
                 <TabsList>
                   <TabsTrigger value="LIVE">Live Actual Mode</TabsTrigger>
+                  <TabsTrigger value="COST_ANALYTICS">Loaded Cost &amp; Machine Hours</TabsTrigger>
                   <TabsTrigger value="SIMULATOR">What-If Simulator</TabsTrigger>
                 </TabsList>
               </Tabs>
@@ -254,7 +339,145 @@ export function ProfitabilityClient({ businessId }: { businessId: string }) {
           }
         />
 
-        {mode === 'LIVE' ? (
+        {mode === 'COST_ANALYTICS' ? (
+          !costData ? (
+            <div className="h-40 animate-pulse rounded-xl border border-border bg-card" />
+          ) : (
+            <div className="space-y-6">
+              {/* Section 1: Khamari Agro Loaded Manufacturing Unit Economics */}
+              <div className="rounded-xl border border-border bg-card p-5 shadow-xs space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="flex items-center gap-2 text-base font-bold text-foreground">
+                      <Factory className="h-4 w-4 text-teal-600" />
+                      <span>Manufacturing Unit Economics — Variable vs. Full Loaded Cost</span>
+                    </h3>
+                    <p className="text-sm text-muted-foreground">
+                      Compares BOM variable unit cost (Material + Absorbed Labour + Factory OH) against full loaded cost including pro-rata rent, ads, and courier fees.
+                    </p>
+                  </div>
+                  <Badge variant="info">
+                    Indirect Pool: {formatBdt(costData.manufacturing.totalIndirectPoolPoisha)} ({formatBdt(costData.manufacturing.allocatedIndirectPerUnitPoisha)}/unit)
+                  </Badge>
+                </div>
+
+                {costData.manufacturing.products.length === 0 ? (
+                  <p className="rounded-lg border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
+                    No completed production batches found in this period. Complete a Production Order or Quick Daily Factory Output to view loaded unit cost breakdown.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-sm">
+                      <thead className="border-b border-border text-xs uppercase text-muted-foreground">
+                        <tr>
+                          <th className="py-2.5 pr-3">Product / SKU</th>
+                          <th className="py-2.5 pr-3 text-right">Produced</th>
+                          <th className="py-2.5 pr-3 text-right">Material/u</th>
+                          <th className="py-2.5 pr-3 text-right">Labour+OH/u</th>
+                          <th className="py-2.5 pr-3 text-right">Variable Cost/u</th>
+                          <th className="py-2.5 pr-3 text-right">Indirect OH/u</th>
+                          <th className="py-2.5 pr-3 text-right">Full Loaded/u</th>
+                          <th className="py-2.5 pr-3 text-right">Avg Price</th>
+                          <th className="py-2.5 text-right">Loaded Net Margin</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border/70">
+                        {costData.manufacturing.products.map((p) => (
+                          <tr key={p.variantId}>
+                            <td className="py-3 pr-3">
+                              <p className="font-bold text-foreground">{p.productName}</p>
+                              <p className="font-mono text-xs text-muted-foreground">{p.sku}</p>
+                            </td>
+                            <td className="py-3 pr-3 text-right font-mono">{p.unitsProduced}</td>
+                            <td className="py-3 pr-3 text-right font-mono">
+                              {formatBdt(p.directMaterialPerUnitPoisha)}
+                            </td>
+                            <td className="py-3 pr-3 text-right font-mono">
+                              {formatBdt(
+                                BigInt(p.directLabourPerUnitPoisha) +
+                                  BigInt(p.factoryOverheadPerUnitPoisha),
+                              )}
+                            </td>
+                            <td className="py-3 pr-3 text-right font-mono font-bold text-foreground">
+                              {formatBdt(p.variableUnitCostPoisha)}
+                            </td>
+                            <td className="py-3 pr-3 text-right font-mono text-amber-700 dark:text-amber-400">
+                              +{formatBdt(p.allocatedIndirectPerUnitPoisha)}
+                            </td>
+                            <td className="py-3 pr-3 text-right font-mono font-extrabold text-rose-700 dark:text-rose-400">
+                              {formatBdt(p.fullLoadedUnitCostPoisha)}
+                            </td>
+                            <td className="py-3 pr-3 text-right font-mono">
+                              {formatBdt(p.avgSellingPricePoisha)}
+                            </td>
+                            <td className="py-3 text-right font-mono font-extrabold">
+                              <span
+                                className={
+                                  BigInt(p.loadedNetMarginPerUnitPoisha) >= 0n
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : 'text-rose-600 dark:text-rose-400'
+                                }
+                              >
+                                {formatBdt(p.loadedNetMarginPerUnitPoisha)} ({p.loadedMarginPct.toFixed(1)}%)
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {/* Section 2: Cutnex Laser Machine-Hour & sq.ft Economics */}
+              <div className="rounded-xl border border-border bg-card p-5 shadow-xs space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="flex items-center gap-2 text-base font-bold text-foreground">
+                      <Gauge className="h-4 w-4 text-indigo-600" />
+                      <span>Laser Fabrication &amp; Machine-Hour Profitability (Cutnex)</span>
+                    </h3>
+                    <p className="text-sm text-muted-foreground">
+                      Tracks revenue, gas consumables, machine repairs, and net contribution per laser cutting hour and per sq.ft.
+                    </p>
+                  </div>
+                  <Badge variant="outline">
+                    {costData.machineHours.totalJobs} Jobs · {costData.machineHours.totalMachineHours} Machine Hrs · {costData.machineHours.totalAreaSqFt} sq.ft
+                  </Badge>
+                </div>
+
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                  <KpiCard
+                    label="Revenue / Machine Hour"
+                    value={formatBdt(costData.machineHours.revenuePerMachineHourPoisha)}
+                    icon={TrendingUp}
+                    sub={`Cutting Service/Hr: ${formatBdt(costData.machineHours.cuttingRevenuePerMachineHourPoisha)}`}
+                  />
+                  <KpiCard
+                    label="Gas + Maint. / Machine Hr"
+                    value={formatBdt(
+                      BigInt(costData.machineHours.gasCostPerMachineHourPoisha) +
+                        BigInt(costData.machineHours.maintenanceCostPerMachineHourPoisha),
+                    )}
+                    tone="rose"
+                    sub={`Gas: ${formatBdt(costData.machineHours.gasConsumableCostPoisha)} · Repairs: ${formatBdt(costData.machineHours.maintenanceCostPoisha)}`}
+                  />
+                  <KpiCard
+                    label="Net Contribution / Machine Hr"
+                    value={formatBdt(costData.machineHours.netContributionPerMachineHourPoisha)}
+                    tone="teal"
+                    sub={`Total Contribution: ${formatBdt(costData.machineHours.netContributionPoisha)}`}
+                  />
+                  <KpiCard
+                    label="Avg Billed / sq.ft & Scrap"
+                    value={formatBdt(costData.machineHours.avgPricePerSqFtPoisha)}
+                    sub={`Scrap Recovery: +${formatBdt(costData.machineHours.scrapRecoveredPoisha)}`}
+                  />
+                </div>
+              </div>
+            </div>
+          )
+        ) : mode === 'LIVE' ? (
           !data ? (
             <div className="h-40 animate-pulse rounded-xl border border-border bg-card" />
           ) : (

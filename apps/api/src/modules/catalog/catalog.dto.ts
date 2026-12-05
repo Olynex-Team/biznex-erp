@@ -24,6 +24,17 @@ export enum ProductSourcingModeDto {
   SERVICE = 'SERVICE',
 }
 
+export enum ItemTypeDto {
+  FINISHED_GOOD = 'FINISHED_GOOD',
+  TRADING_GOOD = 'TRADING_GOOD',
+  RAW_MATERIAL = 'RAW_MATERIAL',
+  PACKAGING_MATERIAL = 'PACKAGING_MATERIAL',
+  CONSUMABLE = 'CONSUMABLE',
+  SPARE_PART = 'SPARE_PART',
+  SERVICE = 'SERVICE',
+  SCRAP_RECOVERABLE = 'SCRAP_RECOVERABLE',
+}
+
 export class BundleComponentInputDto {
   @ApiProperty()
   @IsUUID()
@@ -141,6 +152,46 @@ export class CreateProductDto {
   @IsOptional()
   @IsEnum(ProductSourcingModeDto)
   sourcingMode?: ProductSourcingModeDto;
+
+  @ApiPropertyOptional({ enum: ItemTypeDto })
+  @IsOptional()
+  @IsEnum(ItemTypeDto)
+  itemType?: ItemTypeDto;
+
+  @ApiPropertyOptional({ example: '1200' })
+  @IsOptional()
+  @IsString()
+  inventoryAccountCode?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  trackInventory?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  isSellableInPos?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  isSellableOnline?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  isPurchasable?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  isConsumableInBom?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  allowNegativeStock?: boolean;
 
   @ApiPropertyOptional({ default: false })
   @IsOptional()
@@ -305,6 +356,46 @@ export class UpdateProductDto {
   @IsOptional()
   @IsEnum(ProductSourcingModeDto)
   sourcingMode?: ProductSourcingModeDto;
+
+  @ApiPropertyOptional({ enum: ItemTypeDto })
+  @IsOptional()
+  @IsEnum(ItemTypeDto)
+  itemType?: ItemTypeDto;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  inventoryAccountCode?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  trackInventory?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  isSellableInPos?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  isSellableOnline?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  isPurchasable?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  isConsumableInBom?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  allowNegativeStock?: boolean;
 
   @ApiPropertyOptional()
   @IsOptional()
